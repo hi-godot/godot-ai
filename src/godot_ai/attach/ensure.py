@@ -9,6 +9,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -139,6 +140,13 @@ class AttachStartupError(RuntimeError):
 
 class InvalidStatusResponse(ValueError):
     """A listener returned a response outside the bounded status contract."""
+
+
+# Every attach HTTP client targets the fixed plain-HTTP loopback backend. They
+# share this one context: a context per short-lived client (heartbeat, probe,
+# proxied operation) holds native memory that the cycle collector reclaims far
+# too late. It loads no CA roots, so it fails closed if TLS were ever attempted.
+LOOPBACK_TLS = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
 
 def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -342,7 +350,7 @@ async def probe_backend(
             # This fixed loopback HTTP endpoint never uses TLS or follows redirects.
             # Loading CA roots here can exhaust the probe budget on Windows.
             async with httpx.AsyncClient(
-                timeout=timeout, trust_env=False, verify=False,
+                timeout=timeout, trust_env=False, verify=LOOPBACK_TLS,
             ) as client:
                 for attempt in range(2):
                     try:

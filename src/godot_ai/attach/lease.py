@@ -12,6 +12,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
+from godot_ai.attach.ensure import LOOPBACK_TLS
 from godot_ai.transport.capability import validate_capability
 
 DEFAULT_LEASE_TTL_SECONDS = 30.0
@@ -319,4 +320,5 @@ class LeaseClient:
             timeout=self._request_timeout,
             transport=self._transport,
             trust_env=False,
+            verify=LOOPBACK_TLS,
         )

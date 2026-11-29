@@ -19,7 +19,7 @@ from fastmcp.server.providers.proxy import ProxyProvider, ProxyTool
 from mcp.shared.exceptions import MCPError
 from mcp.types import CONNECTION_CLOSED, INTERNAL_ERROR, CallToolRequestParams, TextContent
 
-from godot_ai.attach.ensure import AttachStartupError, BackendStatus
+from godot_ai.attach.ensure import LOOPBACK_TLS, AttachStartupError, BackendStatus
 from godot_ai.fastmcp_compat import ToolResult
 from godot_ai.middleware.godot_command_error import GodotCommandErrorToolResult
 from godot_ai.protocol.errors import ErrorCode
@@ -210,7 +210,7 @@ def _http_client_factory(
         # A redirect can move the capability or repeat an already dispatched mutation.
         follow_redirects=False,
         timeout=timeout,
-        transport=RecordingAsyncHTTPTransport(),
+        transport=RecordingAsyncHTTPTransport(verify=LOOPBACK_TLS),
         event_hooks={"response": [_record_http_error_response]},
         trust_env=False,
     )
