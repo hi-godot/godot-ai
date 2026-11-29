@@ -502,6 +502,8 @@ func test_resource_load_refuses_json_through_a_link() -> void:
 	_plant_outside_file("secrets.json", "{\"api_key\": \"OUTSIDE_MARKER\"}")
 	var result := ResourceHandler.new(null).load_resource({"path": _LINK_PATH + "/secrets.json"})
 	assert_true(result.has("error"), "loading JSON through a link must fail")
+	var error_info: Dictionary = result.get("error", {})
+	assert_contains(str(error_info.get("message", "")), "filesystem link", "load must name the link refusal")
 	assert_false(JSON.stringify(result).contains("OUTSIDE_MARKER"), "load must not return the outside file")
 	var inside := JSON.new()
 	inside.resource_path = "res://tests/not_linked.json"
