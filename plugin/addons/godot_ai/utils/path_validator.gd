@@ -32,9 +32,12 @@ const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 ## can point outside it. Writes therefore refuse any path that passes through
 ## a link (#1305), including links that resolve back inside the project: one
 ## rule, shared through `linked_segment`, with what `filesystem_mutation.gd`
-## applies to remove/move/rename. Reads still follow links: the dev layout
-## reads the plugin through the `test_project/addons/godot_ai` junction, and
-## `ResourceLoader` resolves `res://` the same way.
+## applies to remove/move/rename. Reads that return a file's contents to the
+## client refuse links too, through `read_error`. Loads that go through
+## `ResourceLoader` (opening scenes, inspecting resources) still follow links,
+## as the editor itself does: the dev layout loads the plugin through the
+## `test_project/addons/godot_ai` junction, and shared asset folders linked
+## into a project keep working in the editor.
 
 
 # Cached project / user roots. `globalize_path` is stable across the editor's
@@ -96,7 +99,8 @@ static func _contains_invalid_path_codepoint(path: String) -> bool:
 ## scene saves). Write callers additionally refuse the project manifest and
 ## startup override, plus the `.godot/` metadata dir, and any path that passes
 ## through a filesystem link. Reads default to `for_write = false`, which
-## permits inspecting those files.
+## permits inspecting those files; reads that return file contents should
+## use `read_error`, which also refuses links.
 ##
 ## `refuse_links = false` is only for callers that refuse links themselves
 ## with their own error contract (`filesystem_mutation.gd` reports linked
@@ -273,6 +277,46 @@ static func path_error(path: String, param_name: String = "path", for_write: boo
 	if err.is_empty():
 		return null
 	return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "%s: %s" % [param_name, err])
+
+
+## `path_error` for reads that hand a file's contents back to the client
+## (`read_text`, `import_get`, script read/outline, shader and visual shader
+## reads). On top of the lexical checks, refuses any path that passes through
+## a filesystem link, the same rule writes apply (#1305): a link to `/home`
+## would otherwise let `res://link/.ssh/id_ed25519` come back as text.
+static func read_error(path: String, param_name: String = "path") -> Variant:
+	var err: Variant = path_error(path, param_name)
+	if err != null:
+		return err
+	var linked := linked_segment(path)
+	if linked.is_empty():
+		return null
+	return ErrorCodes.make(
+		ErrorCodes.VALUE_OUT_OF_RANGE,
+		"%s: Refusing to read through a filesystem link (symlink, junction or reparse point): %s" % [param_name, linked]
+	)
+
+
+## Refuse a loaded `JSON` resource that came through a filesystem link, as a
+## ready error dict or null. Godot loads any `.json` as a `JSON` resource whose
+## `data` property is the parsed file, so `resource_manage load` (or `assign`
+## followed by `inspect`) would hand back a file outside the project (#1305).
+## Checked after loading so `uid://` references are covered too. Other
+## resource types still load through links: they parse Godot resource formats
+## only, as the editor does.
+static func linked_json_error(resource: Resource, param_name: String = "path") -> Variant:
+	if not (resource is JSON):
+		return null
+	var resource_path := resource.resource_path
+	if not resource_path.begins_with("res://"):
+		return null
+	var linked := linked_segment(resource_path)
+	if linked.is_empty():
+		return null
+	return ErrorCodes.make(
+		ErrorCodes.VALUE_OUT_OF_RANGE,
+		"%s: Refusing to read JSON through a filesystem link (symlink, junction or reparse point): %s" % [param_name, linked]
+	)
 
 
 ## Just the link refusal, as a ready error dict or null. For writes whose

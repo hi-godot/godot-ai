@@ -14,6 +14,7 @@ real disk write or read).
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "plugin" / "addons" / "godot_ai"
@@ -71,6 +72,37 @@ def test_path_validator_implements_layered_checks() -> None:
     # ...and remove/move/rename share that one link check instead of a copy.
     mutation = (PLUGIN_ROOT / "handlers" / "filesystem_mutation.gd").read_text(encoding="utf-8")
     assert "McpPathValidator.linked_segment(" in mutation
+
+
+def _function_body(source: str, func_name: str) -> str:
+    start = source.index(f"func {func_name}(")
+    following = re.search(r"^(?:static )?func ", source[start + 1 :], re.MULTILINE)
+    return source[start:] if following is None else source[start : start + 1 + following.start()]
+
+
+def test_content_reads_refuse_links_through_read_error() -> None:
+    """Reads that return file contents refuse links too (#1305).
+
+    The plain ``path_error`` only checks the path lexically, so a link inside
+    the project to ``/home`` let ``read_text`` return files from outside it.
+    """
+    handlers = PLUGIN_ROOT / "handlers"
+    for file_name, func_name in (
+        ("filesystem_handler.gd", "read_file"),
+        ("filesystem_handler.gd", "_read_import_config"),
+        ("script_handler.gd", "read_script"),
+        ("script_handler.gd", "find_symbols"),
+        ("shader_handler.gd", "get_shader"),
+        ("visual_shader_handler.gd", "get_graph"),
+    ):
+        body = _function_body((handlers / file_name).read_text(encoding="utf-8"), func_name)
+        assert "McpPathValidator.read_error(" in body, (
+            f"{file_name}::{func_name} returns file contents and must validate with read_error"
+        )
+    # resource_manage load returns a JSON resource's parsed `data`.
+    resource = (handlers / "resource_handler.gd").read_text(encoding="utf-8")
+    for func_name in ("load_resource", "assign_resource"):
+        assert "McpPathValidator.linked_json_error(" in _function_body(resource, func_name)
 
 
 def test_script_handler_uses_path_validator_at_every_entry_point() -> None:

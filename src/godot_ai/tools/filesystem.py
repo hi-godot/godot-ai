@@ -13,13 +13,13 @@ Project filesystem access via the Godot editor's EditorFileSystem.
 Ops:
   • read_text(path)
         Read a text file at a ``res://`` path. Returns content, size,
-        line_count.
+        line_count. Paths through a symlink or junction are refused.
   • write_text(path, content="")
         Create or overwrite a text file. Updates the editor filesystem
         entry for that one file (single-file update, not a full scan).
         Newly-created files include ``data.cleanup.rm`` for transient
-        smoke tests; overwrite omits the field. Paths that pass through a
-        symlink or junction are refused; read_text still follows links.
+        smoke tests; overwrite omits the field. Paths through a symlink or
+        junction are refused.
   • import_get(path)
         Read an already-imported asset's importer, options, Variant types,
         writable_options, revision and native import_valid status. Validation

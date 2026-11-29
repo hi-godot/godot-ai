@@ -371,10 +371,14 @@ func test_loadable_rejects_unknown_scheme() -> void:
 	assert_false(McpPathValidator.validate_loadable_path("/etc/passwd").is_empty())
 
 
-# ----- writes through links (#1305) -----
+# ----- reads and writes through links (#1305) -----
 
 const FilesystemHandler := preload("res://addons/godot_ai/handlers/filesystem_handler.gd")
 const SceneHandler := preload("res://addons/godot_ai/handlers/scene_handler.gd")
+const ScriptHandler := preload("res://addons/godot_ai/handlers/script_handler.gd")
+const ShaderHandler := preload("res://addons/godot_ai/handlers/shader_handler.gd")
+const ResourceHandler := preload("res://addons/godot_ai/handlers/resource_handler.gd")
+const VisualShaderHandler := preload("res://addons/godot_ai/handlers/visual_shader_handler.gd")
 const _LINK_PATH := "res://_mcp_link_probe"
 const _FILE_LINK_PATH := "res://_mcp_link_probe_scene.tscn"
 var _link_target := ""
@@ -456,13 +460,64 @@ func test_write_text_through_link_leaves_the_outside_folder_untouched() -> void:
 	assert_eq(DirAccess.get_files_at(_link_target).size(), 0, "nothing may be written outside the project")
 
 
-func test_read_through_linked_directory_is_still_allowed() -> void:
-	## Reads keep following links: the dev layout reads the plugin through the
-	## test_project/addons/godot_ai junction, and ResourceLoader does the same.
+## Put a file in the outside folder, so a read that escapes would return it.
+func _plant_outside_file(file_name: String, content: String) -> void:
+	var file := FileAccess.open(_link_target.path_join(file_name), FileAccess.WRITE)
+	file.store_string(content)
+	file.close()
+
+
+func test_content_reads_refuse_path_through_linked_directory() -> void:
+	## The read half of #1305: read_text returned a file outside the project.
+	## Every read that hands file contents back must refuse the link.
+	if not _make_dir_link():
+		skip("could not create a symlink or junction on this platform")
+		return
+	_plant_outside_file("secret.txt", "OUTSIDE_MARKER")
+	_plant_outside_file("secret.gd", "extends Node\n# OUTSIDE_MARKER\n")
+	_plant_outside_file("secret.gdshader", "shader_type spatial;\n// OUTSIDE_MARKER\n")
+	var results: Dictionary = {
+		"read_text": FilesystemHandler.new().read_file({"path": _LINK_PATH + "/secret.txt"}),
+		"import_get": FilesystemHandler.new().import_get({"path": _LINK_PATH + "/secret.txt"}),
+		"script read": ScriptHandler.new(null).read_script({"path": _LINK_PATH + "/secret.gd"}),
+		"script outline": ScriptHandler.new(null).find_symbols({"path": _LINK_PATH + "/secret.gd"}),
+		"shader get": ShaderHandler.new().get_shader({"path": _LINK_PATH + "/secret.gdshader"}),
+		"visual shader graph": VisualShaderHandler.new().get_graph({"path": _LINK_PATH + "/secret.tres"}),
+	}
+	for op: String in results:
+		var result: Dictionary = results[op]
+		assert_true(result.has("error"), "%s through a link must fail" % op)
+		var error_info: Dictionary = result.get("error", {})
+		assert_contains(str(error_info.get("message", "")), "filesystem link", "%s must name the link refusal" % op)
+		assert_false(JSON.stringify(result).contains("OUTSIDE_MARKER"), "%s must not return the outside file" % op)
+	assert_true(McpPathValidator.read_error(_LINK_PATH + "\\secret.txt") is Dictionary, "backslash spelling must be refused too")
+
+
+func test_resource_load_refuses_json_through_a_link() -> void:
+	## Godot loads any .json as a JSON resource whose `data` is the parsed
+	## file, so resource_manage load returned outside files through a link.
+	if not _make_dir_link():
+		skip("could not create a symlink or junction on this platform")
+		return
+	_plant_outside_file("secrets.json", "{\"api_key\": \"OUTSIDE_MARKER\"}")
+	var result := ResourceHandler.new(null).load_resource({"path": _LINK_PATH + "/secrets.json"})
+	assert_true(result.has("error"), "loading JSON through a link must fail")
+	assert_false(JSON.stringify(result).contains("OUTSIDE_MARKER"), "load must not return the outside file")
+	var inside := JSON.new()
+	inside.resource_path = "res://tests/not_linked.json"
+	assert_eq(McpPathValidator.linked_json_error(inside), null, "JSON outside any link still loads")
+
+
+func test_resource_loader_reads_still_follow_links() -> void:
+	## Only reads that return file contents refuse links. The plain validator
+	## (used before ResourceLoader loads) is unchanged, as the editor itself
+	## loads linked folders: the dev layout loads the plugin through the
+	## test_project/addons/godot_ai junction.
 	if not _make_dir_link():
 		skip("could not create a symlink or junction on this platform")
 		return
 	assert_eq(McpPathValidator.validate_resource_path(_LINK_PATH + "/escape.txt"), "")
+	assert_eq(McpPathValidator.read_error("res://_mcp_link_probe_sibling/ok.txt"), null)
 
 
 func test_write_beside_a_link_is_still_allowed() -> void:

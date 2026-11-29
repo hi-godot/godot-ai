@@ -78,6 +78,9 @@ func load_resource(params: Dictionary) -> Dictionary:
 	var res: Resource = load(path)
 	if res == null:
 		return ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Failed to load resource: %s" % path)
+	var json_link_err: Variant = McpPathValidator.linked_json_error(res, "path")
+	if json_link_err != null:
+		return json_link_err
 
 	var properties: Array[Dictionary] = []
 	for prop in res.get_property_list():
@@ -142,6 +145,9 @@ func assign_resource(params: Dictionary) -> Dictionary:
 	var res: Resource = load(resource_path)
 	if res == null:
 		return ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Failed to load resource: %s" % resource_path)
+	var json_link_err: Variant = McpPathValidator.linked_json_error(res, "resource_path")
+	if json_link_err != null:
+		return json_link_err
 
 	var old_value = node.get(property)
 
