@@ -88,7 +88,9 @@ func run(params: Dictionary, operation: String, active: Callable = Callable()) -
 
 func _run(params: Dictionary, operation: String) -> Dictionary:
 	var source := str(params.get("path", "")).trim_suffix("/")
-	var error = McpPathValidator.path_error(source, "path", true)
+	## Links are refused below by `_confined_without_links`, which keeps this
+	## handler's own refusal contract (`_unchanged`, `outcome: unchanged`).
+	var error = McpPathValidator.path_error(source, "path", true, false)
 	if error != null:
 		return error
 	source = source.simplify_path()
@@ -106,7 +108,7 @@ func _run(params: Dictionary, operation: String) -> Dictionary:
 			return _unchanged("new_name must be a nonempty bare name without path separators")
 		destination = source.get_base_dir().path_join(name)
 	if operation != "remove":
-		error = McpPathValidator.path_error(destination, "new_path", true)
+		error = McpPathValidator.path_error(destination, "new_path", true, false)
 		if error != null:
 			return error
 		destination = destination.simplify_path()
@@ -620,16 +622,13 @@ func _large_owner_unchanged(path: String, original: Dictionary) -> bool:
 
 
 func _confined_without_links(path: String) -> bool:
-	var dir := DirAccess.open("res://")
-	if dir == null or not dir.has_method("is_link"):
+	var linked := McpPathValidator.linked_segment(path)
+	if linked == "res://":
 		_fault = "Filesystem link inspection is unavailable; refusing mutation"
 		return false
-	var current := "res://"
-	for component in path.trim_prefix("res://").split("/"):
-		current = current.path_join(component)
-		if bool(dir.call("is_link", current)):
-			_fault = "Linked filesystem paths cannot be mutated: %s" % current
-			return false
+	if not linked.is_empty():
+		_fault = "Linked filesystem paths cannot be mutated: %s" % linked
+		return false
 	return true
 
 
