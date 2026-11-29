@@ -27,11 +27,14 @@ const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 ## bad path is a value-domain error, and funneling every site through one
 ## wrapper keeps the error code consistent across all handlers.
 ##
-## Known limitation: containment is lexical (`globalize_path` + `simplify_path`
-## prefix match). It does NOT resolve symlinks — GDScript exposes no realpath.
-## A symlink *inside* the project that points outside it can therefore defeat
-## the under-root check. This matches the engine's own `res://` resolution and
-## is accepted; the loopback trust boundary is the primary control.
+## Links: containment is lexical (`globalize_path` + `simplify_path` prefix
+## match). GDScript exposes no realpath, so a symlink or junction *inside* the
+## project can point outside it. Writes therefore refuse any path that passes
+## through a link (#1305), the same rule `filesystem_mutation.gd` applies to
+## remove/move/rename, so "writes stay inside your project" holds. Reads still
+## follow links: the dev layout reads the plugin through the
+## `test_project/addons/godot_ai` junction, and `ResourceLoader` resolves
+## `res://` the same way.
 
 
 # Cached project / user roots. `globalize_path` is stable across the editor's
@@ -91,8 +94,9 @@ static func _contains_invalid_path_codepoint(path: String) -> bool:
 ## Pass `for_write = true` for any handler that creates/overwrites the file
 ## (write_file, create_script, patch_script, ResourceSaver-backed saves,
 ## scene saves). Write callers additionally refuse the project manifest and
-## startup override, plus the `.godot/` metadata dir. Reads default to
-## `for_write = false`, which permits inspecting those files.
+## startup override, plus the `.godot/` metadata dir, and any path that passes
+## through a symlink or junction. Reads default to `for_write = false`, which
+## permits inspecting those files.
 static func validate_resource_path(path: String, for_write: bool = false) -> String:
 	if path.is_empty():
 		return "Missing required param: path"
@@ -104,7 +108,30 @@ static func validate_resource_path(path: String, for_write: bool = false) -> Str
 	if not confine_err.is_empty():
 		return confine_err
 	if for_write:
-		return _reject_sensitive_write(path)
+		var sensitive_err := _reject_sensitive_write(path)
+		if not sensitive_err.is_empty():
+			return sensitive_err
+		return _reject_linked_write(path)
+	return ""
+
+
+## Refuse a write when any existing segment below `res://` is a symlink or
+## junction (#1305). The lexical under-root check cannot see where a link
+## points, so a link to `/tmp` let `res://link/x.txt` land outside the project.
+## The project root itself is not inspected: a project opened through a linked
+## path (e.g. ostree's `/home -> /var/home`) stays writable. Segments that do
+## not exist yet cannot be links, so writes that create new folders still work.
+## Fails closed when the project root cannot be opened.
+static func _reject_linked_write(path: String) -> String:
+	var dir := DirAccess.open("res://")
+	if dir == null:
+		return "Cannot inspect filesystem links under res://; refusing write"
+	var current := "res://"
+	var relative := path.replace("\\", "/").simplify_path().trim_prefix("res://")
+	for segment in relative.split("/", false):
+		current = current.path_join(segment)
+		if dir.is_link(current):
+			return "Refusing to write through a symlink or junction: %s" % current
 	return ""
 
 

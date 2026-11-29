@@ -369,3 +369,80 @@ func test_loadable_still_rejects_res_traversal() -> void:
 
 func test_loadable_rejects_unknown_scheme() -> void:
 	assert_false(McpPathValidator.validate_loadable_path("/etc/passwd").is_empty())
+
+
+# ----- writes through links (#1305) -----
+
+const _LINK_PATH := "res://_mcp_link_probe"
+var _link_target := ""
+
+
+func teardown() -> void:
+	_remove_link_probe()
+
+
+## Create `res://_mcp_link_probe` pointing at a folder outside the project.
+## Windows uses a directory junction (no admin rights or Developer Mode
+## needed); other platforms use `ln -s`. Returns false when the platform
+## cannot make one, so the caller can skip.
+func _make_link_probe() -> bool:
+	_remove_link_probe()
+	_link_target = OS.get_user_data_dir().path_join("mcp_link_probe_target")
+	DirAccess.make_dir_recursive_absolute(_link_target)
+	var link := ProjectSettings.globalize_path(_LINK_PATH)
+	var rc := -1
+	if OS.get_name() == "Windows":
+		rc = OS.execute("cmd", ["/c", "mklink", "/J", link.replace("/", "\\"), _link_target.replace("/", "\\")])
+	else:
+		rc = OS.execute("ln", ["-s", _link_target, link])
+	var dir := DirAccess.open("res://")
+	return rc == 0 and dir != null and dir.is_link(_LINK_PATH)
+
+
+## Remove the link itself (never through it), then the empty target folder.
+func _remove_link_probe() -> void:
+	var dir := DirAccess.open("res://")
+	if dir != null and dir.is_link(_LINK_PATH):
+		var link := ProjectSettings.globalize_path(_LINK_PATH)
+		if OS.get_name() == "Windows":
+			OS.execute("cmd", ["/c", "rmdir", link.replace("/", "\\")])
+		else:
+			OS.execute("rm", ["-f", link])
+	if not _link_target.is_empty():
+		DirAccess.remove_absolute(_link_target)
+
+
+func test_write_refuses_path_through_linked_directory() -> void:
+	## The #1305 reproduction: a link inside the project that points outside it
+	## passed the lexical under-root check, so writes landed outside res://.
+	if not _make_link_probe():
+		skip("could not create a symlink or junction on this platform")
+		return
+	for path: String in [
+		_LINK_PATH + "/escape.txt",
+		_LINK_PATH + "/new_folder/escape.gd",
+		_LINK_PATH + "\\escape.txt",
+		"res://./_mcp_link_probe/escape.txt",
+	]:
+		var err := McpPathValidator.validate_resource_path(path, true)
+		assert_contains(err, "symlink or junction", "write through the link must be refused: %s" % path)
+	var wrapped: Variant = McpPathValidator.path_error(_LINK_PATH + "/escape.txt", "path", true)
+	assert_true(wrapped is Dictionary, "path_error must return an error dict for a linked write")
+
+
+func test_read_through_linked_directory_is_still_allowed() -> void:
+	## Reads keep following links: the dev layout reads the plugin through the
+	## test_project/addons/godot_ai junction, and ResourceLoader does the same.
+	if not _make_link_probe():
+		skip("could not create a symlink or junction on this platform")
+		return
+	assert_eq(McpPathValidator.validate_resource_path(_LINK_PATH + "/escape.txt"), "")
+
+
+func test_write_beside_a_link_is_still_allowed() -> void:
+	## Only paths that pass through the link are refused; a sibling whose name
+	## merely starts the same way is an ordinary folder.
+	if not _make_link_probe():
+		skip("could not create a symlink or junction on this platform")
+		return
+	assert_eq(McpPathValidator.validate_resource_path("res://_mcp_link_probe_sibling/ok.gd", true), "")

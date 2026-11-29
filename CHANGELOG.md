@@ -9,6 +9,12 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
 ### Fixed
 
+- Writes no longer follow a symlink or junction out of the project. A link
+  inside the project that pointed elsewhere let `filesystem_manage`
+  `write_text`, `script_create`, `script_patch` and other writes land outside
+  `res://`. Writes now refuse any path that passes through a link, the rule
+  remove, move and rename already followed. Reads still follow links
+  ([#1305](https://github.com/hi-godot/godot-ai/issues/1305)).
 - Keep the runtime tools working when the plugin reloads while a game is
   running. The reloaded plugin adopted the game but waited for the helper's
   boot-time hello, which the game never sends twice, so `game_eval`, game logs
