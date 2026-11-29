@@ -110,7 +110,7 @@ func create_shader(params: Dictionary) -> Dictionary:
 
 func get_shader(params: Dictionary) -> Dictionary:
 	var path: String = params.get("path", "")
-	var path_err = McpPathValidator.path_error(path, "path")
+	var path_err = McpPathValidator.read_error(path, "path")
 	if path_err != null:
 		return path_err
 	if not FileAccess.file_exists(path):

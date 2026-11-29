@@ -15,8 +15,13 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   as, and shader validation scratch files land outside `res://`. Those writes
   now refuse any path that passes through a link, the rule remove, move and
   rename already followed. This includes links that point back inside the
-  project, so tools can no longer write into a linked folder. Reads still
-  follow links
+  project, so tools can no longer write into a linked folder. Reads that
+  return a file's contents refuse links the same way: `read_text`,
+  `import_get`, script read and outline, shader get, visual shader graph
+  reads, and `resource_manage` load or assign of a `.json` file. Addon or
+  asset folders linked into a project can no longer be read as text through
+  these tools. Opening scenes and loading other resources still go through
+  links, as the editor does
   ([#1305](https://github.com/hi-godot/godot-ai/issues/1305)).
 - Keep the runtime tools working when the plugin reloads while a game is
   running. The reloaded plugin adopted the game but waited for the helper's
