@@ -68,6 +68,9 @@ def test_path_validator_implements_layered_checks() -> None:
     # symlink or junction inside the project points.
     assert "_reject_linked_write(path)" in source
     assert ".is_link(" in source
+    # ...and remove/move/rename share that one link check instead of a copy.
+    mutation = (PLUGIN_ROOT / "handlers" / "filesystem_mutation.gd").read_text(encoding="utf-8")
+    assert "McpPathValidator.linked_segment(" in mutation
 
 
 def test_script_handler_uses_path_validator_at_every_entry_point() -> None:

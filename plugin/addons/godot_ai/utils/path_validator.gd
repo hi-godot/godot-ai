@@ -28,13 +28,13 @@ const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 ## wrapper keeps the error code consistent across all handlers.
 ##
 ## Links: containment is lexical (`globalize_path` + `simplify_path` prefix
-## match). GDScript exposes no realpath, so a symlink or junction *inside* the
-## project can point outside it. Writes therefore refuse any path that passes
-## through a link (#1305), the same rule `filesystem_mutation.gd` applies to
-## remove/move/rename, so "writes stay inside your project" holds. Reads still
-## follow links: the dev layout reads the plugin through the
-## `test_project/addons/godot_ai` junction, and `ResourceLoader` resolves
-## `res://` the same way.
+## match), so a symlink, junction or other reparse point *inside* the project
+## can point outside it. Writes therefore refuse any path that passes through
+## a link (#1305), including links that resolve back inside the project: one
+## rule, shared through `linked_segment`, with what `filesystem_mutation.gd`
+## applies to remove/move/rename. Reads still follow links: the dev layout
+## reads the plugin through the `test_project/addons/godot_ai` junction, and
+## `ResourceLoader` resolves `res://` the same way.
 
 
 # Cached project / user roots. `globalize_path` is stable across the editor's
@@ -95,9 +95,13 @@ static func _contains_invalid_path_codepoint(path: String) -> bool:
 ## (write_file, create_script, patch_script, ResourceSaver-backed saves,
 ## scene saves). Write callers additionally refuse the project manifest and
 ## startup override, plus the `.godot/` metadata dir, and any path that passes
-## through a symlink or junction. Reads default to `for_write = false`, which
+## through a filesystem link. Reads default to `for_write = false`, which
 ## permits inspecting those files.
-static func validate_resource_path(path: String, for_write: bool = false) -> String:
+##
+## `refuse_links = false` is only for callers that refuse links themselves
+## with their own error contract (`filesystem_mutation.gd` reports linked
+## remove/move/rename as INVALID_PARAMS with `outcome: unchanged`).
+static func validate_resource_path(path: String, for_write: bool = false, refuse_links: bool = true) -> String:
 	if path.is_empty():
 		return "Missing required param: path"
 	if _contains_invalid_path_codepoint(path):
@@ -111,28 +115,40 @@ static func validate_resource_path(path: String, for_write: bool = false) -> Str
 		var sensitive_err := _reject_sensitive_write(path)
 		if not sensitive_err.is_empty():
 			return sensitive_err
-		return _reject_linked_write(path)
+		if refuse_links:
+			return _reject_linked_write(path)
 	return ""
 
 
-## Refuse a write when any existing segment below `res://` is a symlink or
-## junction (#1305). The lexical under-root check cannot see where a link
-## points, so a link to `/tmp` let `res://link/x.txt` land outside the project.
-## The project root itself is not inspected: a project opened through a linked
-## path (e.g. ostree's `/home -> /var/home`) stays writable. Segments that do
-## not exist yet cannot be links, so writes that create new folders still work.
-## Fails closed when the project root cannot be opened.
-static func _reject_linked_write(path: String) -> String:
+## The first segment of `path` below `res://` that is a filesystem link, or ""
+## when there is none (#1305). On Windows `DirAccess.is_link` is true for any
+## reparse point: symlinks, junctions and other reparse points all count.
+## The project root itself is not inspected, so a project opened through a
+## linked path (e.g. ostree's `/home -> /var/home`) stays writable. Segments
+## that do not exist yet cannot be links, so writes that create new folders
+## still work. Returns "res://" when the project root cannot be opened, so
+## callers fail closed.
+static func linked_segment(path: String) -> String:
 	var dir := DirAccess.open("res://")
 	if dir == null:
-		return "Cannot inspect filesystem links under res://; refusing write"
+		return "res://"
 	var current := "res://"
 	var relative := path.replace("\\", "/").simplify_path().trim_prefix("res://")
 	for segment in relative.split("/", false):
 		current = current.path_join(segment)
 		if dir.is_link(current):
-			return "Refusing to write through a symlink or junction: %s" % current
+			return current
 	return ""
+
+
+## Refuse a write through a filesystem link. The lexical under-root check
+## cannot see where a link points, so a link to `/tmp` let `res://link/x.txt`
+## land outside the project.
+static func _reject_linked_write(path: String) -> String:
+	var linked := linked_segment(path)
+	if linked.is_empty():
+		return ""
+	return "Refusing to write through a filesystem link (symlink, junction or reparse point): %s" % linked
 
 
 ## Returns "" when `path` is safe to hand to `ResourceLoader.load` / `.exists`.
@@ -250,10 +266,20 @@ static func _reject_windows_alias(relative: String) -> String:
 ## when the path is fine. The single wrapper every handler should use so the
 ## error code (VALUE_OUT_OF_RANGE — a bad path is a value-domain error) stays
 ## consistent. `param_name` is prefixed onto the message for context.
-static func path_error(path: String, param_name: String = "path", for_write: bool = false) -> Variant:
+static func path_error(path: String, param_name: String = "path", for_write: bool = false, refuse_links: bool = true) -> Variant:
 	if path.is_empty():
 		return ErrorCodes.make(ErrorCodes.MISSING_REQUIRED_PARAM, "Missing required param: %s" % param_name)
-	var err := validate_resource_path(path, for_write)
+	var err := validate_resource_path(path, for_write, refuse_links)
+	if err.is_empty():
+		return null
+	return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "%s: %s" % [param_name, err])
+
+
+## Just the link refusal, as a ready error dict or null. For writes whose
+## target comes from editor state rather than a validated parameter (for
+## example `scene_save` writing the open scene's `scene_file_path`).
+static func link_error(path: String, param_name: String = "path") -> Variant:
+	var err := _reject_linked_write(path)
 	if err.is_empty():
 		return null
 	return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "%s: %s" % [param_name, err])
