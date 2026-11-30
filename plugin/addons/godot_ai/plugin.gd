@@ -440,6 +440,7 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	_dispatcher.register_lazy("create_resource", "resource", &"create_resource")
 	_dispatcher.register_lazy("create_sprite_frames", "resource", &"create_sprite_frames")
 	_dispatcher.register_lazy("set_resource_properties", "resource", &"set_resource_properties")
+	_dispatcher.register_lazy("mesh_surface_formats", "resource", &"mesh_surface_formats")
 	_dispatcher.register_lazy("get_resource_info", "resource", &"get_resource_info")
 	_dispatcher.register_lazy("get_class_info", "api", &"get_class_info")
 	_dispatcher.register_lazy("read_file", "filesystem", &"read_file")

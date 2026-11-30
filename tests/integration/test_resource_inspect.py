@@ -8,6 +8,26 @@ import websockets
 from tests.conftest import MockGodotPlugin, perform_v4_handshake
 
 
+async def test_mesh_surface_formats_reads_one_page(mcp_stack):
+    client, plugin = mcp_stack
+    params = {"node_path": "/Main/Mesh", "offset": 2, "limit": 1, "scene_file": "res://main.tscn"}
+    page = {"surfaces": [{"index": 2, "channels": ["vertex", "uv2"]}], "next_offset": 3}
+
+    async def respond():
+        command = await plugin.recv_command()
+        assert command["command"] == "mesh_surface_formats"
+        assert command["params"] == params
+        await plugin.send_response(command["request_id"], page)
+
+    task = asyncio.create_task(respond())
+    result = await client.call_tool(
+        "resource_manage",
+        {"op": "mesh_surface_formats", "params": params, "session_id": "mcp-test"},
+    )
+    await task
+    assert result.data == page
+
+
 async def test_resource_inspect_returns_graph(mcp_stack):
     client, plugin = mcp_stack
     graph = {
