@@ -321,7 +321,7 @@ Calls take the form:
 | `test_manage` | `results_get` |
 | `animation_manage` | `tree_point_add`, `tree_point_set`, `tree_point_remove`, `tree_create`, `tree_get`, `tree_node_add`, `tree_node_remove`, `tree_node_set`, `tree_connect`, `tree_disconnect`, `tree_transition_add`, `tree_transition_set`, `tree_transition_remove`, `library_add`, `library_remove`, `library_list`, `player_create`, `delete`, `validate`, `add_property_track`, `add_method_track`, `add_audio_track`, `set_autoplay`, `play`, `stop`, `list`, `get`, `create_simple`, `preset_fade`, `preset_slide`, `preset_shake`, `preset_pulse` |
 | `material_manage` | `create`, `set_param`, `set_shader_param`, `get`, `list`, `inspect_surfaces`, `assign`, `apply_to_node`, `apply_preset`, `visual_shader_create_graph`, `visual_shader_get`, `visual_shader_node_catalog`, `visual_shader_edit`, `shader_create`, `shader_get`, `shader_validate`, `shader_patch` |
-| `audio_manage` | `bus_list`, `bus_add`, `bus_remove`, `bus_set`, `bus_effect_add`, `bus_effect_set`, `bus_effect_remove`, `bus_layout_save`, `player_create`, `player_set_stream`, `player_set_playback`, `play`, `stop`, `list` |
+| `audio_manage` | `interactive_create`, `interactive_get`, `interactive_switch`, `bus_list`, `bus_add`, `bus_remove`, `bus_set`, `bus_effect_add`, `bus_effect_set`, `bus_effect_remove`, `bus_layout_save`, `player_create`, `player_set_stream`, `player_set_playback`, `play`, `stop`, `list` |
 | `particle_manage` | `create`, `set_main`, `set_process`, `set_draw_pass`, `restart`, `get`, `apply_preset` |
 | `camera_manage` | `create`, `configure`, `set_limits_2d`, `set_damping_2d`, `follow_2d`, `get`, `list`, `check_framing`, `apply_preset` |
 | `signal_manage` | `list`, `connect`, `disconnect` |
@@ -823,6 +823,16 @@ metadata and autoplay alongside its clip details.
 
 
 ### Audio bus layouts
+
+Use `audio_manage(op="interactive_create")` to save a named playlist as a native
+`AudioStreamInteractive`. Supply a fresh `path` ending in `.tres`, an ordered
+`clips` array such as `[{"name":"forest","stream_path":"res://music/forest.ogg"},{"name":"battle","stream_path":"res://music/battle.ogg"}]`,
+and optionally an `initial_clip` name. The parent directory must already exist.
+`interactive_get(path)` reads the saved clips and entry from disk. To audition,
+assign the resource with `player_set_stream`, call `play`, then call
+`interactive_switch(player_path, clip="battle")`. The request queues on the
+existing preview playback and reports the previous and requested clips. The
+saved score uses Godot's default transition behavior.
 
 `audio_manage` exposes native AudioServer buses and effects. Bus/effect edits
 use global editor undo and do not require an open scene. Master cannot be
