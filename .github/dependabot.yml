@@ -24,6 +24,12 @@ updates:
   # one grouped PR is the starting point for the reviewed, coordinated
   # upgrade, which also updates RUNTIME_DEPENDENCIES. Never auto-merge it.
   #
+  # The coordinated commit also advances dependency_cutoff in
+  # plugin/addons/godot_ai/plugin.cfg to a time after the last upload of the
+  # new versions. Released installs resolve with that cutoff as
+  # --exclude-newer, so new pins behind an old cutoff cannot install (see
+  # docs/releasing.md).
+  #
   # Groups apply to version updates only. Security updates, if enabled,
   # still arrive as their own PRs so a fix is never held behind the group.
   # A dependency joins the first group it matches.
