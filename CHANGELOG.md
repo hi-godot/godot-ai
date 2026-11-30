@@ -29,6 +29,12 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   and runtime input failed until the game was restarted. The helper's
   once-a-second activity beacon now stands in for it.
 
+### Changed
+
+- Update the reviewed runtime dependency set to FastMCP/FastMCP-slim 4.2.6,
+  httpx 0.29.0, httpx2/httpcore2 2.16.2, AnyIO 4.16.0 and Pydantic 2.14.4,
+  with a new dependency upload cutoff.
+
 ## 4.4.2 (2026-11-16)
 
 ### Fixed
