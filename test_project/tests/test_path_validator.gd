@@ -467,6 +467,30 @@ func _plant_outside_file(file_name: String, content: String) -> void:
 	file.close()
 
 
+func test_csg_bake_refuses_a_linked_output_directory() -> void:
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		skip("An edited scene is required for a CSG bake")
+		return
+	if not _make_dir_link():
+		skip("Could not create a symlink or junction on this platform")
+		return
+	_plant_outside_file("existing.tres", "original content")
+	var shape := CSGBox3D.new()
+	track(shape)
+	root.add_child(shape, true)
+	var handler := preload("res://addons/godot_ai/handlers/csg_handler.gd").new(null)
+	for filename in ["new.res", "existing.tres"]:
+		var result := handler.bake_mesh({
+			"path": McpScenePath.from_node(shape, root),
+			"resource_path": _LINK_PATH.path_join(filename),
+		})
+		assert_is_error(result, McpErrorCodes.VALUE_OUT_OF_RANGE)
+		assert_contains(result.get("error", {}).get("message", ""), "filesystem link")
+	assert_false(FileAccess.file_exists(_link_target.path_join("new.res")))
+	assert_eq(FileAccess.get_file_as_string(_link_target.path_join("existing.tres")), "original content")
+
+
 func test_content_reads_refuse_path_through_linked_directory() -> void:
 	## The read half of #1305: read_text returned a file outside the project.
 	## Every read that hands file contents back must refuse the link.
