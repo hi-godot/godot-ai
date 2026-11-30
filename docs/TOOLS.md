@@ -836,7 +836,7 @@ The incoming time offset must be nonpositive and the outgoing time offset
 must be nonnegative. Omitted handles default to `[0, 0]`.
 
 The operation adds the track and all its keys in one editor undo action.
-It rejects an identical Bézier track with the same path and native key data.
+One Bézier track may target each resolved node and property in an animation.
 Use `animation_manage(op="get")` on the clip to inspect the `bezier` track.
 Each Bézier key includes `scalar_value`, `in_handle`, and `out_handle` along
 with the generic key fields. Save the scene to persist an embedded clip.

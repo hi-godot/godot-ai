@@ -233,31 +233,27 @@ func test_refuses_control_points_that_overflow_native_segments() -> void:
 	assert_eq(_clip.get_track_count(), 0)
 
 
-func test_scene_undo_and_redo_preserve_interleaved_tracks_on_same_path() -> void:
-	var initial := _clip.add_track(Animation.TYPE_BEZIER)
-	_clip.track_set_path(initial, NodePath(DOOR_PATH))
-	_clip.bezier_track_insert_key(initial, 0.0, -5.0)
+func test_duplicate_target_is_refused_for_a_distinct_curve_or_node_alias() -> void:
 	var params := _params([{"time": 0.0, "value": 10.0}])
-	var result := _handler.add_bezier_track(params)
-	assert_has_key(result, "data")
-	if not result.has("data"):
-		return
+	params["_dispatcher_metadata"] = true
+	assert_has_key(_handler.add_bezier_track(params), "data")
+	params.track_path = "./" + DOOR_PATH
+	params.keyframes = [{"time": 0.0, "value": -5.0}]
+	assert_is_error(_handler.add_bezier_track(params), ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_eq(_clip.get_track_count(), 1)
+	assert_eq(_clip.bezier_track_get_key_value(0, 0), 10.0)
 
+
+func test_undo_preserves_manual_curve_and_redo_skips_occupied_target() -> void:
+	var params := _params([{"time": 0.0, "value": 10.0}])
+	assert_has_key(_handler.add_bezier_track(params), "data")
 	var later := _clip.add_track(Animation.TYPE_BEZIER, 0)
 	_clip.track_set_path(later, NodePath(DOOR_PATH))
 	_clip.bezier_track_insert_key(later, 0.0, -10.0)
 	var history := _undo_redo.get_history_undo_redo(_undo_redo.get_object_history_id(_scene_root))
-	assert_true(history != null)
-	if history == null:
-		return
 	assert_true(history.undo())
-	assert_eq(_clip.get_track_count(), 2)
+	assert_eq(_clip.get_track_count(), 1)
 	assert_eq(_clip.bezier_track_get_key_value(0, 0), -10.0)
-	assert_eq(_clip.bezier_track_get_key_value(1, 0), -5.0)
 	assert_true(history.redo())
-	assert_eq(_clip.get_track_count(), 3)
+	assert_eq(_clip.get_track_count(), 1)
 	assert_eq(_clip.bezier_track_get_key_value(0, 0), -10.0)
-	assert_eq(_clip.bezier_track_get_key_value(1, 0), -5.0)
-	assert_eq(_clip.bezier_track_get_key_value(2, 0), 10.0)
-	assert_is_error(_handler.add_bezier_track(params), ErrorCodes.VALUE_OUT_OF_RANGE)
-	assert_eq(_clip.get_track_count(), 3)

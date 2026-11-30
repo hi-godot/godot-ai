@@ -9,9 +9,11 @@ var _animation: Animation
 var _staged: Animation
 var _path: NodePath
 var _inserted := false
+var _player: WeakRef
 
 
-func _init(animation: Animation, staged: Animation) -> void:
+func _init(animation: Animation, staged: Animation, player: AnimationPlayer) -> void:
+	_player = weakref(player)
 	_animation = animation
 	_staged = staged
 	_path = staged.track_get_path(0)
@@ -173,12 +175,24 @@ static func _handle(value: Variant, location: String, incoming: bool) -> Variant
 	return handle
 
 
-func has_identical_track() -> bool:
-	return _find_track() != -1
+func has_target_track() -> bool:
+	var player := _player.get_ref() as AnimationPlayer
+	var root := player.get_node_or_null(player.root_node) if player != null else null
+	var target := root.get_node_or_null(NodePath(_path.get_concatenated_names())) if root != null else null
+	for index in _animation.get_track_count():
+		if _animation.track_get_type(index) != Animation.TYPE_BEZIER:
+			continue
+		var existing := _animation.track_get_path(index)
+		if existing == _path:
+			return true
+		if target != null and existing.get_concatenated_subnames() == _path.get_concatenated_subnames():
+			if root.get_node_or_null(NodePath(existing.get_concatenated_names())) == target:
+				return true
+	return false
 
 
 func apply() -> void:
-	if has_identical_track():
+	if has_target_track():
 		push_warning("Bézier track '%s' already exists; skipped duplicate redo" % _path)
 		return
 	_staged.copy_track(0, _animation)

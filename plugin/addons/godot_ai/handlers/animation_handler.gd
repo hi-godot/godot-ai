@@ -335,9 +335,6 @@ func _undo_remove_authored_value_track(anim: Animation, authored: Animation) -> 
 # ============================================================================
 
 func add_bezier_track(params: Dictionary) -> Dictionary:
-	for field in params:
-		if field not in ["player_path", "animation_name", "track_path", "keyframes", "_request_id"]:
-			return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Unknown Bézier track field '%s'" % [field])
 	for field in ["player_path", "animation_name", "track_path"]:
 		var value: Variant = params.get(field, "")
 		if not value is String:
@@ -362,10 +359,10 @@ func add_bezier_track(params: Dictionary) -> Dictionary:
 	if staged.has("error"):
 		return staged
 	var track: Animation = staged.animation
-	var edit := BezierTrack.new(anim, track)
-	if edit.has_identical_track():
+	var edit := BezierTrack.new(anim, track, player)
+	if edit.has_target_track():
 		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
-			"An identical Bézier track already exists at '%s'; create a distinct curve" % track_path)
+			"A Bézier track already targets '%s'" % track_path)
 
 	_create_scene_pinned_action("MCP: Add Bézier track %s to %s" % [track_path, anim_name])
 	_undo_redo.add_do_method(edit, &"apply")
