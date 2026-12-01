@@ -202,9 +202,12 @@ RESULT=$(curl -fsS "$SERVER_URL" -X POST "${HEADERS[@]}" \
 # Anchored to the script's own location so the gate cannot be silently
 # disabled by running from a different cwd (an empty glob would read as
 # "expect 0 suites" and pass anything).
+# Discovery walks subdirectories (#1233) and skips hidden ones, so count the
+# same way. (No suite lives under a .gdignore directory in this checkout.)
 TESTS_DIR="$REPO_ROOT/test_project/tests"
-EXPECTED_SUITES=$(ls "$TESTS_DIR"/test_*.gd 2>/dev/null | wc -l | tr -d ' ')
-EXPECTED_SUITE_NAMES=$(ls "$TESTS_DIR"/test_*.gd 2>/dev/null | xargs -n1 basename 2>/dev/null | sed -e 's/^test_//' -e 's/\.gd$//')
+SUITE_FILES=$(find "$TESTS_DIR" -mindepth 1 -name '.*' -prune -o -type f -name 'test_*.gd' -print 2>/dev/null)
+EXPECTED_SUITES=$(printf '%s\n' "$SUITE_FILES" | grep -c . || true)
+EXPECTED_SUITE_NAMES=$(printf '%s\n' "$SUITE_FILES" | xargs -n1 basename 2>/dev/null | sed -e 's/^test_//' -e 's/\.gd$//')
 if [ "$EXPECTED_SUITES" -eq 0 ]; then
   echo "ERROR: found no test_*.gd files under $TESTS_DIR — cannot establish the expected suite count (#882)"
   exit 1

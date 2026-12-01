@@ -7,6 +7,15 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
 ## Unreleased
 
+### Added
+
+- `test_run` finds suites in subdirectories of `res://tests/`, so tests can
+  mirror a feature-based layout. Hidden directories and directories with a
+  `.gdignore` are skipped, load errors name the script by its path under
+  `res://tests/`, and a second suite reusing a `suite_name()` is refused with
+  both paths in `load_errors`
+  ([#1233](https://github.com/hi-godot/godot-ai/issues/1233)).
+
 ### Fixed
 
 - Writes no longer follow a symlink or junction out of the project. A link

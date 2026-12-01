@@ -34,12 +34,22 @@ That's the whole loop.
 
 ## Discovery rules
 
-- Scanned directory: `res://tests/` in the currently open project. Top level
-  only — subdirectories are not scanned.
+- Scanned directory: `res://tests/` in the currently open project, including
+  every subdirectory, so a test tree can mirror a feature-based source layout
+  (`res://tests/auth/login/test_login.gd`).
+- Hidden directories and any directory containing a `.gdignore` file are
+  skipped with everything below them. Fixture scripts named `test_*.gd` belong
+  in such a directory; Godot also does not import resources in a `.gdignore`
+  directory, so keep fixtures your tests load (scenes, `.tres`) elsewhere.
 - Filename must match `test_*.gd`; the script must extend `McpTestSuite` and
   be instantiable.
 - A file that fails to load (parse error, duplicate method, wrong base class)
-  is reported in the response's `load_errors`; the remaining suites still run.
+  is reported in the response's `load_errors` by its path relative to
+  `res://tests/`; the remaining suites still run.
+- `suite_name()` must be unique across the whole tree. When two scripts
+  return the same name, the one whose relative path sorts first runs and the
+  other is reported in `load_errors` with both paths, so a `suite=` filter
+  never matches two suites.
 - Suites run sorted by `suite_name()`; within a suite, `test_*` methods run in
   alphabetical order.
 - A `suite=` filter that names no registered suite is an `INVALID_PARAMS`
