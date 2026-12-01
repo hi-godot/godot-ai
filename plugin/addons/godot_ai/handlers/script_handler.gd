@@ -616,13 +616,21 @@ func build_csharp(params: Dictionary) -> Dictionary:
 			% [DotnetBuild.MAX_MAX_DIAGNOSTICS, max_diagnostics],
 		)
 	var include_warnings := bool(params.get("include_warnings", true))
+	var restore := bool(params.get("restore", false))
 
 	if not editor_has_dotnet():
-		return ErrorCodes.make(
-			ErrorCodes.VALUE_OUT_OF_RANGE,
+		## Not a bad value or a transient state: this editor binary cannot
+		## build C# at all, and retrying will not change that.
+		return ErrorCodes.make_not_ready(
+			ErrorCodes.SUB_EDITOR_UNAVAILABLE,
 			"This editor build has no .NET support, so it cannot build or load C#. "
 			+ "Open the project in the .NET (mono) build of Godot.",
+			false,
 		)
+
+	var assembly_err := DotnetBuild.assembly_name_error(DotnetBuild.configured_assembly_name())
+	if not assembly_err.is_empty():
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, assembly_err)
 
 	var project := DotnetBuild.find_project_file()
 	if project.is_empty():
@@ -640,6 +648,10 @@ func build_csharp(params: Dictionary) -> Dictionary:
 			+ "Project > Tools > C# > Create C# solution, or by creating a C# script in the editor.",
 		)
 
+	var project_err := DotnetBuild.project_file_error(project)
+	if not project_err.is_empty():
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "%s: %s" % [project, project_err])
+
 	var request_id: String = params.get("_request_id", "")
 	if _connection == null or request_id.is_empty():
 		return ErrorCodes.make(
@@ -647,8 +659,15 @@ func build_csharp(params: Dictionary) -> Dictionary:
 			"build_csharp must run as a top-level deferred command (not inside batch_execute).",
 		)
 	var started := DotnetBuild.start(
-		_connection, request_id, project, timeout_sec, include_warnings, max_diagnostics
+		_connection, request_id, project, timeout_sec, include_warnings, max_diagnostics, restore
 	)
+	if bool(started.get("sdk_missing", false)):
+		return ErrorCodes.make(
+			ErrorCodes.RESOURCE_NOT_FOUND,
+			"No .NET SDK found: no `dotnet` host under DOTNET_ROOT, the standard "
+			+ "install locations, the dotnet-install defaults, or PATH of the process that launched "
+			+ "the editor. Install the .NET SDK or set DOTNET_ROOT, then restart the editor.",
+		)
 	if bool(started.get("join_refused", false)):
 		return ErrorCodes.make(
 			ErrorCodes.VALUE_OUT_OF_RANGE,
@@ -659,8 +678,7 @@ func build_csharp(params: Dictionary) -> Dictionary:
 	if bool(started.get("spawn_failed", false)):
 		return ErrorCodes.make(
 			ErrorCodes.RESOURCE_NOT_FOUND,
-			"Could not start '%s'. Install the .NET SDK and make sure `dotnet` " % started.executable
-			+ "is on PATH (or set DOTNET_ROOT) for the process that launched the editor.",
+			"Could not start '%s'. Check that this .NET SDK install is intact." % started.executable,
 		)
 	return {
 		"_deferred": true,

@@ -251,9 +251,38 @@ explicit build, `script_manage(op="build")` (#1251), described below.
     and the result says `timed_out: true`, `diagnostics_status:
     "not_checked"` even if some errors were printed before the kill, and
     `termination_confirmed`, true only when Windows `taskkill /T` proved the
-    whole tree gone; POSIX kills the exact PID only),
+    whole tree gone; POSIX kills the exact PID only. The Roslyn compiler
+    server, `VBCSCompiler`, that an earlier build started is shared across
+    builds and exits on its own after an idle period; it is not part of a
+    later build's tree),
     `include_warnings` (default true; counts always include warnings),
-    `max_diagnostics` (1–1000).
+    `max_diagnostics` (1–1000), `restore` (default false: the build runs
+    with `--no-restore`; a never-restored project fails with `NETSDK1004`
+    and the result carries `restore_hint`).
+  - **Trust boundary.** `dotnet build` is not a sandboxed compile. MSBuild
+    runs every target the `.csproj` declares, plus any `Directory.Build.props`
+    / `Directory.Build.targets` it finds in the project folder or any parent
+    folder, and those targets can run arbitrary commands. `restore=true`
+    adds a NuGet restore, which downloads packages and runs the build logic
+    they ship. `--no-restore` does not make the build offline: MSBuild still
+    resolves the project SDK (`<Project Sdk="Godot.NET.Sdk/x.y.z">`) through
+    its NuGet SDK resolver, which downloads that SDK package when it is not
+    already in the local NuGet cache. A client that can write files through `filesystem_manage` or
+    `script_create` can write a `.csproj` or `Directory.Build.*` file, so
+    write + build is native code execution on the editor's machine, without
+    running the game. This is not a new privilege class (the same client can
+    already edit scripts the editor runs as `@tool`), but only connect
+    clients you would let run commands on this machine. The command line
+    itself is fixed: no request parameter reaches the `dotnet` arguments.
+  - The project file is `res://<assembly_name>.csproj` or the only `.csproj`
+    in the project root. An `assembly_name` holding a path separator, `:` or
+    `..` is refused, as is a `.csproj` that is, or sits under, a symlink,
+    junction or reparse point (the rule file reads and writes follow,
+    #1306 / #1307). The `dotnet` host is resolved to an absolute path from
+    `DOTNET_ROOT`, the standard install locations, the `dotnet-install`
+    script defaults or `PATH`;
+    when none exists the op fails with `RESOURCE_NOT_FOUND` instead of
+    launching a bare `dotnet`.
   - A second request while a build runs joins it and receives the same
     result (`shared_build: true`) instead of starting a parallel build. A
     joiner whose `timeout_sec` would expire before the running build can
@@ -261,9 +290,11 @@ explicit build, `script_manage(op="build")` (#1251), described below.
     would cover it) rather than left to time out.
   - It builds only. The editor loads the rebuilt assembly when its window
     regains focus or after its own Build button (`reload_hint`).
-  - Refusals: a non-.NET editor (`VALUE_OUT_OF_RANGE`), no `.csproj`
+  - Refusals: a non-.NET editor (`EDITOR_NOT_READY` with
+    `sub_code: EDITOR_UNAVAILABLE`, `retryable: false`), no `.csproj`
     (`RESOURCE_NOT_FOUND`), several `.csproj` with none matching the
-    assembly name (`VALUE_OUT_OF_RANGE`), `dotnet` not launchable
+    assembly name, an unsafe assembly name or a linked `.csproj`
+    (`VALUE_OUT_OF_RANGE`), no .NET SDK or `dotnet` not launchable
     (`RESOURCE_NOT_FOUND`), and `EDITOR_NOT_READY` while the game is
     playing (the running game holds the assembly). Must be called as a
     top-level op, not inside `batch_execute`.

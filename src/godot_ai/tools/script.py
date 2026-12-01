@@ -27,13 +27,20 @@ Ops:
         Outline a script. .gd: class_name, extends, functions, signals,
         @export vars. .cs: class, base type, methods, [Signal] delegates,
         [Export] members. Response ``language`` says which parser ran.
-  • build(timeout_sec=180, include_warnings=true, max_diagnostics=200)
+  • build(timeout_sec=180, include_warnings=true, max_diagnostics=200,
+          restore=false)
         Compile the project's C# (.NET) assembly with ``dotnet build`` and
         return compiler errors / warnings: ``succeeded``, ``exit_code``,
         ``error_count``, ``warning_count`` and ``diagnostics`` [{severity,
         code, message, path (res:// inside the project), line, column}].
         Needs a .NET-enabled editor, a .csproj and the .NET SDK. Builds only;
         the editor loads the new assembly on window focus or its own Build.
+        Runs with --no-restore unless restore=true (NuGet restore downloads
+        packages; the project SDK itself may still be fetched). Trust
+        boundary: a build runs whatever MSBuild targets the .csproj /
+        Directory.Build.* files declare, and those files are
+        writable through the file tools, so write + build executes native
+        code on this machine without running the game.
 
 Language support: GDScript is the full contract. C# (.cs) writes are
 text-only (``diagnostics_status="not_checked"``); call op="build" to compile

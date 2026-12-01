@@ -3203,7 +3203,7 @@ async def test_script_build_handler_sends_build_csharp_with_long_timeout():
     client = StubClient()
     runtime = DirectRuntime(registry=SessionRegistry(), client=client)
     await script_handlers.script_build(
-        runtime, timeout_sec=240, include_warnings=False, max_diagnostics=50
+        runtime, timeout_sec=240, include_warnings=False, max_diagnostics=50, restore=True
     )
     call = client.calls[-1]
     assert call["command"] == "build_csharp"
@@ -3211,6 +3211,7 @@ async def test_script_build_handler_sends_build_csharp_with_long_timeout():
         "timeout_sec": 240,
         "include_warnings": False,
         "max_diagnostics": 50,
+        "restore": True,
     }
     ## The server must outwait the plugin's own build timeout, or a slow build
     ## surfaces as a transport timeout instead of the plugin's timed_out result.
@@ -3226,6 +3227,8 @@ async def test_script_build_handler_defaults():
         "timeout_sec": script_handlers.SCRIPT_BUILD_DEFAULT_TIMEOUT_SECONDS,
         "include_warnings": True,
         "max_diagnostics": 200,
+        ## NuGet restore runs package build logic; it is opt-in.
+        "restore": False,
     }
     assert call["timeout"] > script_handlers.SCRIPT_BUILD_DEFAULT_TIMEOUT_SECONDS
 

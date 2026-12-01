@@ -48,6 +48,8 @@ const _FINAL_DRAIN_PASSES := 8
 ## How long a killed build may take to disappear before the result reports
 ## `termination_confirmed: false` and the next build is admitted anyway.
 const KILL_GRACE_MS := 3000
+## How often the kill grace re-checks the killed process.
+const KILL_POLL_INTERVAL_MS := 100
 ## Headroom the dispatcher gets over the build's own timeout so the build's
 ## timed_out result (not DEFERRED_TIMEOUT) reaches the caller.
 const DEFERRED_GRACE_MS := 5000
@@ -57,6 +59,12 @@ const RELOAD_HINT := (
 	+ "Godot's .NET editor loads a rebuilt assembly when its window regains "
 	+ "focus or after its own Build button. Attached C# scripts run the new "
 	+ "code only after that reload."
+)
+
+const RESTORE_HINT := (
+	"The project has not been restored (NETSDK1004). Builds run with "
+	+ "--no-restore by default; call again with restore=true to run the NuGet "
+	+ "restore, or use the editor's Build button once."
 )
 
 ## One canonical MSBuild diagnostic line:
@@ -86,15 +94,53 @@ static func is_building() -> bool:
 ## The project's C# project file as a res:// path, or "" when there is none.
 ## Godot names it after `dotnet/project/assembly_name`; fall back to the only
 ## `.csproj` in the project root for projects that renamed it by hand.
+## An unsafe assembly name (see `assembly_name_error`) is never turned into a
+## path here; the handler refuses it before calling this.
 static func find_project_file() -> String:
-	var assembly := str(ProjectSettings.get_setting("dotnet/project/assembly_name", ""))
-	if not assembly.is_empty():
+	var assembly := configured_assembly_name()
+	if not assembly.is_empty() and assembly_name_error(assembly).is_empty():
 		var named := "res://%s.csproj" % assembly
 		if FileAccess.file_exists(named):
 			return named
 	var found := list_project_files()
 	if found.size() == 1:
 		return found[0]
+	return ""
+
+
+static func configured_assembly_name() -> String:
+	return str(ProjectSettings.get_setting("dotnet/project/assembly_name", ""))
+
+
+## "" when `assembly` is safe to join as `res://<assembly>.csproj`, else why
+## not. The setting is writable through `project_manage`, so a value holding
+## a separator or `..` must not select a `.csproj` outside the project root.
+static func assembly_name_error(assembly: String) -> String:
+	for bad in ["/", "\\", "..", ":"]:
+		if assembly.contains(bad):
+			return (
+				"dotnet/project/assembly_name %s contains '%s'; it must be a plain "
+				% [JSON.stringify(assembly), bad]
+				+ "file name so the build stays on a .csproj in the project root."
+			)
+	return ""
+
+
+## "" when `project` (a res:// path from find_project_file) may be built,
+## else why not. It must stay under res:// and must not be, or pass through,
+## a symlink, junction or reparse point (the rule reads and writes follow
+## since #1306 / #1307); otherwise the build would follow the link out of the
+## project.
+static func project_file_error(project: String) -> String:
+	var err := McpPathValidator.validate_resource_path(project)
+	if not err.is_empty():
+		return err
+	var linked := McpPathValidator.linked_segment(project)
+	if not linked.is_empty():
+		return (
+			"Refusing to build through a filesystem link (symlink, junction or "
+			+ "reparse point): %s" % linked
+		)
 	return ""
 
 
@@ -107,11 +153,14 @@ static func list_project_files() -> PackedStringArray:
 	return found
 
 
-## The `dotnet` host to launch. Prefer an explicit DOTNET_ROOT, then the
-## standard install locations (a macOS GUI-launched editor often has no
-## /usr/local/share/dotnet on PATH), then plain `dotnet` resolved via PATH.
+## Absolute path of the `dotnet` host to launch, or "" when none is found.
+## Looks at an explicit DOTNET_ROOT, then the standard install locations (a
+## macOS GUI-launched editor often has no /usr/local/share/dotnet on PATH),
+## then each PATH entry. Never falls back to a bare `dotnet` name: the caller
+## reports the missing SDK instead of letting the OS resolve the name.
 static func resolve_dotnet_executable() -> String:
-	var exe_name := "dotnet.exe" if OS.get_name() == "Windows" else "dotnet"
+	var windows := OS.get_name() == "Windows"
+	var exe_name := "dotnet.exe" if windows else "dotnet"
 	var candidates := PackedStringArray()
 	var root := OS.get_environment("DOTNET_ROOT")
 	if not root.is_empty():
@@ -121,16 +170,28 @@ static func resolve_dotnet_executable() -> String:
 			var program_files := OS.get_environment("ProgramFiles")
 			if not program_files.is_empty():
 				candidates.append(program_files.path_join("dotnet").path_join(exe_name))
+			## dotnet-install.ps1 default location.
+			var local_app := OS.get_environment("LOCALAPPDATA")
+			if not local_app.is_empty():
+				candidates.append(local_app.path_join("Microsoft").path_join("dotnet").path_join(exe_name))
 		"macOS":
 			candidates.append("/usr/local/share/dotnet/dotnet")
 			candidates.append("/opt/homebrew/bin/dotnet")
 		_:
 			candidates.append("/usr/share/dotnet/dotnet")
 			candidates.append("/usr/lib/dotnet/dotnet")
+	var home := OS.get_environment("USERPROFILE" if windows else "HOME")
+	if not home.is_empty():
+		## dotnet-install.sh default location.
+		candidates.append(home.path_join(".dotnet").path_join(exe_name))
+	for entry in OS.get_environment("PATH").split(";" if windows else ":", false):
+		var dir := entry.strip_edges().trim_prefix("\"").trim_suffix("\"")
+		if dir.is_absolute_path():
+			candidates.append(dir.path_join(exe_name))
 	for candidate in candidates:
 		if FileAccess.file_exists(candidate):
 			return candidate
-	return "dotnet"
+	return ""
 
 
 ## Arguments for `dotnet build`. Quiet + NoSummary keeps one line per
@@ -138,8 +199,11 @@ static func resolve_dotnet_executable() -> String:
 ## wrapping long messages at a console width; -tl:off keeps the terminal
 ## logger's live-updating output out of a redirected pipe; nodeReuse:false
 ## lets MSBuild worker nodes exit with the build instead of lingering.
-static func build_args(project_abs_path: String) -> PackedStringArray:
-	return PackedStringArray([
+## `--no-restore` unless the caller asked for a restore: a NuGet restore
+## downloads packages and runs their build logic, which compiling sources
+## that are already restored does not need.
+static func build_args(project_abs_path: String, restore: bool = false) -> PackedStringArray:
+	var args := PackedStringArray([
 		"build",
 		project_abs_path,
 		"-c", "Debug",
@@ -149,6 +213,9 @@ static func build_args(project_abs_path: String) -> PackedStringArray:
 		"-nodeReuse:false",
 		"-clp:NoSummary;ForceNoAlign",
 	])
+	if not restore:
+		args.append("--no-restore")
+	return args
 
 
 ## Parse MSBuild console output into structured diagnostics.
@@ -283,6 +350,10 @@ static func build_result(
 		data["output_tail"] = output.replace("\r\n", "\n").right(OUTPUT_TAIL_CHARS).strip_edges()
 	if output_truncated:
 		data["output_truncated"] = true
+	## NETSDK1004: the assets file is missing because the project was never
+	## restored. Builds skip restore by default, so say how to opt in.
+	if output.contains("NETSDK1004"):
+		data["restore_hint"] = RESTORE_HINT
 	if timed_out:
 		## Whether the killed build's whole process tree is provably gone. Only
 		## Windows `taskkill /T` can prove that; POSIX kills the exact PID, so a
@@ -301,6 +372,7 @@ static func start(
 	timeout_sec: int,
 	include_warnings: bool,
 	max_diagnostics: int,
+	restore: bool = false,
 ) -> Dictionary:
 	var waiter := {
 		"connection": connection,
@@ -324,7 +396,9 @@ static func start(
 		_active.waiters.append(waiter)
 		return {"joined": true}
 	var exe := resolve_dotnet_executable()
-	var args := build_args(ProjectSettings.globalize_path(project))
+	if exe.is_empty():
+		return {"sdk_missing": true}
+	var args := build_args(ProjectSettings.globalize_path(project), restore)
 	PortResolver.lock_process_spawn()
 	var info := OS.execute_with_pipe(exe, args, false)
 	PortResolver.unlock_process_spawn()
@@ -377,12 +451,14 @@ static func _poll_until_done(connection: McpConnection) -> void:
 		## Keep `_active` held (new requests join or are refused) until the
 		## killed tree is gone or the grace expires, so a fresh build never
 		## starts while the old one still writes the same output directory.
+		## Poll the child's own handle (`OS.is_process_running` does not spawn
+		## anything) on a coarse timer, not every frame.
 		var grace_end := Time.get_ticks_msec() + KILL_GRACE_MS
-		while PortResolver.pid_alive(_active.pid) and Time.get_ticks_msec() < grace_end:
+		while OS.is_process_running(_active.pid) and Time.get_ticks_msec() < grace_end:
 			if tree == null:
 				break
-			await tree.process_frame
-		if PortResolver.pid_alive(_active.pid):
+			await tree.create_timer(KILL_POLL_INTERVAL_MS / 1000.0, true, false, true).timeout
+		if OS.is_process_running(_active.pid):
 			termination_confirmed = false
 	## The child has exited (or was killed); whatever is still buffered is
 	## finite unless a surviving descendant keeps writing, so drain in a few

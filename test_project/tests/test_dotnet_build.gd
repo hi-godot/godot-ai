@@ -183,6 +183,105 @@ func test_build_args_contract() -> void:
 		assert_true(flag in args, "missing %s" % flag)
 	var c := args.find("-c")
 	assert_true(c >= 0 and args[c + 1] == "Debug", "editor builds use the Debug configuration")
+	assert_true("--no-restore" in args, "NuGet restore is opt-in")
+	assert_false("--no-restore" in DotnetBuild.build_args("/p/Game.csproj", true),
+		"restore=true drops --no-restore")
+
+
+func test_resolve_dotnet_never_returns_a_bare_name() -> void:
+	## Either an absolute path to an existing host, or "" (the handler then
+	## reports a missing SDK instead of letting the OS resolve `dotnet`).
+	var exe := DotnetBuild.resolve_dotnet_executable()
+	if exe.is_empty():
+		return
+	assert_true(exe.is_absolute_path(), "resolved host must be absolute: %s" % exe)
+	assert_true(FileAccess.file_exists(exe))
+
+
+func test_assembly_name_with_separator_or_dotdot_is_refused() -> void:
+	for bad in ["../Outside", "..\\Outside", "sub/Game", "sub\\Game", "C:Game", "a..b"]:
+		assert_ne(DotnetBuild.assembly_name_error(bad), "", "must refuse %s" % bad)
+	for ok in ["Game", "My Game", "Game.Core", ""]:
+		assert_eq(DotnetBuild.assembly_name_error(ok), "", "must accept %s" % ok)
+
+
+func test_find_project_file_ignores_unsafe_assembly_name() -> void:
+	## Plant a .csproj one level above res:// so `../<name>` would find it.
+	var outside_name := "_mcp_dotnet_escape_probe"
+	var outside := ProjectSettings.globalize_path("res://").path_join("..").simplify_path() \
+		.path_join(outside_name + ".csproj")
+	var f := FileAccess.open(outside, FileAccess.WRITE)
+	if f == null:
+		skip("cannot write next to the project folder")
+		return
+	f.store_string("<Project />")
+	f.close()
+	var key := "dotnet/project/assembly_name"
+	var had_setting := ProjectSettings.has_setting(key)
+	var saved: Variant = ProjectSettings.get_setting(key, "")
+	ProjectSettings.set_setting(key, "../" + outside_name)
+	var found := DotnetBuild.find_project_file()
+	var handler_result := _handler.build_csharp({"_request_id": "r1"})
+	## null erases the key, so a project that had no such setting is left
+	## exactly as it was (and project.godot is not rewritten with it).
+	ProjectSettings.set_setting(key, saved if had_setting else null)
+	DirAccess.remove_absolute(outside)
+	assert_false(found.contains(outside_name), "an unsafe name must never select a .csproj")
+	if ScriptHandler.editor_has_dotnet():
+		assert_is_error(handler_result, ErrorCodes.VALUE_OUT_OF_RANGE)
+		assert_contains(handler_result.error.message, "assembly_name")
+	assert_false(DotnetBuild.is_building(), "a refused request must not start a process")
+
+
+func test_project_file_error_refuses_a_path_outside_res() -> void:
+	assert_ne(DotnetBuild.project_file_error("res://../Outside.csproj"), "")
+	assert_eq(DotnetBuild.project_file_error("res://Game.csproj"), "",
+		"a plain root .csproj (existing or not) is allowed")
+
+
+const _LINK_DIR := "res://_mcp_dotnet_link_probe"
+const _LINK_FILE := "res://_mcp_dotnet_link_probe.csproj"
+
+
+func test_project_file_error_refuses_a_linked_csproj() -> void:
+	## #1306 / #1307: a .csproj reached through a symlink or junction must not
+	## be built. A directory junction needs no rights on Windows; a root file
+	## symlink (the case find_project_file can return) needs Developer Mode
+	## there, so try both and require at least one.
+	var target_dir := OS.get_user_data_dir().path_join("mcp_dotnet_link_target")
+	DirAccess.make_dir_recursive_absolute(target_dir)
+	var target_file := target_dir.path_join("Outside.csproj")
+	var f := FileAccess.open(target_file, FileAccess.WRITE)
+	f.store_string("<Project />")
+	f.close()
+	var dir_link := ProjectSettings.globalize_path(_LINK_DIR)
+	var file_link := ProjectSettings.globalize_path(_LINK_FILE)
+	var dir_ok := false
+	var file_ok := false
+	if OS.get_name() == "Windows":
+		dir_ok = OS.execute("cmd", ["/c", "mklink", "/J", dir_link.replace("/", "\\"), target_dir.replace("/", "\\")]) == 0
+		file_ok = OS.execute("cmd", ["/c", "mklink", file_link.replace("/", "\\"), target_file.replace("/", "\\")]) == 0
+	else:
+		dir_ok = OS.execute("ln", ["-s", target_dir, dir_link]) == 0
+		file_ok = OS.execute("ln", ["-s", target_file, file_link]) == 0
+	var dir_err := DotnetBuild.project_file_error(_LINK_DIR + "/Outside.csproj") if dir_ok else ""
+	var file_err := DotnetBuild.project_file_error(_LINK_FILE) if file_ok else ""
+	if OS.get_name() == "Windows":
+		if file_ok:
+			OS.execute("cmd", ["/c", "del", file_link.replace("/", "\\")])
+		if dir_ok:
+			OS.execute("cmd", ["/c", "rmdir", dir_link.replace("/", "\\")])
+	else:
+		OS.execute("rm", ["-f", file_link, dir_link])
+	DirAccess.remove_absolute(target_file)
+	DirAccess.remove_absolute(target_dir)
+	if not dir_ok and not file_ok:
+		skip("could not create a symlink or junction on this platform")
+		return
+	if dir_ok:
+		assert_contains(dir_err, "filesystem link", "a .csproj under a junction must be refused")
+	if file_ok:
+		assert_contains(file_err, "filesystem link", "a root .csproj that is a link must be refused")
 
 
 func test_find_project_file_none_in_test_project() -> void:
@@ -211,7 +310,9 @@ func test_build_without_dotnet_editor_reports_clear_error() -> void:
 		skip("this editor has .NET; the refusal only applies to standard builds")
 		return
 	var result := _handler.build_csharp({"_request_id": "r1"})
-	assert_is_error(result, ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(result, ErrorCodes.EDITOR_NOT_READY)
+	assert_eq(result.error.data.sub_code, ErrorCodes.SUB_EDITOR_UNAVAILABLE)
+	assert_false(result.error.data.retryable, "a non-.NET editor stays non-.NET")
 	assert_contains(result.error.message, ".NET")
 	assert_false(DotnetBuild.is_building(), "a refused request must not start a process")
 
@@ -239,6 +340,16 @@ func test_build_result_timeout_with_parsed_error_stays_not_checked() -> void:
 	assert_eq(data.error_count, 1, "the partial error is still reported")
 	assert_has_key(data, "output_tail")
 	assert_eq(data.termination_confirmed, false)
+
+
+func test_build_result_unrestored_project_carries_restore_hint() -> void:
+	var out := "C:\\sdk\\Microsoft.PackageDependencyResolution.targets(266,5): error NETSDK1004: " \
+		+ "Assets file 'obj\\project.assets.json' not found. Run a NuGet package restore."
+	var data := DotnetBuild.build_result("res://Game.csproj", 1, false, 900, out, false, true, 200)
+	assert_eq(data.diagnostics[0].code, "NETSDK1004")
+	assert_eq(data.restore_hint, DotnetBuild.RESTORE_HINT)
+	var clean := DotnetBuild.build_result("res://Game.csproj", 0, false, 900, "", false, true, 200)
+	assert_false(clean.has("restore_hint"))
 
 
 func test_build_result_finished_build_has_no_termination_field() -> void:

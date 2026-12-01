@@ -66,6 +66,7 @@ async def script_build(
     timeout_sec: int = SCRIPT_BUILD_DEFAULT_TIMEOUT_SECONDS,
     include_warnings: bool = True,
     max_diagnostics: int = 200,
+    restore: bool = False,
 ) -> dict:
     await require_writable_async(runtime)
     return await runtime.send_command(
@@ -74,6 +75,7 @@ async def script_build(
             "timeout_sec": timeout_sec,
             "include_warnings": include_warnings,
             "max_diagnostics": max_diagnostics,
+            "restore": restore,
         },
         timeout=float(timeout_sec) + SCRIPT_BUILD_TIMEOUT_GRACE_SECONDS,
     )

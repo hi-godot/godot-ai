@@ -2077,6 +2077,7 @@ class TestScriptBuildTool:
             assert cmd["command"] == "build_csharp"
             assert cmd["params"]["timeout_sec"] == 60
             assert cmd["params"]["include_warnings"] is True
+            assert cmd["params"]["restore"] is False
             await plugin.send_response(
                 cmd["request_id"],
                 {
