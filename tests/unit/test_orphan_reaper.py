@@ -278,7 +278,8 @@ def test_owner_pid_idle_exit_only_where_the_reaper_cannot_run(_clean_idle_env):
     for platform in ("linux", "darwin"):
         _clean_idle_env.setattr(orphan_reaper.sys, "platform", platform)
         assert should_arm_reaper(DUMMY_OWNER_PID) is True
-        assert should_arm_idle_exit(DUMMY_OWNER_PID) is False, "the reaper owns the exit path on POSIX"
+        ## The reaper owns the exit path on POSIX; the idle backstop adds nothing.
+        assert should_arm_idle_exit(DUMMY_OWNER_PID) is False
     ## The plugin marker arms on every platform, with or without an owner pid.
     _clean_idle_env.setenv(orphan_reaper.PLUGIN_SPAWNED_ENV, "1")
     for platform in ("win32", "linux"):

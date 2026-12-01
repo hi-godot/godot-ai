@@ -90,6 +90,7 @@ def test_claim_loser_exits_on_its_own_after_its_failed_lifespan(tmp_path):
         ## traceback that ends the process.
         written = json.loads(report.read_text(encoding="utf-8"))
         assert written["error"] == "RuntimeError"
-        assert written["message"] == f"HTTP port {http_port} is already claimed by another godot-ai server"
+        expected = f"HTTP port {http_port} is already claimed by another godot-ai server"
+        assert written["message"] == expected
     finally:
         incumbent.release()
