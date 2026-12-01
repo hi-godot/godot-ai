@@ -853,7 +853,7 @@ func _update_status() -> void:
 		## #1279: the lifecycle found a packaged (MSIX) client's private copy
 		## of the record; the crash panel body carries the fix.
 		if str(server_status.get("blocked_hint", "")) == McpServerLifecycleManager.PACKAGED_CLIENT_RECORD_HINT:
-			held_text = "Port %d held; a packaged AI client may hide its record" % conflict_port
+			held_text = "Port %d held (packaged client?)" % conflict_port
 		status_text = (
 			"Windows port discovery unavailable" if str(server_status.get("episode_reason", "")) == "port_occupancy_unknown"
 			else held_text

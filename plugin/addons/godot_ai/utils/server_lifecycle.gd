@@ -821,10 +821,13 @@ static func packaged_client_record_message(folder: String, local_app_data: Strin
 	var package_name := folder.get_base_dir().get_base_dir().get_base_dir().get_file()
 	var shared := local_app_data.strip_edges().simplify_path().path_join("godot-ai")
 	return (
-		"A packaged (MSIX) AI client, %s, keeps a private copy of the Godot AI "
-		+ "capability record in %s, which an editor started outside that package "
-		+ "cannot see. Quit that client, make sure %s exists (create the folder if "
-		+ "it is missing), delete %s, then restart the client and click Reload Plugin."
+		"A packaged (MSIX) AI client, %s, may be holding this port: it keeps a "
+		+ "private copy of a Godot AI capability record in %s, which an editor "
+		+ "started outside that package cannot see. The copy is a clue, not proof; "
+		+ "check which process holds the port first. If it is that client's server, "
+		+ "quit the client and wait until the port is free, make sure %s exists "
+		+ "(create the folder if it is missing), delete %s, then restart the client "
+		+ "and click Reload Plugin."
 	) % [package_name, _native_path(folder), _native_path(shared), _native_path(folder)]
 
 

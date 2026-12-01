@@ -1161,6 +1161,8 @@ func test_occupied_probe_without_a_record_names_the_packaged_client_copy() -> vo
 	assert_true(message.contains(PACKAGE), message)
 	assert_true(message.contains("LocalCache"), message)
 	assert_true(message.contains("Reload Plugin"), message)
+	assert_true(message.contains("check which process holds the port"), "the copy is a clue, not proof")
+	assert_true(message.contains("wait until the port is free"), message)
 	assert_false(bool(result.target.replaceable), "a hidden record grants no replacement authority")
 	assert_false(result.has("transport"), "a hidden record grants no transport")
 	## A readable shared record means the record is not hidden: no hint.

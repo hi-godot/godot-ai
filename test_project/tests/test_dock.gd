@@ -2890,7 +2890,7 @@ func test_packaged_client_record_hint_names_the_hidden_record_in_status_and_pane
 		"message": message,
 	})
 	dock._update_status()
-	assert_eq(dock._status_label.text, "Port 8000 held; a packaged AI client may hide its record")
+	assert_eq(dock._status_label.text, "Port 8000 held (packaged client?)")
 	assert_contains(dock._crash_output.get_parsed_text(), "Claude_pzs8sxrjxfjjc")
 	assert_true(dock._port_picker_panel.visible, "moving the port remains an option")
 	## Any other hint keeps the generic heading.

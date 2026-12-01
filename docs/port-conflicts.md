@@ -87,15 +87,24 @@ because the record holds a secret.
 **What the dock shows.** When the port is held, no readable record exists,
 and an entry named `http-<port>.json` exists under
 `%LOCALAPPDATA%\Packages\*\LocalCache\Local\godot-ai\capabilities`, the
-heading reads `Port 8000 held; a packaged AI client may hide its record`. The
-panel names the package folder and the steps below. This is an existence
-check only: the plugin never opens that file, never uses its contents, and
-never follows a link while looking for it. The check runs only when the probe
-blocks on an occupied port.
+heading reads `Port 8000 held (packaged client?)`. The panel names the package
+folder and the steps below. This is an existence check only: the plugin never
+opens that file, never uses its contents, and never follows a link while
+looking for it. The check runs only when the probe blocks on an occupied port.
+
+The lookup has limits, so a different heading does not rule this cause out:
+it examines at most the first 4096 folders under `Packages`, and a port held by
+a Godot AI 3.x server shows the pre-v4 message instead. Conversely, a matching
+copy is a clue, not proof: a stale copy can remain while an unrelated process
+holds the port. Check the occupant before applying the fix, for example with
+`netstat -ano | findstr :8000` and the PID it prints in Task Manager.
 
 **Fix.**
 
-1. Quit the packaged AI client.
+1. Quit the packaged AI client, then wait until nothing listens on the port
+   the dock names (for port 8000, `netstat -ano | findstr :8000` prints
+   nothing). Its server can outlive the client briefly while its idle grace
+   period runs out.
 2. Make sure `%LOCALAPPDATA%\godot-ai` exists. Starting Godot normally once
    with the plugin enabled, before the client, creates it; you can also
    create the empty folder yourself.
