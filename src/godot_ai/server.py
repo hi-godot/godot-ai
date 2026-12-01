@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import fastmcp
+import uvicorn
 from fastmcp import FastMCP
 from fastmcp.tools import Tool
 from starlette.requests import Request
@@ -442,26 +443,26 @@ PROBE_FAILURE_THRESHOLD = 3  # threshold rationale: docs/server-lifecycle.md lis
 
 def _uvicorn_shutting_down() -> Callable[[], bool]:
     """Return a predicate that becomes True once uvicorn starts shutting down."""
-    server_ref: weakref.ReferenceType[Any] | None = None
+    server_ref: weakref.ReferenceType[uvicorn.Server] | None = None
 
     def check() -> bool:
         nonlocal server_ref
+        ## Uvicorn closes listeners and drains active requests before sending
+        ## ASGI lifespan.shutdown (and before FastMCP's outer lifespan exits),
+        ## so a lifespan-only flag fires too late to stop the probe during a
+        ## slow drain. Restrict inspection to real uvicorn.Server instances.
         for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)):
             if sig is None:
                 continue
             handler = signal.getsignal(sig)
             owner = getattr(handler, "__self__", None)
-            if owner is not None and (
-                hasattr(owner, "should_exit") or hasattr(owner, "force_exit")
-            ):
+            if isinstance(owner, uvicorn.Server):
                 server_ref = weakref.ref(owner)
-                if getattr(owner, "should_exit", False) or getattr(owner, "force_exit", False):
+                if owner.should_exit or owner.force_exit:
                     return True
         if server_ref is not None:
             owner = server_ref()
-            if owner is not None and (
-                getattr(owner, "should_exit", False) or getattr(owner, "force_exit", False)
-            ):
+            if owner is not None and (owner.should_exit or owner.force_exit):
                 return True
         return False
 
@@ -687,9 +688,13 @@ def create_server(
 
         ws_task = asyncio.create_task(ws_server.start())
         logger.info("WebSocket server starting on port %d", ws_server.port)
-        shutting_down = _uvicorn_shutting_down()
+        lifespan_exiting = False
+        uvicorn_shutting_down = _uvicorn_shutting_down()
+
+        def shutting_down() -> bool:
+            return lifespan_exiting or uvicorn_shutting_down()
+
         request_listener_exit = listener_exit_request(is_shutting_down=shutting_down)
-        restore_loop_handler: Callable[[], None] | None = None
         try:
             await ws_server.wait_until_ready()
             write_capabilities(
@@ -701,8 +706,6 @@ def create_server(
             ## Published: from here on a failure is a runtime fault the
             ## plugin sees through the authenticated status route.
             disarm_startup_report()
-            if exit_on_listener_loss:
-                restore_loop_handler = exit_on_dead_listener(loop, request_listener_exit)
         except BaseException as exc:
             ## Uvicorn swallows a lifespan startup failure into a log line and
             ## an exit code; the report is how the editor learns the cause.
@@ -808,7 +811,10 @@ def create_server(
         loop = asyncio.get_running_loop()
         startup_handle = loop.call_later(1.0, _emit_startup)
 
+        restore_loop_handler: Callable[[], None] | None = None
         try:
+            if exit_on_listener_loss:
+                restore_loop_handler = exit_on_dead_listener(loop, request_listener_exit)
             yield AppContext(
                 registry=registry,
                 ws_server=ws_server,
@@ -816,6 +822,7 @@ def create_server(
                 leases=leases,
             )
         finally:
+            lifespan_exiting = True
             startup_handle.cancel()
             if reaper_task is not None:
                 reaper_task.cancel()

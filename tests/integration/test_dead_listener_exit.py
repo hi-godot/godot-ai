@@ -301,10 +301,11 @@ async def test_lifespan_passes_ipv6_probe_host_for_ipv6_listener(monkeypatch, tm
 
 async def test_http_listener_probe_supports_ipv6_loopback():
     calls: list[bool] = []
-    server_sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    server_sock: socket.socket | None = None
     task: asyncio.Task | None = None
     try:
         try:
+            server_sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
             server_sock.bind(("::1", 0))
         except OSError as exc:
             pytest.skip(f"IPv6 loopback unavailable: {exc}")
@@ -325,7 +326,8 @@ async def test_http_listener_probe_supports_ipv6_loopback():
         await asyncio.wait_for(task, timeout=2.0)
         assert calls == [True]
     finally:
-        server_sock.close()
+        if server_sock is not None:
+            server_sock.close()
         if task is not None:
             task.cancel()
             try:
@@ -416,11 +418,14 @@ async def test_probe_stops_on_ordinary_shutdown_without_cutting_drain_short(monk
     )
     inner_app = mcp_server.http_app(transport="streamable-http")
 
+    detector = server_module._uvicorn_shutting_down()
     in_flight_started = asyncio.Event()
     lifespan_shutdown_completed = False
+    detected_during_drain = False
+    lifespan_completed_during_drain: bool | None = None
 
     async def app(scope, receive, send):
-        nonlocal lifespan_shutdown_completed
+        nonlocal lifespan_shutdown_completed, detected_during_drain, lifespan_completed_during_drain
         if scope["type"] == "lifespan":
             async def tracked_send(message):
                 nonlocal lifespan_shutdown_completed
@@ -435,6 +440,8 @@ async def test_probe_stops_on_ordinary_shutdown_without_cutting_drain_short(monk
             ## Hold longer than 3 * poll_seconds (0.06s) so an unguarded probe
             ## would fire SIGINT during uvicorn's graceful drain.
             await asyncio.sleep(0.25)
+            detected_during_drain = detector()
+            lifespan_completed_during_drain = lifespan_shutdown_completed
             body = b"drained"
             await send(
                 {
@@ -466,6 +473,7 @@ async def test_probe_stops_on_ordinary_shutdown_without_cutting_drain_short(monk
                 await asyncio.sleep(0.01)
             ## Let watch_http_listener complete its first healthy poll and arm.
             await asyncio.sleep(0.08)
+            assert detector() is False
 
             reader, writer = await asyncio.open_connection("127.0.0.1", http_port)
             try:
@@ -494,5 +502,66 @@ async def test_probe_stops_on_ordinary_shutdown_without_cutting_drain_short(monk
 
     assert b"200 OK" in response
     assert response.endswith(b"drained")
+    assert detected_during_drain is True
+    assert lifespan_completed_during_drain is False
     assert uvicorn_server.force_exit is False
     assert lifespan_shutdown_completed is True
+
+
+def test_uvicorn_shutting_down_ignores_non_uvicorn_signal_handlers():
+    class FakeOwner:
+        should_exit = True
+        force_exit = True
+
+        def handle_exit(self, _sig, _frame):
+            return None
+
+    fake = FakeOwner()
+    previous_sigterm = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, fake.handle_exit)
+    try:
+        detector = server_module._uvicorn_shutting_down()
+        assert detector() is False
+    finally:
+        signal.signal(signal.SIGTERM, previous_sigterm)
+
+
+async def test_lifespan_does_not_leak_loop_handler_on_post_publish_error(monkeypatch, tmp_path):
+    class FakeWebSocketServer:
+        def __init__(self, _registry, *, port: int, auth_token: str) -> None:
+            self.port = port
+
+        async def start(self) -> None:
+            await asyncio.Event().wait()
+
+        async def wait_until_ready(self) -> None:
+            return None
+
+    monkeypatch.setattr(server_module, "GodotWebSocketServer", FakeWebSocketServer)
+    monkeypatch.setattr(
+        server_module,
+        "GodotClient",
+        lambda *_args: SimpleNamespace(default_hint_policy="preserve"),
+    )
+    monkeypatch.setattr(server_module, "should_arm_reaper", lambda _owner_pid: False)
+    monkeypatch.setattr(server_module, "should_arm_idle_exit", lambda _owner_pid: False)
+    monkeypatch.setattr(server_module, "should_arm_attach_idle_exit", lambda: False)
+    monkeypatch.setattr(
+        server_module,
+        "poll_seconds_from_env",
+        lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    monkeypatch.setattr(server_module, "shutdown_if_initialized", lambda: None)
+    isolate_capability_directory(monkeypatch, tmp_path)
+
+    loop = asyncio.get_running_loop()
+    before = loop.get_exception_handler()
+    server = create_test_server(
+        ws_port=FAKE_WS_PORT,
+        http_port=FAKE_HTTP_PORT,
+        exit_on_listener_loss=True,
+    )
+    with pytest.raises(RuntimeError, match="boom"):
+        async with server._lifespan(server):
+            pass
+    assert loop.get_exception_handler() is before
