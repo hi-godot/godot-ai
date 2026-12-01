@@ -34,6 +34,19 @@ not the MCP tool names.
 | `editor_reload_plugin` | Reload the plugin and wait for reconnect (works with external and plugin-managed servers) |
 | `animation_create` | Create an Animation clip (auto-creates AnimationPlayer + library if missing) |
 
+For a single 3D viewport screenshot, `editor_screenshot` accepts
+`render_mode="normal"` for scene lighting or `render_mode="unshaded"`
+to see material colors without lighting. Omit the mode to capture the current
+editor display. [Lighting comparison example](screenshot-testing.md#compare-a-material-with-and-without-scene-lighting)
+
+A framed 3D screenshot also accepts `orthographic_view` for a standard axis
+view or a custom elevation and azimuth. [Orthographic room views](screenshot-testing.md#inspect-a-room-in-orthographic-projection)
+
+Use `editor_manage(op="viewport_overlays_get")` to read the first 3D viewport's
+grid and node-gizmo settings and the editor-wide grid switch. For a single
+3D viewport screenshot, `show_grid` and `show_gizmos` override those local
+settings for the captured image. [Grid and gizmo examples](screenshot-testing.md#compare-grid-and-gizmo-overlays)
+
 `node_set_property` accepts a `PackedByteArray` value as a JSON list of whole
 numbers from 0 to 255, with at most 65,536 bytes per value. For example,
 `value=[0,128,255]` writes three bytes and `value=[]` clears the array.
@@ -278,14 +291,14 @@ Calls take the form:
 | `node_manage` | `get_children`, `get_groups`, `delete`, `duplicate`, `rename`, `move`, `reparent`, `set_editable_children`, `add_to_group`, `remove_from_group` |
 | `script_manage` | `read`, `detach`, `find_symbols` (`.gd` and `.cs`) |
 | `project_manage` | `stop`, `settings_get`, `settings_set`, `set_main_scene` |
-| `editor_manage` | `state`, `selection_get`, `selection_set`, `monitors_get`, `quit`, `logs_clear`, `game_eval` |
+| `editor_manage` | `state`, `selection_get`, `selection_set`, `viewport_overlays_get`, `monitors_get`, `quit`, `logs_clear`, `game_eval` |
 | `session_manage` | `list` |
 | `test_manage` | `results_get` |
 | `animation_manage` | `tree_point_add`, `tree_point_set`, `tree_point_remove`, `tree_create`, `tree_get`, `tree_node_add`, `tree_node_remove`, `tree_node_set`, `tree_connect`, `tree_disconnect`, `tree_transition_add`, `tree_transition_set`, `tree_transition_remove`, `library_add`, `library_remove`, `library_list`, `player_create`, `delete`, `validate`, `add_property_track`, `add_method_track`, `add_audio_track`, `set_autoplay`, `play`, `stop`, `list`, `get`, `create_simple`, `preset_fade`, `preset_slide`, `preset_shake`, `preset_pulse` |
-| `material_manage` | `create`, `set_param`, `set_shader_param`, `get`, `list`, `assign`, `apply_to_node`, `apply_preset`, `visual_shader_create_graph`, `visual_shader_get`, `visual_shader_node_catalog`, `visual_shader_edit`, `shader_create`, `shader_get`, `shader_validate`, `shader_patch` |
+| `material_manage` | `create`, `set_param`, `set_shader_param`, `get`, `list`, `inspect_surfaces`, `assign`, `apply_to_node`, `apply_preset`, `visual_shader_create_graph`, `visual_shader_get`, `visual_shader_node_catalog`, `visual_shader_edit`, `shader_create`, `shader_get`, `shader_validate`, `shader_patch` |
 | `audio_manage` | `bus_list`, `bus_add`, `bus_remove`, `bus_set`, `bus_effect_add`, `bus_effect_set`, `bus_effect_remove`, `bus_layout_save`, `player_create`, `player_set_stream`, `player_set_playback`, `play`, `stop`, `list` |
 | `particle_manage` | `create`, `set_main`, `set_process`, `set_draw_pass`, `restart`, `get`, `apply_preset` |
-| `camera_manage` | `create`, `configure`, `set_limits_2d`, `set_damping_2d`, `follow_2d`, `get`, `list`, `apply_preset` |
+| `camera_manage` | `create`, `configure`, `set_limits_2d`, `set_damping_2d`, `follow_2d`, `get`, `list`, `check_framing`, `apply_preset` |
 | `signal_manage` | `list`, `connect`, `disconnect` |
 | `input_map_manage` | `list`, `add_action`, `ensure_action`, `remove_action`, `bind_event`, `ensure_binding` |
 | `game_manage` | `get_scene_tree`, `get_node_info`, `get_ui_elements`, `suspend`, `resume`, `next_frame`, `debug_status`, `input_key`, `input_mouse`, `input_gamepad`, `input_action`, `input_sequence`, `input_state` |
@@ -314,6 +327,26 @@ the AnimationPlayer's `root_node`. The target must resolve to an `AudioStreamPla
 `AudioStreamPlayer2D`, or `AudioStreamPlayer3D` in the edited scene. An existing
 audio track for the same resolved target is refused before mutation. Use
 `animation_manage(op="get")` to inspect the stored audio keys.
+
+`camera_manage(op="check_framing", params={"camera_path":"/Main/Camera3D",
+"target_paths":["/Main/AssetMesh"]})` checks the static mesh bounds of 1–16
+explicit `MeshInstance3D` nodes in the named `Camera3D`'s world. Use `scene_file`
+to pin the edited scene. The response includes the camera's scene path,
+projection and actual viewport size used for the test. Each target has a
+scene path, a `status`, and the named `outside_planes` and `crossed_planes`.
+
+- `contained` means all eight transformed bounds corners are inside or on every plane.
+- `outside` means at least one plane excludes every corner.
+- `possible_overlap` means one or more planes split the corners and none
+  excludes the whole box. Edge and corner cases may still put the box wholly
+  outside the view.
+
+The operation reads the edited scene without capturing an image. Check
+`viewport_size` when comparing the result with a running game. A headless
+editor or a differently sized game window can give the camera a different
+aspect ratio. Results cover static mesh bounds. Render
+layers, hidden nodes, occlusion, runtime animation and shader deformation are
+outside the check.
 
 `resource_manage(op="physics_shape_generate")` keeps `shape_type="box"` as its default.
 Explicit `shape_type="auto"` chooses box, sphere, capsule or cylinder for the corresponding
@@ -400,9 +433,18 @@ is at most 256 KiB, after expanding a compressed container, are also scanned
 for exact serialized path/UID bytes. Serialized strings in larger binary
 owners that are not engine dependencies remain outside static discovery, like
 computed runtime paths. Unreadable
-metadata, discovery deadline/cancellation and discovery budgets return
-`FILESYSTEM_DISCOVERY_FAILED`; semantic refusals remain `INVALID_PARAMS`.
-Linked paths are refused, including when `force=true`. Engine metadata, VCS
+metadata, discovery deadline/cancellation, discovery budgets, a link met in
+the project walk, entries changing during discovery and a UID the cache does
+not resolve return `FILESYSTEM_DISCOVERY_FAILED`, with `data.sub_code` naming
+which: `DISCOVERY_EXPIRED`, `DISCOVERY_CANCELLED`, `DISCOVERY_ENTRY_LIMIT`,
+`DISCOVERY_BYTE_LIMIT`, `DISCOVERY_OWNER_TOO_LARGE`,
+`DISCOVERY_DIRECTORY_UNREADABLE`, `DISCOVERY_OWNER_UNREADABLE`,
+`DISCOVERY_BINARY_UNREADABLE`, `DISCOVERY_LINKED_ENTRY`, `DISCOVERY_CHANGED`
+or `DISCOVERY_UID_UNRESOLVED`. A cancelled request's response is never
+delivered, so callers do not see `DISCOVERY_CANCELLED`; it exists for the
+discovery job itself. Semantic refusals remain `INVALID_PARAMS`.
+A mutation path that is itself linked is refused with `INVALID_PARAMS`,
+including when `force=true`. Engine metadata, VCS
 internals and the loaded plugin implementation are excluded. Hidden folders and
 folders holding a `.gdignore`, which Godot neither imports nor tracks, are left
 out of discovery unless they hold or lie inside the mutation path; their
@@ -507,6 +549,7 @@ don't, and the only path that supports `session_id` pinning.
 | `godot://node/{path}/properties` | All properties of a node by scene path |
 | `godot://node/{path}/children` | Direct children (name, type, path each) |
 | `godot://node/{path}/groups` | Group memberships for a node |
+| `godot://node/{path}/material_surfaces` | Mesh surface materials, active sources, and instance overrides in the active editor |
 | `godot://class/{class_name}` | ClassDB metadata: properties, methods, signals, enums, constants, inheritance, and defaults |
 | `godot://script/{path}` | GDScript source by res:// path (drop the `res://` prefix) |
 | `godot://project/info` | Active project metadata |
@@ -619,6 +662,35 @@ result is capped at 64 KiB, including graph and truncation metadata. This is not
 a cap on the surrounding MCP wire frame. A result that cannot fit is refused
 with an explicit size error; reducing depth can make the request fit.
 
+### Find which material a mesh surface uses
+
+```python
+material_manage(op="inspect_surfaces", params={
+    "node_path": "/Level/Door/Mesh",
+    "scene_file": "res://levels/demo.tscn",
+}, session_id=level_editor_session)
+```
+
+The read includes unsaved changes in the edited scene, including assignments
+inside linked scene instances. `scene_file` optionally guards against a tab
+switch. The equivalent active-session resource for this mesh is
+`godot://node/Level/Door/Mesh/material_surfaces`.
+
+Each surface has an index, an authored name when available, and a slot such
+as `surface_1` that you can pass to `material_manage(op="assign")`. Read
+`active_material` and `active_source` to see what Godot uses. For example,
+if the glass row lists frosted glass under `surface_override` and wood under
+`active_material`, then `active_source: "material_override"` identifies a
+whole-door override. The original `mesh_material` and the surface override
+are both visible while that override is in effect. `material_overlay` draws
+over the active material on all surfaces.
+
+Unassigned materials are `null`. A meshless node has `mesh: null` and zero
+surfaces. Resource descriptors contain `class`, `resource_name`,
+`resource_path`, and a string `instance_id`. Names and paths may be empty.
+Compare IDs within one editor session to distinguish anonymous materials or
+recognize a shared resource. Use paths for comparisons across editor restarts.
+
 ### Bake a CSG doorway into a reusable mesh
 
 ```python
@@ -675,6 +747,13 @@ revalidate against intervening edits, then commit one undo action. Each returned
 The 4 ms budget applies to cooperative preparation. Final validation and the
 atomic undo action cannot yield; a maximum-size batch can exceed that budget.
 
+
+### Animation tracks on resources
+
+`animation_manage add_property_track` and `create_simple` can animate properties
+on assigned resources. For example, `Indicator:material_override:albedo_color`
+accepts color keys, and `Indicator:material_override:albedo_color:a` accepts
+numeric alpha keys. See the [door indicator recipe](animation-recipes.md#animate-a-door-indicators-material).
 
 ### Animation libraries
 

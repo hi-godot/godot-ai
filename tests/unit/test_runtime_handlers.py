@@ -4408,12 +4408,16 @@ async def test_editor_screenshot_routed_metadata_forwarded_without_image():
     async def routed_send(command: str, params: dict | None = None, **kwargs):
         result = await original_send(command, params, **kwargs)
         if command == "take_screenshot":
+            result["render_mode"] = params["render_mode"]
             result["routed_via"] = "groq:qwen/qwen3.6-27b"
             result["vision_description"] = "A rusty spider robot on a platform."
         return result
 
     client.send = routed_send  # type: ignore[method-assign]
-    result = await editor_handlers.editor_screenshot(runtime, include_image=False)
+    result = await editor_handlers.editor_screenshot(
+        runtime, render_mode="unshaded", include_image=False
+    )
+    assert result["render_mode"] == "unshaded"
     assert result["routed_via"] == "groq:qwen/qwen3.6-27b"
     assert "spider" in result["vision_description"]
 
@@ -5645,6 +5649,21 @@ async def test_material_get_handler_is_readonly():
     assert client.calls[-1]["command"] == "material_get"
 
 
+@pytest.mark.parametrize("scene_file", ["", "res://levels/door.tscn"])
+async def test_material_inspect_surfaces_reads_edited_scene_while_playing(scene_file):
+    client = StubClient()
+    client.live_readiness = "playing"
+    registry = SessionRegistry()
+    registry.register(_make_session(readiness="playing"))
+    runtime = DirectRuntime(registry=registry, client=client)
+    await material_handlers.material_inspect_surfaces(runtime, "/Door/Mesh", scene_file)
+    assert [call["command"] for call in client.calls] == ["material_inspect_surfaces"]
+    expected_params = {"node_path": "/Door/Mesh"}
+    if scene_file:
+        expected_params["scene_file"] = scene_file
+    assert client.calls[0]["params"] == expected_params
+
+
 async def test_material_list_handler():
     client = StubClient()
     runtime = DirectRuntime(registry=SessionRegistry(), client=client)
@@ -6028,6 +6047,23 @@ async def test_camera_list_handler():
     runtime = DirectRuntime(registry=SessionRegistry(), client=client)
     await camera_handlers.camera_list(runtime)
     assert client.calls[-1]["command"] == "camera_list"
+
+
+@pytest.mark.parametrize("scene_file", ["", "res://main.tscn"])
+async def test_camera_check_framing_forwards_targets_as_a_pinned_read(scene_file):
+    client = StubClient()
+    runtime = DirectRuntime(registry=SessionRegistry(), client=client, session_id="framing-editor")
+    targets = ["/Main/Box", "/Main/Plane"]
+    await camera_handlers.camera_check_framing(runtime, "/Main/Cam", targets, scene_file)
+
+    assert len(client.calls) == 1
+    call = client.calls[0]
+    assert call["command"] == "camera_check_framing"
+    assert call["session_id"] == "framing-editor"
+    expected = {"camera_path": "/Main/Cam", "target_paths": targets}
+    if scene_file:
+        expected["scene_file"] = scene_file
+    assert call["params"] == expected
 
 
 # ---------------------------------------------------------------------------

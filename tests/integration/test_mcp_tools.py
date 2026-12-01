@@ -4221,12 +4221,76 @@ class TestEditorScreenshotTool:
         "nGP4DwABAQEBYY2JxQAAAABJRU5ErkJggg=="
     )
 
-    async def test_screenshot_with_image(self, mcp_stack):
+    async def test_viewport_overlays_get(self, mcp_stack):
+        client, plugin = mcp_stack
+        state = {"show_grid": True, "show_gizmos": False, "global_grid_enabled": False}
+
+        async def respond():
+            cmd = await plugin.recv_command()
+            assert cmd["command"] == "get_viewport_overlays"
+            assert cmd["params"] == {}
+            await plugin.send_response(cmd["request_id"], state)
+
+        task = asyncio.create_task(respond())
+        result = await client.call_tool("editor_manage", {"op": "viewport_overlays_get"})
+        await task
+        assert result.data == state
+
+    @pytest.mark.parametrize(
+        "overrides,include_image",
+        [
+            ({"show_grid": False}, True),
+            ({"show_gizmos": True}, False),
+            ({"show_grid": True, "show_gizmos": False}, True),
+        ],
+    )
+    async def test_viewport_overlay_capture(self, mcp_stack, overrides, include_image):
+        client, plugin = mcp_stack
+        applied = {"show_grid": False, "show_gizmos": False, "global_grid_enabled": True}
+        applied.update(overrides)
+
+        async def respond():
+            cmd = await plugin.recv_command()
+            assert cmd["command"] == "take_screenshot"
+            assert cmd["params"] == {"source": "viewport", "max_resolution": 640, **overrides}
+            await plugin.send_response(
+                cmd["request_id"],
+                {
+                    "source": "viewport",
+                    "width": 1,
+                    "height": 1,
+                    "original_width": 1,
+                    "original_height": 1,
+                    "format": "png",
+                    "image_base64": self._ONE_PX_PNG_B64,
+                    "viewport_overlays": applied,
+                },
+            )
+
+        task = asyncio.create_task(respond())
+        result = await client.call_tool(
+            "editor_screenshot", {"include_image": include_image, **overrides}
+        )
+        await task
+        assert not result.is_error
+        assert [block.type for block in result.content] == (
+            ["text", "image"] if include_image else ["text"]
+        )
+        assert json.loads(result.content[0].text)["viewport_overlays"] == applied
+
+    @pytest.mark.parametrize("mode", [None, "normal", "unshaded"])
+    async def test_screenshot_with_image(self, mcp_stack, mode):
         client, plugin = mcp_stack
 
         async def respond():
             cmd = await plugin.recv_command()
             assert cmd["command"] == "take_screenshot"
+            if mode is None:
+                assert "render_mode" not in cmd["params"]
+            else:
+                assert cmd["params"]["render_mode"] == mode
+            assert "orthographic_view" not in cmd["params"]
+            assert "show_grid" not in cmd["params"] and "show_gizmos" not in cmd["params"]
             await plugin.send_response(
                 cmd["request_id"],
                 {
@@ -4237,16 +4301,74 @@ class TestEditorScreenshotTool:
                     "original_height": 1080,
                     "format": "png",
                     "image_base64": self._ONE_PX_PNG_B64,
+                    **({"render_mode": mode} if mode is not None else {}),
                 },
             )
 
         task = asyncio.create_task(respond())
-        result = await client.call_tool("editor_screenshot", {})
+        result = await client.call_tool("editor_screenshot", {"render_mode": mode} if mode else {})
         await task
 
         assert not result.is_error
-        # When include_image=True, result contains both text and image content blocks
-        assert len(result.content) >= 2
+        assert [block.type for block in result.content] == ["text", "image"]
+        metadata = json.loads(result.content[0].text)
+        if mode is None:
+            assert "render_mode" not in metadata
+        else:
+            assert metadata["render_mode"] == mode
+
+    @pytest.mark.parametrize("view", ["top", "custom"])
+    async def test_orthographic_screenshot(self, mcp_stack, view):
+        client, plugin = mcp_stack
+        params = {
+            "source": "viewport",
+            "view_target": "/Level/A,/Level/B",
+            "orthographic_view": view,
+            "render_mode": "unshaded",
+            "max_resolution": 320,
+        }
+        angles = {"elevation": -12.0, "azimuth": -45.0} if view == "custom" else {}
+        applied_angles = {"elevation": -12.0, "azimuth": 315.0} if view == "custom" else {}
+        include_image = view == "top"
+
+        async def respond():
+            cmd = await plugin.recv_command()
+            assert cmd["command"] == "take_screenshot"
+            assert cmd["params"] == {**params, **angles}
+            await plugin.send_response(
+                cmd["request_id"],
+                {
+                    "source": "viewport",
+                    "width": 320,
+                    "height": 180,
+                    "original_width": 1280,
+                    "original_height": 720,
+                    "format": "png",
+                    "image_base64": self._ONE_PX_PNG_B64,
+                    "view_target_count": 2,
+                    "orthographic_view": view,
+                    "orthographic_size": 12.5,
+                    "render_mode": "unshaded",
+                    **applied_angles,
+                },
+            )
+
+        task = asyncio.create_task(respond())
+        result = await client.call_tool(
+            "editor_screenshot", {**params, **angles, "include_image": include_image}
+        )
+        await task
+        assert not result.is_error
+        assert [block.type for block in result.content] == (
+            ["text", "image"] if include_image else ["text"]
+        )
+        meta = json.loads(result.content[0].text)
+        assert meta["orthographic_view"] == view
+        assert meta["orthographic_size"] == 12.5
+        assert meta["view_target_count"] == 2
+        assert meta["render_mode"] == "unshaded"
+        for key, value in applied_angles.items():
+            assert meta[key] == value
 
     @pytest.mark.parametrize("coverage", [False, True])
     @pytest.mark.parametrize("oversized", [False, True])
@@ -4746,6 +4868,39 @@ class TestPerCallSessionRouting:
             assert result.data["current"] == "res://from_b.tscn"
         finally:
             await plugin_b.close()
+
+    async def test_material_surfaces_tool_and_resource_target_their_editors(
+        self, mcp_stack, mcp_ws_port
+    ):
+        client, active = mcp_stack
+        pinned = await self._connect_second_plugin(mcp_ws_port, "door-editor", readiness="playing")
+        path = "/Level/Front Door/Mesh"
+        params = {"node_path": path, "scene_file": "res://level.tscn"}
+
+        async def respond(plugin, expected_params, name):
+            command = await plugin.recv_command()
+            assert command["command"] == "material_inspect_surfaces"
+            assert command["params"] == expected_params
+            await plugin.send_response(
+                command["request_id"],
+                {"node_path": path, "surfaces": [{"index": 0, "name": name}]},
+            )
+
+        try:
+            tool, resource, _, _ = await asyncio.gather(
+                client.call_tool(
+                    "material_manage",
+                    {"op": "inspect_surfaces", "params": params, "session_id": pinned.session_id},
+                ),
+                client.read_resource("godot://node/Level/Front%20Door/Mesh/material_surfaces"),
+                respond(pinned, params, "Glass"),
+                respond(active, {"node_path": path}, "Wood"),
+            )
+            assert tool.data["surfaces"] == [{"index": 0, "name": "Glass"}]
+            assert resource[0].mime_type == "application/json"
+            assert json.loads(resource[0].text)["surfaces"] == [{"index": 0, "name": "Wood"}]
+        finally:
+            await pinned.close()
 
     async def test_bake_mesh_routes_source_guard_and_override_to_pinned_editor(
         self, mcp_stack, mcp_ws_port
@@ -5817,7 +5972,10 @@ class TestAnimationCreateTool:
 
 
 class TestAnimationAddPropertyTrackTool:
-    async def test_add_property_track(self, mcp_stack):
+    @pytest.mark.parametrize(
+        "track_path", ["Panel:modulate", "Indicator:material_override:albedo_color"]
+    )
+    async def test_add_property_track(self, mcp_stack, track_path):
         client, plugin = mcp_stack
         keyframes = [
             {"time": 0.0, "value": {"r": 1, "g": 1, "b": 1, "a": 0}},
@@ -5827,15 +5985,15 @@ class TestAnimationAddPropertyTrackTool:
         async def respond():
             cmd = await plugin.recv_command()
             assert cmd["command"] == "animation_add_property_track"
-            assert cmd["params"]["track_path"] == "Panel:modulate"
+            assert cmd["params"]["track_path"] == track_path
             assert cmd["params"]["interpolation"] == "linear"
-            assert len(cmd["params"]["keyframes"]) == 2
+            assert cmd["params"]["keyframes"] == keyframes
             await plugin.send_response(
                 cmd["request_id"],
                 {
                     "player_path": "/Main/AP",
                     "animation_name": "fade",
-                    "track_path": "Panel:modulate",
+                    "track_path": track_path,
                     "interpolation": "linear",
                     "keyframe_count": 2,
                     "undoable": True,
@@ -5850,7 +6008,7 @@ class TestAnimationAddPropertyTrackTool:
                 "params": {
                     "player_path": "/Main/AP",
                     "animation_name": "fade",
-                    "track_path": "Panel:modulate",
+                    "track_path": track_path,
                     "keyframes": keyframes,
                 },
             },
@@ -6150,12 +6308,13 @@ class TestAnimationGetTool:
 
 
 class TestAnimationCreateSimpleTool:
-    async def test_create_simple(self, mcp_stack):
+    @pytest.mark.parametrize("property_path", ["modulate", "material_override:albedo_color"])
+    async def test_create_simple(self, mcp_stack, property_path):
         client, plugin = mcp_stack
         tweens = [
             {
                 "target": "Panel",
-                "property": "modulate",
+                "property": property_path,
                 "from": {"r": 1, "g": 1, "b": 1, "a": 0},
                 "to": {"r": 1, "g": 1, "b": 1, "a": 1},
                 "duration": 0.5,
@@ -6166,7 +6325,7 @@ class TestAnimationCreateSimpleTool:
             cmd = await plugin.recv_command()
             assert cmd["command"] == "animation_create_simple"
             assert cmd["params"]["name"] == "fade_in"
-            assert len(cmd["params"]["tweens"]) == 1
+            assert cmd["params"]["tweens"] == tweens
             assert cmd["params"]["loop_mode"] == "none"
             assert "length" not in cmd["params"]
             await plugin.send_response(
@@ -7621,6 +7780,43 @@ class TestCameraListTool:
         result = await client.call_tool("camera_manage", {"op": "list", "params": {}})
         await task
         assert len(result.data["cameras"]) == 2
+
+
+class TestCameraCheckFramingTool:
+    async def test_check_framing_round_trips_with_scene_and_session_pins(self, mcp_stack):
+        client, plugin = mcp_stack
+        params = {
+            "camera_path": "/Main/Cam",
+            "target_paths": ["/Main/Target"],
+            "scene_file": "res://main.tscn",
+        }
+        data = {
+            "camera_path": "/Main/Cam",
+            "projection": "orthogonal",
+            "viewport_size": {"x": 400.0, "y": 200.0},
+            "targets": [
+                {
+                    "path": "/Main/Target",
+                    "status": "possible_overlap",
+                    "outside_planes": [],
+                    "crossed_planes": ["top"],
+                },
+            ],
+        }
+
+        async def respond():
+            cmd = await plugin.recv_command()
+            assert cmd["command"] == "camera_check_framing"
+            assert cmd["params"] == params
+            await plugin.send_response(cmd["request_id"], data)
+
+        task = asyncio.create_task(respond())
+        result = await client.call_tool(
+            "camera_manage",
+            {"op": "check_framing", "params": params, "session_id": plugin.session_id},
+        )
+        await task
+        assert result.data == data
 
 
 class TestCameraApplyPresetTool:
