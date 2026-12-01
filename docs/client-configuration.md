@@ -152,11 +152,21 @@ Per-strategy command rendering (`CommandShape` docs in `_base.gd`):
   lines, but only the exact one-line form Configure writes reads CONFIGURED,
   so automatic paths never rewrite a reformatted entry (#1258). An entry the
   parser cannot read safely is ERROR and Configure refuses to write it. A
-  UTF-8 BOM and each retained line's own line ending are kept. Writes also
-  refuse files with `...` or several YAML documents, a tagged or anchored
-  key in our entry, an anchor defined in our entry (Remove too), or a
-  keep-chomping block scalar (`|+`) in our entry when keys would be added or
-  dropped.
+  UTF-8 BOM and each retained line's own line ending are kept.
+
+  Configure, Remove and status accept only the YAML subset ruamel.yaml
+  writes for Hermes: UTF-8 text of at most 1 MiB that re-encodes to the same
+  bytes; one document (at most a single leading `---`) whose top level is a
+  block mapping of `key:` lines; LF or CRLF line endings; space indentation;
+  plain, quoted, flow and block values, with `|`/`>` block scalars using
+  clip or strip chomping. Anything else is refused file-wide, with the file
+  unchanged and status ERROR, and a "configure the client manually" error:
+  bare CR, NEL, LS or PS line breaks; tab indentation or a tab after a `-`;
+  `%` directives, a second `---` or any `...`; a root that is a flow
+  collection, list or scalar; explicit `? ` keys; any anchor or alias
+  (`&name`/`*name`) outside quotes and comments; and keep-chomping block
+  scalars (`|+`). A tagged key on or in our entry is refused too. Written
+  strings escape every control and line-break character.
 - **JSON, typeless** — Antigravity, Pi Agent, Oh My Pi: FLAT `command`/`args`/
   `env` with no `type` discriminator; transport is inferred from key presence
   (`command` vs `url`), so `url`, `headers`, and any leftover `type` key

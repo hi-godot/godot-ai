@@ -49,7 +49,10 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   other entries survive too. A wrapped `godot-ai` entry shows as needing
   Configure rather than as configured. A `godot-ai` entry the plugin cannot
   read safely is reported as an error, and Configure refuses to write the
-  file; Remove can still delete that entry's lines
+  file; Remove can still delete that entry's lines. Files using YAML that
+  Hermes itself never writes (anchors, `|+` text, several documents, tab
+  indentation and similar) are left untouched with a message to configure
+  Hermes manually
   ([#1258](https://github.com/hi-godot/godot-ai/issues/1258)).
 - An open Script Editor tab now shows the new text after `script_create`,
   `script_patch` or `filesystem_manage` `write_text` changes the script. Before,

@@ -6728,10 +6728,20 @@ func test_hermes_yaml_unparseable_own_entry_fails_closed() -> void:
 ## ("configure", "remove" or "status") and return {"path_ok", "result",
 ## "bytes", "text"} — `text` decoded from the exact bytes, so CR survives.
 func _hermes_yaml_run(filename: String, seed_text: String, action: String, launch: Dictionary) -> Dictionary:
+	return _hermes_yaml_run_bytes(filename, seed_text.to_utf8_buffer(), action, launch)
+
+
+## `_hermes_yaml_run` for a seed given as raw bytes (NUL, invalid UTF-8).
+func _hermes_yaml_run_bytes(filename: String, seed_bytes: PackedByteArray, action: String, launch: Dictionary) -> Dictionary:
 	var c := McpClientRegistry.get_by_id("hermes")
-	var path := _write_hermes_scratch(filename, seed_text)
-	if path.is_empty():
+	var path := _tmp_scratch_path(filename)
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
 		return {"path_ok": false, "result": {}, "bytes": PackedByteArray(), "text": ""}
+	f.store_buffer(seed_bytes)
+	f.close()
 	var real_path := c.path_template
 	c.path_template = {"unix": path, "windows": path}
 	var result: Dictionary = {}
@@ -6781,91 +6791,6 @@ func test_hermes_yaml_keeps_utf8_bom_on_configure_and_remove() -> void:
 	assert_true(removed_bytes.size() > 3 and removed_bytes[0] == 0xEF and removed_bytes[1] == 0xBB and removed_bytes[2] == 0xBF,
 		"Remove must keep the UTF-8 BOM")
 	assert_eq(removed_bytes.slice(3).get_string_from_utf8(), body, "Remove must drop only our entry")
-
-
-func test_hermes_yaml_anchor_or_alias_in_own_entry_fails_closed() -> void:
-	## PR #1314 review: our entry defining an anchor another entry aliases
-	## must not be rewritten or removed (the alias would dangle), and an alias
-	## in a key we must parse is refused. The file stays byte-identical.
-	var launch := _test_attach_launch()
-	var anchored := (
-		"mcp_servers:\n"
-		+ "  godot-ai:\n"
-		+ "    command: x\n"
-		+ "    args: [\"a\"]\n"
-		+ "    env: &shared\n"
-		+ "      A: b\n"
-		+ "  other:\n"
-		+ "    command: y\n"
-		+ "    env: *shared\n"
-	)
-	for action in ["configure", "remove"]:
-		var run := _hermes_yaml_run("godot_ai_hermes_anchor.yaml", anchored, action, launch)
-		assert_true(bool(run["path_ok"]), "could not open temp yaml for %s" % action)
-		var res: Dictionary = run["result"]
-		assert_eq(res.get("status", ""), "error", "%s must refuse an entry that defines an anchor" % action)
-		assert_contains(str(res.get("message", "")), "anchor", "%s: the refusal must say why" % action)
-		assert_eq(run["text"], anchored, "%s: the file must stay byte-identical" % action)
-	var status_run := _hermes_yaml_run("godot_ai_hermes_anchor.yaml", anchored, "status", launch)
-	var status: Dictionary = status_run["result"]
-	assert_eq(status.get("status"), McpClient.Status.ERROR, "an entry Configure refuses must read ERROR")
-
-	var aliased := (
-		"mcp_servers:\n"
-		+ "  other:\n"
-		+ "    command: &cmd C:/Python313/pythonw.exe\n"
-		+ "  godot-ai:\n"
-		+ "    command: *cmd\n"
-		+ "    args: [\"a\"]\n"
-	)
-	var alias_run := _hermes_yaml_run("godot_ai_hermes_alias.yaml", aliased, "configure", launch)
-	assert_true(bool(alias_run["path_ok"]), "could not open temp yaml for the alias case")
-	var alias_res: Dictionary = alias_run["result"]
-	assert_eq(alias_res.get("status", ""), "error", "an alias in our command must be refused")
-	assert_contains(str(alias_res.get("message", "")), "key `command`", "the refusal must name the key")
-	assert_eq(alias_run["text"], aliased, "the aliased file must stay byte-identical")
-
-
-func test_hermes_yaml_keep_chomping_scalars_keep_their_blank_lines() -> void:
-	## PR #1314 review: blank lines after a `|+` scalar are part of its value.
-	## Inserting after a preceding entry and appending a new mcp_servers block
-	## at EOF must leave them in place; rebuilding our own entry around one
-	## while dropping a key is refused instead.
-	var launch := _test_attach_launch()
-	var ours := _hermes_fresh_entry(launch)
-	var after_entry := "mcp_servers:\n  notes_server:\n    notes: |+\n      hello\n\nmodel: x\n"
-	var inserted := _hermes_yaml_run("godot_ai_hermes_keep_insert.yaml", after_entry, "configure", launch)
-	assert_true(bool(inserted["path_ok"]), "could not open temp yaml")
-	var inserted_res: Dictionary = inserted["result"]
-	assert_eq(inserted_res.get("status", ""), "ok", "configure must succeed: %s" % inserted_res.get("message", ""))
-	assert_eq(inserted["text"],
-		"mcp_servers:\n  notes_server:\n    notes: |+\n      hello\n\n" + ours + "model: x\n",
-		"our entry must go after the scalar's trailing blank line")
-
-	var at_eof := "notes: |+\n  hello\n\n\n"
-	var appended := _hermes_yaml_run("godot_ai_hermes_keep_append.yaml", at_eof, "configure", launch)
-	assert_true(bool(appended["path_ok"]), "could not open temp yaml for the append case")
-	var appended_res: Dictionary = appended["result"]
-	assert_eq(appended_res.get("status", ""), "ok", "configure must succeed: %s" % appended_res.get("message", ""))
-	assert_eq(appended["text"], at_eof + "mcp_servers:\n" + ours,
-		"appending mcp_servers must keep the file's trailing blank lines")
-
-	var own_keep := (
-		"mcp_servers:\n"
-		+ "  godot-ai:\n"
-		+ "    command: x\n"
-		+ "    args: [\"a\"]\n"
-		+ "    notes: |+\n"
-		+ "      hello\n"
-		+ "\n"
-		+ "    url: http://old\n"
-	)
-	var refused := _hermes_yaml_run("godot_ai_hermes_keep_own.yaml", own_keep, "configure", launch)
-	assert_true(bool(refused["path_ok"]), "could not open temp yaml for the own-entry case")
-	var refused_res: Dictionary = refused["result"]
-	assert_eq(refused_res.get("status", ""), "error", "dropping `url` next to a `|+` scalar must be refused")
-	assert_contains(str(refused_res.get("message", "")), "keep-chomping", "the refusal must say why")
-	assert_eq(refused["text"], own_keep, "the refused file must stay byte-identical")
 
 
 func test_hermes_yaml_escaped_space_before_a_fold_is_kept() -> void:
@@ -6943,26 +6868,6 @@ func test_hermes_yaml_retained_lines_keep_their_line_endings() -> void:
 	assert_eq(status.get("status"), McpClient.Status.CONFIGURED, "the rewritten entry must read CONFIGURED")
 
 
-func test_hermes_yaml_document_markers_fail_closed_except_a_leading_start() -> void:
-	## PR #1314 review: a `...` document end or a second document makes the
-	## file more than one plain document — appending after the marker would
-	## land in the wrong one — so writes refuse. A lone leading `---` is fine.
-	var launch := _test_attach_launch()
-	for seed_text in ["theme: dark\n...\n", "a: 1\n---\nb: 2\n"]:
-		for action in ["configure", "remove"]:
-			var run := _hermes_yaml_run("godot_ai_hermes_markers.yaml", seed_text, action, launch)
-			assert_true(bool(run["path_ok"]), "could not open temp yaml")
-			var res: Dictionary = run["result"]
-			assert_eq(res.get("status", ""), "error", "%s must refuse %s" % [action, seed_text.c_escape()])
-			assert_contains(str(res.get("message", "")), "document", "the refusal must name the document marker")
-			assert_eq(run["text"], seed_text, "the file must stay byte-identical")
-	var leading := _hermes_yaml_run("godot_ai_hermes_leading_start.yaml", "---\nmodel: x\n", "configure", launch)
-	assert_true(bool(leading["path_ok"]), "could not open temp yaml for the leading marker")
-	var leading_res: Dictionary = leading["result"]
-	assert_eq(leading_res.get("status", ""), "ok", "a leading `---` must still configure: %s" % leading_res.get("message", ""))
-	assert_eq(leading["text"], "---\nmodel: x\nmcp_servers:\n" + _hermes_fresh_entry(launch))
-
-
 func test_hermes_yaml_empty_inline_servers_keeps_its_comment() -> void:
 	## PR #1314 review: Configure on `mcp_servers: {} # note` removes only the
 	## `{}` token; the key, its comment and its CRLF ending survive.
@@ -6976,6 +6881,181 @@ func test_hermes_yaml_empty_inline_servers_keeps_its_comment() -> void:
 	assert_eq(run["text"],
 		"mcp_servers: # managed by Hermes\r\n" + _hermes_fresh_entry(launch).replace("\n", "\r\n") + "model: x\r\n",
 		"the header keeps its comment and ending; the entry uses CRLF")
+
+
+func test_hermes_yaml_supported_subset_gate_refuses_files_outside_it() -> void:
+	## PR #1314 review: one file-wide gate refuses anything outside the YAML
+	## subset ruamel.yaml writes for Hermes. Configure and Remove refuse with a
+	## "configure the client manually" error and leave the bytes alone; status
+	## reports ERROR with the same reason, so it never reads CONFIGURED for a
+	## file Configure would refuse.
+	var launch := _test_attach_launch()
+	var cases := {
+		"bare CR line breaks": "mcp_servers:\r  other:\r    url: x\r",
+		"NEL character": "model: a" + String.chr(0x85) + "b\n",
+		"LS character": "model: a" + String.chr(0x2028) + "b\n",
+		"PS character": "model: a" + String.chr(0x2029) + "b\n",
+		"explicit key": "model: x\n? mcp_servers\n: {}\n",
+		"flow-mapping root": "{theme: dark}\n",
+		"flow-sequence root": "[a, b]\n",
+		"tab indentation": "model:\n\tx: 1\n",
+		"tab after a dash": "mcp_servers:\n-\tother\n",
+		"tab after a nested dash": "mcp_servers:\n  other:\n    args:\n      -\t--flag\n",
+		"anchor": "name: &n godot-ai\nmcp_servers:\n  other:\n    url: x\n",
+		"alias key": "mcp_servers:\n  *n :\n    url: x\n",
+		"anchor after a flow colon": "mcp_servers:\n  godot-ai:\n    extras: {\"key\":&shared value}\nsaved: *shared\n",
+		"anchor in our entry": (
+			"mcp_servers:\n  godot-ai:\n    command: x\n    args: [\"a\"]\n    env: &shared\n      A: b\n"
+			+ "  other:\n    env: *shared\n"
+		),
+		"keep-chomping scalar": (
+			"mcp_servers:\n  other:\n    notes: |+\n      hello\n  godot-ai:\n    url: http://127.0.0.1:8000/mcp\n\ntheme: dark\n"
+		),
+		"keep chomping with an indentation indicator": "notes: >2+\n    x\n",
+		"two start markers": "---\n---\nmodel: x\n",
+		"start marker after content": "a: 1\n---\nb: 2\n",
+		"document end marker": "model: x\n...\n",
+		"directive": "%YAML 1.2\n---\nmodel: x\n",
+	}
+	for case_name in cases:
+		var seed_text: String = cases[case_name]
+		for action in ["configure", "remove", "status"]:
+			var run := _hermes_yaml_run("godot_ai_hermes_subset.yaml", seed_text, action, launch)
+			assert_true(bool(run["path_ok"]), "could not open temp yaml for %s" % case_name)
+			var res: Dictionary = run["result"]
+			if action == "status":
+				assert_eq(res.get("status"), McpClient.Status.ERROR, "%s: status must be ERROR" % case_name)
+				assert_contains(str(res.get("error_msg", "")), "configure the client manually",
+					"%s: status must give the reason" % case_name)
+			else:
+				assert_eq(res.get("status", ""), "error", "%s: %s must refuse" % [case_name, action])
+				assert_contains(str(res.get("message", "")), "configure the client manually",
+					"%s: %s must say to configure manually" % [case_name, action])
+			assert_eq(run["text"], seed_text, "%s: %s must leave the file byte-identical" % [case_name, action])
+
+
+func test_hermes_yaml_supported_subset_allows_quoted_literals_and_clip_scalars() -> void:
+	## The gate's controls: quoted `&`/`*`, `&&` in a plain value, clip and
+	## strip block scalars and a single leading `---` stay editable. Appending
+	## a new block keeps the file's trailing blank lines.
+	var launch := _test_attach_launch()
+	var ours := _hermes_fresh_entry(launch)
+	var quoted := "mcp_servers:\n  other:\n    args: [\"a&b\", \"*.py\", 'it''s *'] # c &d\n"
+	var scalars := "notes: |\n  hello\nmore: >-\n  x\nmcp_servers:\n  other:\n    url: x\n"
+	var shell := "mcp_servers:\n  other:\n    command: bash -c cd a && b\n"
+	var cases := {
+		"quoted literals": [quoted, quoted + ours],
+		"clip and strip scalars": [scalars, scalars + ours],
+		"shell && in a plain value": [shell, shell + ours],
+		"single leading start marker": ["---\nmodel: x\n", "---\nmodel: x\nmcp_servers:\n" + ours],
+		"trailing blank lines on append": ["model: x\n\n", "model: x\n\nmcp_servers:\n" + ours],
+	}
+	for case_name in cases:
+		var pair: Array = cases[case_name]
+		var run := _hermes_yaml_run("godot_ai_hermes_subset_ok.yaml", String(pair[0]), "configure", launch)
+		assert_true(bool(run["path_ok"]), "could not open temp yaml for %s" % case_name)
+		var res: Dictionary = run["result"]
+		assert_eq(res.get("status", ""), "ok", "%s: configure must succeed: %s" % [case_name, res.get("message", "")])
+		assert_eq(run["text"], String(pair[1]), "%s: only our entry may be added" % case_name)
+
+
+func test_hermes_yaml_remove_at_eof_without_newline_keeps_previous_terminator() -> void:
+	## PR #1314 review: removing an entry that ends the file without a final
+	## newline must not drop the newline ending the line before it — here
+	## the last line of another server's `|` scalar, whose value is "hello\n".
+	var run := _hermes_yaml_run(
+		"godot_ai_hermes_remove_eof.yaml",
+		"mcp_servers:\n  other:\n    notes: |\n      hello\n  godot-ai:\n    url: x",
+		"remove",
+		_test_attach_launch(),
+	)
+	assert_true(bool(run["path_ok"]), "could not open temp yaml")
+	var res: Dictionary = run["result"]
+	assert_eq(res.get("status", ""), "ok", "remove must succeed: %s" % res.get("message", ""))
+	assert_eq(run["text"], "mcp_servers:\n  other:\n    notes: |\n      hello\n",
+		"only the entry's own bytes may be removed")
+
+
+func test_hermes_yaml_escaped_line_break_keeps_following_empty_lines() -> void:
+	## PR #1314 review: in a double-quoted value, `\` at the end of a line
+	## drops that break and joins the next content line without a space, but
+	## every empty line after it is kept as a newline (YAML 1.2).
+	var text := (
+		"mcp_servers:\n"
+		+ "  godot-ai:\n"
+		+ "    command: \"one\\\n"
+		+ "\n"
+		+ "      two\"\n"
+		+ "    args: [\"a\\\n"
+		+ "      b\", \"c\\\n"
+		+ "\n"
+		+ "\n"
+		+ "      d\"]\n"
+	)
+	var c := McpClientRegistry.get_by_id("hermes")
+	var parsed := McpYamlStrategy._own_entry(McpYamlStrategy._scan_document(text), "godot-ai", McpYamlStrategy._owned_keys(c))
+	assert_false(parsed.has("error"), "the entry must parse: %s" % parsed.get("error", ""))
+	var data: Dictionary = parsed.get("data", {})
+	assert_eq(data.get("command"), "one\ntwo", "one empty line after an escaped break is one newline")
+	assert_eq(data.get("args"), ["ab", "c\n\nd"], "a bare escaped break joins; two empty lines are two newlines")
+
+
+func test_hermes_yaml_emitter_escapes_line_breaks_and_control_characters() -> void:
+	## Security audit (PR #1314): a launch value carrying a raw CR, LS, NEL,
+	## DEL or C0 control must stay inside one double-quoted scalar, written
+	## as escapes, and read back to the same value.
+	var command := "C:/odd\rpath" + String.chr(0x2028) + "x" + String.chr(1) + "y.exe"
+	var launch := {
+		"ok": true,
+		"tier": "uvx",
+		"command": command,
+		"args": ["a" + String.chr(0x85) + "b", "c" + String.chr(0x7F) + "d", "attach"],
+	}
+	var seed_text := "mcp_servers:\n  other:\n    url: x\n"
+	var run := _hermes_yaml_run("godot_ai_hermes_escapes.yaml", seed_text, "configure", launch)
+	assert_true(bool(run["path_ok"]), "could not open temp yaml")
+	var res: Dictionary = run["result"]
+	assert_eq(res.get("status", ""), "ok", "configure must succeed: %s" % res.get("message", ""))
+	var written: String = run["text"]
+	assert_eq(written,
+		seed_text
+		+ "  godot-ai:\n"
+		+ "    command: \"C:/odd\\rpath\\u2028x\\u0001y.exe\"\n"
+		+ "    args: [\"a\\u0085b\", \"c\\u007Fd\", \"attach\"]\n",
+		"every line break and control character must be escaped inside its quoted scalar")
+	for raw in ["\r", String.chr(0x2028), String.chr(0x85), String.chr(0x7F), String.chr(1)]:
+		assert_false(written.contains(raw), "no raw U+%04X may reach the file" % raw.unicode_at(0))
+	var status_run := _hermes_yaml_run("godot_ai_hermes_escapes.yaml", written, "status", launch)
+	var status: Dictionary = status_run["result"]
+	assert_eq(status.get("status"), McpClient.Status.CONFIGURED,
+		"the escaped values must read back as the launch: %s" % status.get("error_msg", ""))
+
+
+func test_hermes_yaml_refuses_lossy_text_and_oversized_files() -> void:
+	## Security audit (PR #1314): a NUL byte or invalid UTF-8 in another
+	## server's entry would be dropped or replaced by the text decoder, and a
+	## splice would then rewrite those bytes; a file over 1 MiB is refused
+	## before scanning. All leave the file untouched and read as ERROR.
+	var launch := _test_attach_launch()
+	var base := "mcp_servers:\n  other:\n    url: xy\n".to_utf8_buffer()
+	var cut := base.find("y".unicode_at(0))
+	var with_nul := base.duplicate()
+	with_nul.insert(cut, 0)
+	var with_invalid := base.duplicate()
+	with_invalid.insert(cut, 0xFF)
+	var oversized := ("model: x\n# " + "a".repeat(1 << 20) + "\n").to_utf8_buffer()
+	var cases := {"NUL byte": with_nul, "invalid UTF-8": with_invalid, "file over 1 MiB": oversized}
+	for case_name in cases:
+		var seed_bytes: PackedByteArray = cases[case_name]
+		for action in ["configure", "remove", "status"]:
+			var run := _hermes_yaml_run_bytes("godot_ai_hermes_lossy.yaml", seed_bytes, action, launch)
+			assert_true(bool(run["path_ok"]), "could not open temp yaml for %s" % case_name)
+			var res: Dictionary = run["result"]
+			if action == "status":
+				assert_eq(res.get("status"), McpClient.Status.ERROR, "%s: status must be ERROR" % case_name)
+			else:
+				assert_eq(res.get("status", ""), "error", "%s: %s must refuse" % [case_name, action])
+			assert_true(run["bytes"] == seed_bytes, "%s: %s must leave the bytes unchanged" % [case_name, action])
 
 
 # ----- DeepSeek Harness (dsh) strategy -------------------------------------

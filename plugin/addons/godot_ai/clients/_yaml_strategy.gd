@@ -21,10 +21,14 @@ extends RefCounted
 ## Inside our own entry, the keys this strategy owns (`command`/`args`, or
 ## `url` in URL mode) are parsed fully, including a wrapped flow list; every
 ## other key keeps its original lines. If our own entry cannot be parsed
-## safely, Configure refuses without writing and status reports ERROR.
+## safely, Configure refuses without writing and status reports ERROR. A
+## file outside the supported YAML subset (`_subset_error`) is refused the
+## same way, by Remove too.
 
 const INDENT := "  "  # YAML forbids tab indentation; match the 2-space style of ~/.hermes/config.yaml
 const SERVERS_KEY := "mcp_servers"
+## Files larger than this are refused before decoding (matches TOML repair).
+const MAX_FILE_BYTES := 1 << 20
 
 
 ## The original lines of a key in our own entry that this strategy does not
@@ -82,12 +86,6 @@ static func configure(
 	# Preserve existing entry's user-mutable keys; force the transport keys.
 	var existing: Variant = target["data"] if bool(target["found"]) else null
 	var new_entry := build_entry(client, server_url, existing, launch)
-	var reshape_error := _reshape_error(doc, target, new_entry)
-	if not reshape_error.is_empty():
-		return {
-			"status": "error",
-			"message": "Refusing to overwrite %s: %s. Edit that entry by hand, then re-run Configure." % [read_path, reshape_error],
-		}
 	var out := String(read["bom"]) + _splice_entry(doc, server_name, target, new_entry)
 	if not McpAtomicWrite.write(path, out):
 		return {"status": "error", "message": "Cannot write to %s" % path}
@@ -187,6 +185,11 @@ static func remove(client: McpClient, server_name: String) -> Dictionary:
 	var lines: PackedStringArray = doc["lines"]
 	var kept := lines.slice(0, int(span["start"]))
 	kept.append_array(lines.slice(int(span["end"])))
+	## An entry ending the file without a final newline: joining would drop
+	## the terminator of the line before it (which may end a block scalar's
+	## value). Keep it — only the entry's own bytes are removed.
+	if int(span["end"]) >= lines.size() and not kept.is_empty():
+		kept.append("")
 	var out := String(read["bom"]) + "\n".join(kept)
 	if not McpAtomicWrite.write(path, out):
 		return {"status": "error", "message": "Cannot write to %s" % path}
@@ -329,9 +332,11 @@ static func _arrays_equal(left: Variant, right: Variant) -> bool:
 ##   entries      — name -> {"start", "end"} (end exclusive, stopping right
 ##                  after the entry's last content line)
 ##   duplicates   — names listed more than once
-##   propertied   — names whose key carries a tag or anchor
-## plus "error" when the file or the block cannot be edited safely (several
-## YAML documents, a tagged or inline mcp_servers, ...). An entry's
+##   propertied   — names whose key carries a tag
+## plus "error" when the file is outside the supported subset
+## (`_subset_error`) or the block cannot be edited safely (a tagged or inline
+## mcp_servers, ...). Every caller — Configure, Remove and status — goes
+## through here, so all three refuse the same files. An entry's
 ## span is every following line indented deeper than its header (and a
 ## compact `- item` list at the header's own indent), so a value wrapped
 ## across lines or a block scalar always stays inside its entry.
@@ -354,9 +359,9 @@ static func _scan_document(text: String) -> Dictionary:
 		"duplicates": {},
 		"propertied": {},
 	}
-	var marker_error := _document_marker_error(norm)
-	if not marker_error.is_empty():
-		doc["error"] = marker_error
+	var subset_error := _subset_error(text)
+	if not subset_error.is_empty():
+		doc["error"] = subset_error
 		return doc
 	var header_idx := -1
 	for i in range(norm.size()):
@@ -446,27 +451,137 @@ static func _scan_document(text: String) -> Dictionary:
 	return doc
 
 
-## Non-empty when the file is not one plain YAML document: a `...` document
-## end, or a `---` after content (a second document). The splice could land
-## in the wrong document, so writes refuse. A single leading `---` is fine.
-static func _document_marker_error(norm: PackedStringArray) -> String:
+## The supported subset gate (PR #1314 review). Rather than model more YAML,
+## the strategy edits only files in the shape ruamel.yaml writes for Hermes,
+## and refuses everything else file-wide — Configure, Remove and status alike
+## — with a "configure manually" error. Supported: one document (an optional
+## single leading `---`) whose top level is a block mapping of `key:` lines;
+## LF or CRLF line endings; space indentation; plain, quoted, flow and block
+## values, including `|`/`>` block scalars with clip or strip chomping.
+## Refused: bare CR line endings and raw NEL/LS/PS characters (line breaks to
+## some YAML readers), tab indentation or a tab after a `-` list
+## indicator, `%` directives, a second `---` or any `...`, a root that is not
+## a block mapping, explicit `? ` keys, anchors and aliases anywhere, and
+## keep-chomping block scalars (`|+`), whose trailing blank lines a splice
+## next to them would change. The checks are line based and conservative: a
+## false positive only refuses.
+static func _subset_error(text: String) -> String:
+	var reason := _subset_violation(text)
+	if reason.is_empty():
+		return ""
+	return "%s, which is outside the YAML subset Godot AI edits automatically; configure the client manually" % reason
+
+
+## 1-based line number of character index `at`. (`String.count` treats a
+## `to` of 0 as "to the end", so index 0 needs its own branch.)
+static func _line_number_at(text: String, at: int) -> int:
+	if at <= 0:
+		return 1
+	return text.count("\n", 0, at) + 1
+
+
+static func _subset_violation(text: String) -> String:
+	var cr := text.find("\r")
+	while cr >= 0:
+		if cr + 1 >= text.length() or text[cr + 1] != "\n":
+			return "line %d ends in a bare CR line break" % _line_number_at(text, cr)
+		cr = text.find("\r", cr + 1)
+	## NEL, LS and PS are line breaks to some YAML readers and not to this
+	## line splitter; they never appear in a file Hermes writes.
+	for code: int in [0x85, 0x2028, 0x2029]:
+		var at := text.find(String.chr(code))
+		if at >= 0:
+			return "line %d holds a U+%04X line separator" % [_line_number_at(text, at), code]
+	var lines := text.split("\n")
+	var starts := 0
 	var seen_content := false
-	for i in range(norm.size()):
-		var line := norm[i]
-		if _is_blank_or_comment(line):
+	for i in range(lines.size()):
+		var line := lines[i].trim_suffix("\r")
+		var body := line.strip_edges(true, false)
+		if body.strip_edges().is_empty():
 			continue
-		var is_start := line == "---" or line.begins_with("--- ") or line.begins_with("---\t")
-		var is_end := line == "..." or line.begins_with("... ") or line.begins_with("...\t")
-		if is_end:
-			return "it has a YAML document end marker (`...`) on line %d" % (i + 1)
-		if is_start:
-			if seen_content:
-				return "it holds more than one YAML document (`---` on line %d)" % (i + 1)
-			if not _is_blank_or_comment(line.substr(3)):
-				return "its `---` document marker on line %d carries content" % (i + 1)
+		var lead := line.substr(0, line.length() - body.length())
+		if lead.contains("\t"):
+			return "line %d is indented with a tab" % (i + 1)
+		if body.begins_with("#"):
 			continue
-		seen_content = true
+		if lead.is_empty():
+			if line.begins_with("%"):
+				return "line %d is a YAML directive" % (i + 1)
+			if line == "..." or line.begins_with("... ") or line.begins_with("...\t"):
+				return "line %d is a YAML document end marker (`...`)" % (i + 1)
+			if line == "---" or line.begins_with("--- ") or line.begins_with("---\t"):
+				starts += 1
+				if starts > 1 or seen_content:
+					return "line %d starts a second YAML document" % (i + 1)
+				if not _is_blank_or_comment(line.substr(3)):
+					return "line %d has content after its `---` marker" % (i + 1)
+				continue
+		if not seen_content:
+			seen_content = true
+			if not lead.is_empty() or _split_key(line).is_empty():
+				return "line %d does not start a block mapping of `key:` lines" % (i + 1)
+		if body == "?" or body.begins_with("? ") or body.begins_with("?\t"):
+			return "line %d uses an explicit `?` key" % (i + 1)
+		if body.begins_with("-\t") or body.contains(" -\t"):
+			return "line %d has a tab after a `-` list indicator" % (i + 1)
+		if _line_has_anchor_or_alias(body):
+			return "line %d uses a YAML anchor or alias (`&name` / `*name`)" % (i + 1)
+		if _line_opens_keep_scalar(body):
+			return "line %d opens a keep-chomping block scalar (`|+`)" % (i + 1)
 	return ""
+
+
+## True when `body` (a line without its indentation) has an `&` or `*` that
+## starts a token — at the start, or after whitespace, `:`, `,`, `[` or `{`
+## — outside quoted scalars and comments. Quoted literal `&`/`*` pass; `&&`
+## and a `*` before whitespace (shell or arithmetic text) pass too.
+static func _line_has_anchor_or_alias(body: String) -> bool:
+	var quote := ""
+	var i := 0
+	while i < body.length():
+		var c := body[i]
+		if not quote.is_empty():
+			if quote == "\"" and c == "\\":
+				i += 2
+				continue
+			if c == quote:
+				if quote == "'" and i + 1 < body.length() and body[i + 1] == "'":
+					i += 2
+					continue
+				quote = ""
+			i += 1
+			continue
+		var at_token := i == 0 or body[i - 1] in [" ", "\t", ":", ",", "[", "{"]
+		if c == "#" and i > 0 and (body[i - 1] == " " or body[i - 1] == "\t"):
+			return false
+		if at_token and (c == "\"" or c == "'"):
+			quote = c
+		elif at_token and (c == "&" or c == "*") and i + 1 < body.length():
+			var after := body[i + 1]
+			if not (after in [" ", "\t", ",", "]", "}"]) and not (c == "&" and after == "&"):
+				return true
+		i += 1
+	return false
+
+
+## True when `line` ends in a block scalar header with keep chomping (`|+`,
+## `>+`, `|2+`, `>+1`, ...), optionally followed by a comment.
+static func _line_opens_keep_scalar(line: String) -> bool:
+	var body := line.strip_edges()
+	var comment_at := body.find(" #")
+	if comment_at >= 0:
+		body = body.substr(0, comment_at).strip_edges()
+	var space := maxi(body.rfind(" "), body.rfind("\t"))
+	var token := body.substr(space + 1)
+	if token.length() < 2 or token.length() > 4 or not (token.begins_with("|") or token.begins_with(">")):
+		return false
+	if not token.contains("+"):
+		return false
+	for k in range(1, token.length()):
+		if not (token[k] == "+" or token[k] == "-" or token[k].is_valid_int()):
+			return false
+	return true
 
 
 ## Index just past the last content line that belongs to the node whose key
@@ -608,52 +723,16 @@ static func _owned_keys(client: McpClient) -> PackedStringArray:
 
 
 ## Non-empty when our entry's span cannot be rewritten or removed safely,
-## whatever its values: it is listed twice, its key carries a tag or anchor,
-## or the span defines an anchor (`&name`) that a line elsewhere may alias —
-## dropping or rewriting the span would leave that alias dangling.
+## whatever its values: it is listed twice or its key carries a tag.
+## (Anchors and aliases are refused file-wide by `_subset_error`.)
 static func _span_error(doc: Dictionary, server_name: String) -> String:
 	var duplicates: Dictionary = doc["duplicates"]
 	if duplicates.has(server_name):
 		return "mcp_servers lists %s more than once" % server_name
 	var propertied: Dictionary = doc["propertied"]
 	if propertied.has(server_name):
-		return "the %s entry's key carries a tag or anchor" % server_name
-	var entries: Dictionary = doc["entries"]
-	if not entries.has(server_name):
-		return ""
-	var span: Dictionary = entries[server_name]
-	var norm: PackedStringArray = doc["norm"]
-	for i in range(int(span["start"]), int(span["end"])):
-		if _line_defines_anchor(norm[i]):
-			return "%s defines a YAML anchor (`&name`) on line %d that other entries may alias" % [server_name, i + 1]
+		return "the %s entry's key carries a tag" % server_name
 	return ""
-
-
-## Conservative: true when `line` has an `&` that starts a token outside
-## quotes and comments. A false positive (say `a &b` inside a plain value or
-## a block scalar) only makes the write refuse, never corrupts the file.
-static func _line_defines_anchor(line: String) -> bool:
-	var quote := ""
-	var i := 0
-	while i < line.length():
-		var c := line[i]
-		if not quote.is_empty():
-			if quote == "\"" and c == "\\":
-				i += 2
-				continue
-			if c == quote:
-				quote = ""
-			i += 1
-			continue
-		var at_token_start := i == 0 or line[i - 1] in [" ", "\t", "[", "{", ","]
-		if c == "#" and at_token_start:
-			return false
-		if (c == "\"" or c == "'") and at_token_start:
-			quote = c
-		elif c == "&" and at_token_start and i + 1 < line.length() and not (line[i + 1] in [" ", "\t", "&"]):
-			return true
-		i += 1
-	return false
 
 
 ## Find and parse our entry. Returns {"found": false} when absent, the
@@ -776,43 +855,6 @@ static func _parsed_values(entry: Dictionary) -> Dictionary:
 		if not (entry[key] is RawLines):
 			out[key] = entry[key]
 	return out
-
-
-## Non-empty when rebuilding our existing entry would move retained lines
-## relative to its values: a keep-chomping block scalar (`|+`, `>2+`) owns
-## the blank lines after it, and dropping or adding a key can shift those
-## lines onto another key. Refused rather than modelled.
-static func _reshape_error(doc: Dictionary, target: Dictionary, new_entry: Dictionary) -> String:
-	if not bool(target["found"]):
-		return ""
-	var old_keys: Array = (target["data"] as Dictionary).keys()
-	var new_keys: Array = new_entry.keys()
-	if old_keys == new_keys:
-		return ""
-	var norm: PackedStringArray = doc["norm"]
-	for i in range(int(target["start"]), int(target["end"])):
-		if _line_opens_keep_scalar(norm[i]):
-			return "line %d: a keep-chomping block scalar (`|+`) in the entry would change when keys are added or dropped" % (i + 1)
-	return ""
-
-
-## True when `line` ends in a keep-chomping block scalar indicator (`|+`,
-## `>+`, `|2+`, `>+1`, optionally followed by a comment).
-static func _line_opens_keep_scalar(line: String) -> bool:
-	var body := line.strip_edges()
-	var comment_at := body.find(" #")
-	if comment_at >= 0:
-		body = body.substr(0, comment_at).strip_edges()
-	var space := maxi(body.rfind(" "), body.rfind("\t"))
-	var token := body.substr(space + 1)
-	if token.length() < 2 or token.length() > 3 or not (token.begins_with("|") or token.begins_with(">")):
-		return false
-	if not token.contains("+"):
-		return false
-	for k in range(1, token.length()):
-		if not (token[k] == "+" or token[k].is_valid_int()):
-			return false
-	return true
 
 
 ## Replace our entry's line span with `new_entry` (or insert it at the end of
@@ -1090,9 +1132,17 @@ static func _parse_dq(text: String, p: int) -> Dictionary:
 				break
 			var e := text[i + 1]
 			if e == "\n":
+				## Escaped line break: the break itself is dropped and the next
+				## line joins without a space, but each empty line after it is
+				## kept as a newline (YAML 1.2 s-double-escaped).
 				i += 2
 				while i < text.length() and (text[i] == " " or text[i] == "\t"):
 					i += 1
+				while i < text.length() and text[i] == "\n":
+					out += "\n"
+					i += 1
+					while i < text.length() and (text[i] == " " or text[i] == "\t"):
+						i += 1
 				continue
 			var simple := _dq_escape(e)
 			if not simple.is_empty():
@@ -1256,16 +1306,53 @@ static func _skip_blank(text: String, p: int) -> int:
 	return i
 
 
-## Flow-style sequence with every item double-quoted. JSON string quoting is
-## valid YAML double-quote style (YAML's escape set is a superset), so the
-## line reads back through `_parse_flow_list` (and, for the dsh strategy, via
-## JSON.parse_string in `coerce_scalar`). Shared with `McpDshStrategy` for the
-## DeepSeek Harness patch-list `args` lines.
+## Flow-style sequence with every item double-quoted by `quote_double`, so
+## the line reads back through `_parse_flow_list` (and, for the dsh strategy,
+## via JSON.parse_string in `coerce_scalar`). Shared with `McpDshStrategy`
+## for the DeepSeek Harness patch-list `args` lines.
 static func emit_flow_array(values: Array) -> String:
 	var parts: Array[String] = []
 	for v in values:
-		parts.append(JSON.stringify(str(v)))
+		parts.append(quote_double(str(v)))
 	return "[%s]" % ", ".join(parts)
+
+
+## Double-quote `s` for YAML. Byte-identical to Godot's `JSON.stringify` for
+## ordinary text (so entries written before keep round-tripping), but every
+## character YAML treats as a line break or forbids raw — C0 controls, DEL,
+## NEL, LS, PS — and the BOM is escaped too, as `\uXXXX`. Valid JSON as well,
+## which the dsh strategy relies on (it reads these back with JSON).
+static func quote_double(s: String) -> String:
+	var out := "\""
+	for i in range(s.length()):
+		var code := s.unicode_at(i)
+		match code:
+			0x22:
+				out += "\\\""
+			0x5C:
+				out += "\\\\"
+			0x0A:
+				out += "\\n"
+			0x0D:
+				out += "\\r"
+			0x09:
+				out += "\\t"
+			0x08:
+				out += "\\b"
+			0x0C:
+				out += "\\f"
+			_:
+				if _needs_escape(code):
+					out += "\\u%04X" % code
+				else:
+					out += s[i]
+	return out + "\""
+
+
+## Characters a YAML scalar must never carry raw: C0 controls, DEL, NEL,
+## LS, PS and the BOM.
+static func _needs_escape(code: int) -> bool:
+	return code < 0x20 or code == 0x7F or code == 0x85 or code == 0x2028 or code == 0x2029 or code == 0xFEFF
 
 
 static func emit_scalar(v: Variant) -> String:
@@ -1297,11 +1384,16 @@ static func emit_string_scalar(s: String) -> String:
 				needs_quote = true
 				break
 	if not needs_quote:
+		for i in range(s.length()):
+			if _needs_escape(s.unicode_at(i)):
+				needs_quote = true
+				break
+	if not needs_quote:
 		for prefix in ["#", "-", "?", "&", "*", "!", "|", ">", "%", "@", "`"]:
 			if s.begins_with(prefix):
 				needs_quote = true
 				break
-	return JSON.stringify(s) if needs_quote else s
+	return quote_double(s) if needs_quote else s
 
 
 ## Blank and comment-only lines carry no structure — every scan loop skips
@@ -1371,6 +1463,11 @@ static func _read(path: String) -> Dictionary:
 	if f == null:
 		var err := FileAccess.get_open_error()
 		return {"ok": false, "error": "could not open for reading (%s)" % error_string(err)}
+	## Bounded before decoding or scanning, so a pathological file cannot spin
+	## the worker thread — the same 1 MiB ceiling TOML repair uses.
+	if f.get_length() > MAX_FILE_BYTES:
+		f.close()
+		return {"ok": false, "error": "it is larger than 1 MiB, which Godot AI does not edit automatically; configure the client manually"}
 	var buf := f.get_buffer(f.get_length())
 	f.close()
 	var had_bom := buf.size() >= 3 and buf[0] == 0xEF and buf[1] == 0xBB and buf[2] == 0xBF
@@ -1378,4 +1475,10 @@ static func _read(path: String) -> Dictionary:
 	var bom_char := String.chr(0xFEFF)
 	if t.begins_with(bom_char):
 		t = t.substr(1)
+	## The decoder stops at a NUL and replaces invalid UTF-8 with U+FFFD; a
+	## splice of such text would silently alter bytes elsewhere in the file.
+	## Only text that re-encodes to exactly the original bytes is edited.
+	var body := buf.slice(3) if had_bom else buf
+	if t.to_utf8_buffer() != body:
+		return {"ok": false, "error": "it is not plain UTF-8 text (a NUL byte or an invalid sequence); configure the client manually"}
 	return {"ok": true, "data": t, "bom": bom_char if had_bom else ""}
