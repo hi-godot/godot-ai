@@ -565,17 +565,19 @@ static func _line_has_anchor_or_alias(body: String) -> bool:
 	return false
 
 
-## True when `line` ends in a block scalar header with keep chomping (`|+`,
-## `>+`, `|2+`, `>+1`, ...), optionally followed by a comment.
+## True when any white-space-separated token on `line` looks like a block
+## scalar header with keep chomping (`|+`, `>+`, `|2+`, `>+1`, ...).
+## Deliberately over-eager: it does not try to tell a header from the same
+## characters inside a quoted key, a plain value or a comment, because a
+## false positive only makes the subset gate refuse the file.
 static func _line_opens_keep_scalar(line: String) -> bool:
-	var body := line.strip_edges()
-	# A comment starts at a `#` preceded by a space or a tab (YAML white space).
-	for k in range(1, body.length()):
-		if body[k] == "#" and (body[k - 1] == " " or body[k - 1] == "\t"):
-			body = body.substr(0, k).strip_edges()
-			break
-	var space := maxi(body.rfind(" "), body.rfind("\t"))
-	var token := body.substr(space + 1)
+	for token: String in line.replace("\t", " ").split(" ", false):
+		if _is_keep_chomp_header(token):
+			return true
+	return false
+
+
+static func _is_keep_chomp_header(token: String) -> bool:
 	if token.length() < 2 or token.length() > 4 or not (token.begins_with("|") or token.begins_with(">")):
 		return false
 	if not token.contains("+"):
