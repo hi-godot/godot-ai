@@ -5,16 +5,29 @@ from __future__ import annotations
 import asyncio
 import http.client
 import os
+import signal
 import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from godot_ai.server import watch_http_listener
+from godot_ai import server as server_module
+from godot_ai.server import (
+    ACCEPT_FAILED_MESSAGE,
+    exit_on_dead_listener,
+    listener_exit_request,
+    watch_http_listener,
+)
 from godot_ai.transport.capability import read_capabilities
+from tests.conftest import create_test_server, isolate_capability_directory
+
+## The lifecycle under test never binds these; they only feed the factory.
+FAKE_WS_PORT = 9564
+FAKE_HTTP_PORT = 8124
 
 needs_proactor = pytest.mark.skipif(
     os.name != "nt", reason="proactor accept failure is Windows-only"
@@ -150,3 +163,75 @@ async def test_http_listener_probe_exits_only_after_first_success():
                 await task
             except asyncio.CancelledError:
                 pass
+
+
+async def test_accept_failure_signals_once_and_restores_the_handler(monkeypatch):
+    signals: list[int] = []
+    seen: list[str] = []
+    monkeypatch.setattr(signal, "raise_signal", signals.append)
+    loop = asyncio.get_running_loop()
+    original = loop.get_exception_handler()
+
+    def previous(_loop, context):
+        seen.append(context["message"])
+
+    loop.set_exception_handler(previous)
+    try:
+        request = listener_exit_request()
+        restore = exit_on_dead_listener(loop, request)
+        loop.call_exception_handler({"message": "unrelated"})
+        assert signals == [], "other loop errors must not exit"
+
+        loop.call_exception_handler({"message": ACCEPT_FAILED_MESSAGE})
+        loop.call_exception_handler({"message": ACCEPT_FAILED_MESSAGE})
+        request()  ## the probe trigger shares the same one-shot request
+        assert signals == [signal.SIGINT]
+        assert seen == ["unrelated", ACCEPT_FAILED_MESSAGE, ACCEPT_FAILED_MESSAGE]
+
+        restore()
+        assert loop.get_exception_handler() is previous
+    finally:
+        loop.set_exception_handler(original)
+
+
+@pytest.mark.parametrize("armed", [False, True])
+async def test_lifespan_arms_listener_triggers_only_on_request(monkeypatch, tmp_path, armed):
+    probed = asyncio.Event()
+
+    class FakeWebSocketServer:
+        def __init__(self, _registry, *, port: int, auth_token: str) -> None:
+            self.port = port
+
+        async def start(self) -> None:
+            await asyncio.Event().wait()
+
+        async def wait_until_ready(self) -> None:
+            return None
+
+    async def fake_watch_http_listener(_http_port, **_kwargs) -> None:
+        probed.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(server_module, "GodotWebSocketServer", FakeWebSocketServer)
+    monkeypatch.setattr(
+        server_module,
+        "GodotClient",
+        lambda *_args: SimpleNamespace(default_hint_policy="preserve"),
+    )
+    monkeypatch.setattr(server_module, "watch_http_listener", fake_watch_http_listener)
+    monkeypatch.setattr(server_module, "should_arm_reaper", lambda _owner_pid: False)
+    monkeypatch.setattr(server_module, "should_arm_idle_exit", lambda _owner_pid: False)
+    monkeypatch.setattr(server_module, "should_arm_attach_idle_exit", lambda: False)
+    monkeypatch.setattr(server_module, "shutdown_if_initialized", lambda: None)
+    isolate_capability_directory(monkeypatch, tmp_path)
+
+    loop = asyncio.get_running_loop()
+    before = loop.get_exception_handler()
+    ## The default is what in-process hosts and --reload get.
+    options = {"exit_on_listener_loss": True} if armed else {}
+    server = create_test_server(ws_port=FAKE_WS_PORT, http_port=FAKE_HTTP_PORT, **options)
+    async with server._lifespan(server):
+        await asyncio.sleep(0)
+        assert probed.is_set() is armed
+        assert (loop.get_exception_handler() is not before) is armed
+    assert loop.get_exception_handler() is before

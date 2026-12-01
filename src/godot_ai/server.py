@@ -37,7 +37,6 @@ from godot_ai.middleware import (
     TrackMcpSessions,
 )
 from godot_ai.orphan_reaper import (
-    _request_self_shutdown,
     boot_grace_from_env,
     idle_grace_from_env,
     poll_seconds_from_env,
@@ -433,55 +432,77 @@ def _startup_record_data(
 
 ACCEPT_FAILED_MESSAGE = "Accept failed on a socket"
 
-## A localhost connect completes in well under a second even under load; a
-## longer wait already means the listener is gone, so waiting longer would
-## only delay the exit. Keep it well below the reaper poll cadence so the
-## probe finishes inside one poll period.
 ## Consecutive failed polls required before the listener probe requests a
 ## shutdown; one slow poll under load must not kill a healthy server.
 PROBE_FAILURE_THRESHOLD = 3  # threshold rationale: docs/server-lifecycle.md listener probe
 
 
-def exit_on_dead_listener(loop: asyncio.AbstractEventLoop) -> None:
+def listener_exit_request() -> Callable[[], None]:
+    """Build the shutdown request shared by both dead-listener triggers.
+
+    It signals this process at most once, because a second SIGINT makes
+    uvicorn skip its graceful close.
+
+    SIGINT rather than SIGTERM: uvicorn replays the signal it captured before
+    FastMCP's outer lifespan has exited (see :mod:`godot_ai._signals`). A
+    replayed SIGINT unwinds that lifespan, which removes the capability record;
+    a replayed SIGTERM on Windows would take the default disposition instead.
+
+    It signals the whole process, so only a caller that owns the process may
+    arm the triggers (``create_server(exit_on_listener_loss=True)``).
+    """
+    signaled = False
+
+    def request() -> None:
+        nonlocal signaled
+        if not signaled:
+            signaled = True
+            signal.raise_signal(signal.SIGINT)
+
+    return request
+
+
+def exit_on_dead_listener(
+    loop: asyncio.AbstractEventLoop, shutdown: Callable[[], None]
+) -> Callable[[], None]:
     """Shut down once the event loop has closed one of our listeners.
 
     On Windows the proactor's accept loop closes the listening socket for good
     when AcceptEx fails (WinError 64 after a client resets mid-handshake) and
     only reports it through the loop exception handler. The process would keep
     the WebSocket port while serving nothing on HTTP, so no bridge could adopt
-    it and no new server could start. Raising SIGINT takes uvicorn's normal
-    shutdown path, which releases both ports and the capability record so the
-    plugin can relaunch.
+    it and no new server could start.
 
     This is one of two triggers for the same exit; :func:`watch_http_listener`
-    is the other and does not depend on the report reaching this handler at
-    all (the 2026-11-27 backend showed a dead HTTP listener whose report
-    never produced the handler's own log line).
+    is the other and does not depend on the report reaching this handler.
+
+    Returns a callable that puts the previous loop exception handler back.
     """
     previous = loop.get_exception_handler()
-    signaled = False
 
     def handler(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
-        nonlocal signaled
         if previous is not None:
             previous(loop, context)
         else:
             loop.default_exception_handler(context)
-        ## One SIGINT is enough: a repeat while the first shutdown is still
-        ## unwinding would just interrupt uvicorn's graceful close again.
-        if context.get("message") == ACCEPT_FAILED_MESSAGE and not signaled:
-            signaled = True
+        if context.get("message") == ACCEPT_FAILED_MESSAGE:
             logger.error("A listener closed after an accept failure; shutting down.")
-            signal.raise_signal(signal.SIGINT)
+            shutdown()
+
+    def restore() -> None:
+        ## Leave a handler someone installed on top of ours in place.
+        if loop.get_exception_handler() is handler:
+            loop.set_exception_handler(previous)
 
     loop.set_exception_handler(handler)
+    return restore
 
 
 async def watch_http_listener(
     http_port: int,
     *,
     poll_seconds: float,
-    shutdown: Callable[[], None] = _request_self_shutdown,
+    shutdown: Callable[[], None],
     probe_timeout: float | None = None,
 ) -> None:
     """Exit once a local connect to the HTTP port stops succeeding.
@@ -543,6 +564,7 @@ def create_server(
     owner_pid: int | None = None,
     allow_host_networks: Sequence[IPNetwork] | None = None,
     ws_socket: socket.socket | None = None,
+    exit_on_listener_loss: bool = False,
 ) -> FastMCP:
     logging.basicConfig(level=logging.INFO, format="%(name)s | %(message)s")
     capabilities = validate_launch_capabilities(capabilities.http, capabilities.websocket)
@@ -604,6 +626,8 @@ def create_server(
 
         ws_task = asyncio.create_task(ws_server.start())
         logger.info("WebSocket server starting on port %d", ws_server.port)
+        request_listener_exit = listener_exit_request()
+        restore_loop_handler: Callable[[], None] | None = None
         try:
             await ws_server.wait_until_ready()
             write_capabilities(
@@ -615,7 +639,8 @@ def create_server(
             ## Published: from here on a failure is a runtime fault the
             ## plugin sees through the authenticated status route.
             disarm_startup_report()
-            exit_on_dead_listener(loop)
+            if exit_on_listener_loss:
+                restore_loop_handler = exit_on_dead_listener(loop, request_listener_exit)
         except BaseException as exc:
             ## Uvicorn swallows a lifespan startup failure into a log line and
             ## an exit code; the report is how the editor learns the cause.
@@ -683,12 +708,18 @@ def create_server(
             logger.info("Lease-aware idle reaper armed for attach-owned server")
 
         ## A half-dead backend (HTTP listener closed by an accept failure, WS
-        ## port still held) blocks every later attach with PORT_OCCUPIED, so
-        ## the listener probe arms unconditionally: CI and manual --reload
-        ## servers that go half-dead deserve the same self-release.
-        listener_probe_task = asyncio.create_task(
-            watch_http_listener(http_port, poll_seconds=poll_seconds_from_env())
-        )
+        ## port still held) blocks every later attach with PORT_OCCUPIED. The
+        ## probe arms only when the caller serves HTTP from a process it owns;
+        ## in-process, embedding and --reload hosts leave it off.
+        listener_probe_task: asyncio.Task | None = None
+        if exit_on_listener_loss:
+            listener_probe_task = asyncio.create_task(
+                watch_http_listener(
+                    http_port,
+                    poll_seconds=poll_seconds_from_env(),
+                    shutdown=request_listener_exit,
+                )
+            )
 
         ## Defer initial telemetry off the lifespan start tick — mirrors
         ## unity-mcp's 1s stdio-handshake guard so the first POST never
@@ -734,11 +765,14 @@ def create_server(
                     await idle_task
                 except (asyncio.CancelledError, OSError):
                     pass
-            listener_probe_task.cancel()
-            try:
-                await listener_probe_task
-            except (asyncio.CancelledError, OSError):
-                pass
+            if listener_probe_task is not None:
+                listener_probe_task.cancel()
+                try:
+                    await listener_probe_task
+                except (asyncio.CancelledError, OSError):
+                    pass
+            if restore_loop_handler is not None:
+                restore_loop_handler()
             ws_task.cancel()
             try:
                 await ws_task

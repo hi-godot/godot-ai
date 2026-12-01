@@ -58,16 +58,18 @@ const REPLACEMENT_TTL_MS := 15_000
 const IDENTITY_CAPTURE_STAGES := ["launch", "first_server", "final_server"]
 ## An authenticated endpoint that drops (a late keepalive, a server restart)
 ## is re-probed automatically with this backoff, each attempt re-proving the
-## server exactly as a start does. After the exponential segment the re-probe
-## keeps going at the ceiling interval until the endpoint answers or the editor
-## closes: the supervisor or a later attach can relaunch the server minutes
-## later, and a plugin that gave up strands the session until the dock's
-## Restart. A server that stays ready this long earns a fresh budget, so a
-## flapping one cannot loop forever.
+## server exactly as a start does; after the last one the block stays until
+## the dock's Restart (#962). A server that stays ready this long earns a
+## fresh budget, so a flapping one cannot loop forever.
 const ENDPOINT_RECOVERY_DELAYS_SECONDS: Array[float] = [1.0, 2.0, 4.0, 8.0, 16.0]
-## Steady re-probe interval once the exponential segment is exhausted.
-const ENDPOINT_RECOVERY_CEILING_SECONDS := 60.0
 const ENDPOINT_RECOVERY_STABLE_MS := 60_000
+## Block reasons a start probe can leave that may clear by themselves: an
+## occupant whose identity is unproven (a godot-ai record names the port, yet
+## the status probe through it did not complete), or a listener table Windows
+## could not read. Only these share the endpoint re-probe budget; after the
+## last attempt the block stays until the user acts. Every other block reason
+## waits for the user at once.
+const TRANSIENT_PROBE_REASONS: Array[String] = ["occupied", "port_occupancy_unknown"]
 
 var _endpoint_recovery_attempts := 0
 ## When the current READY began; a loss after a stable minute earns a fresh budget.
@@ -331,41 +333,74 @@ func transport_lost(reason := "Authenticated server endpoint was lost.") -> void
 	_block_and_reprobe("endpoint_lost", reason)
 
 
-## Block, then re-probe on the shared backoff budget; past the exponential
-## segment the re-probe continues at the ceiling interval indefinitely.
+## Block, then re-probe on the shared backoff budget (#962). A lost endpoint
+## and a start probe whose occupant is unproven spend the same attempts; after
+## the last one the block stays until the user acts. The probed reason and
+## target are kept, so the diagnostics name the real cause.
 func _block_and_reprobe(reason: String, message: String, target: Dictionary = {}) -> void:
-	_endpoint_recovery_attempts += 1
 	var limit := ENDPOINT_RECOVERY_DELAYS_SECONDS.size()
-	var ceiling := float(ENDPOINT_RECOVERY_CEILING_SECONDS)
-	var delay := float(ENDPOINT_RECOVERY_DELAYS_SECONDS[_endpoint_recovery_attempts - 1]) \
-			if _endpoint_recovery_attempts <= limit else ceiling
-	var tail := "" if _endpoint_recovery_attempts <= limit else "; keeps retrying"
+	if _endpoint_recovery_attempts >= limit:
+		_endpoint_recovery_pending_episode = 0
+		_block(
+			reason,
+			"%s Automatic re-probing gave up after %d attempts; %s" % [
+				message, limit, _gave_up_next_step(reason),
+			],
+			target,
+		)
+		return
+	_endpoint_recovery_attempts += 1
+	var delay := float(ENDPOINT_RECOVERY_DELAYS_SECONDS[_endpoint_recovery_attempts - 1])
 	_endpoint_recovery_pending_episode = int(_episode.get("id", 0))
 	_block(
 		reason,
-		"%s Re-probing in %ds (attempt %d%s)." % [
-			message, int(delay), _endpoint_recovery_attempts, tail,
+		"%s Re-probing in %ds (attempt %d of %d)." % [
+			message, int(delay), _endpoint_recovery_attempts, limit,
 		],
 		target,
 	)
+	var what := (
+		"server endpoint lost (%s)" % message
+		if reason == "endpoint_lost"
+		else "start probe blocked (%s)" % message
+	)
 	print(
-		"MCP | %s (%s); re-probing in %ds (attempt %d%s)"
-		% [reason, message, int(delay), _endpoint_recovery_attempts, tail]
+		"MCP | %s; re-probing in %ds (attempt %d of %d)"
+		% [what, int(delay), _endpoint_recovery_attempts, limit]
 	)
 	if bool(_plan.get("automatic_effects", true)):
 		_recover_lost_endpoint_after(delay, _endpoint_recovery_pending_episode)
 
 
-## The scheduled re-probe. Only the episode that lost its endpoint, and only
-## while its attempt is still pending, may start it: a dock Restart or a
-## newer loss in between supersedes the timer.
+## What the user does once the automatic attempts are spent. A lost endpoint
+## is probed again by Restart. An unproven occupant has to clear first: the
+## lifecycle never replaces a process it cannot identify.
+static func _gave_up_next_step(reason: String) -> String:
+	if reason == "endpoint_lost":
+		return "click Restart."
+	return "click Restart once the port is free or its server answers."
+
+
+## Whether a blocked episode may be re-probed by `recover_lost_endpoint`:
+## a lost endpoint, or a start probe whose occupant is unproven. `occupied`
+## qualifies only when its probe scheduled the re-probe, which an occupant
+## that answered never does.
+static func _is_reprobe_reason(reason: String) -> bool:
+	return reason == "endpoint_lost" or reason in TRANSIENT_PROBE_REASONS
+
+
+## The scheduled re-probe. Only the episode whose re-probe is pending, and only
+## while its attempt is still pending, may start it: a dock Restart or a newer
+## loss in between supersedes the timer. Only a lost endpoint and a start probe
+## whose occupant is unproven are re-probed; every other block waits for the
+## user (#962).
 func recover_lost_endpoint(episode_id: int) -> bool:
 	if episode_id <= 0 or episode_id != _endpoint_recovery_pending_episode:
 		return false
 	if episode_id != int(_episode.get("id", -1)):
 		_endpoint_recovery_pending_episode = 0
 		return false
-	if str(_episode.get("state")) != BLOCKED:
+	if str(_episode.get("state")) != BLOCKED or not _is_reprobe_reason(str(_episode.get("reason"))):
 		_endpoint_recovery_pending_episode = 0
 		return false
 	_endpoint_recovery_pending_episode = 0
@@ -434,13 +469,18 @@ func _complete_probe(result: Dictionary) -> void:
 			launch_plan["baseline_instance_id"] = str(result.get("baseline_instance_id", ""))
 			_request_effect(LAUNCH, launch_plan)
 		_:
-			## Another editor's server that is slow to answer under load, or a
-			## listener table that could not be read, says nothing final.
-			if bool(result.get("transient", false)) and _process_grant == null:
+			## A start probe whose occupant is unproven says nothing final: the
+			## port may clear by itself (a peer server slow to answer, a listener
+			## table Windows could not read), so it is re-probed on the endpoint
+			## budget. The evidence grants nothing: an unproven occupant is
+			## never replaceable, whatever the result claims.
+			if bool(result.get("transient", false)):
+				var target: Dictionary = result.get("target", {}).duplicate(true)
+				target["replaceable"] = false
 				_block_and_reprobe(
 					str(result.get("reason", "occupied")),
 					str(result.get("message", "The configured endpoint is unavailable.")),
-					result.get("target", {}),
+					target,
 				)
 				return
 			_block(
@@ -776,10 +816,10 @@ func _effect_probe(payload: Dictionary) -> Dictionary:
 			blocked["target"]["hint"] = STALE_PRE_V4_HINT
 		elif str(capability.get("http", "")).is_empty():
 			apply_packaged_client_record_hint(blocked, port, _packaged_client_local_app_data())
-		else:
-			## A godot-ai record names this port, so the occupant is most likely a
-			## live peer server that did not answer in time.
-			blocked["transient"] = not detail.is_empty()
+		elif _occupant_identity_unproven(capability, live):
+			## The record names the port but proves nothing about who holds
+			## it; re-probe on the endpoint budget instead of blocking at once.
+			blocked["transient"] = true
 		return blocked
 	## The server binds both ports before it publishes anything. A held
 	## WebSocket port (a server moved off the HTTP port, or another editor)
@@ -856,6 +896,19 @@ static func packaged_client_record_message(folder: String, local_app_data: Strin
 
 static func _native_path(path: String) -> String:
 	return path.replace("/", "\\") if OS.get_name() == "Windows" else path
+
+
+## Whether an occupied port holds an occupant nobody has identified: a
+## godot-ai record names the port, yet the status probe through it did not
+## complete. It may be a peer server slow to answer or one whose listener
+## died, or an unrelated process behind a stale record; nothing tells them
+## apart, so this evidence never makes the occupant replaceable. The probe is
+## simply repeated on the endpoint recovery budget (TRANSIENT_PROBE_REASONS).
+static func _occupant_identity_unproven(capability: Dictionary, live: Dictionary) -> bool:
+	return (
+		not str(capability.get("http", "")).is_empty()
+		and not bool(live.get("reachable", false))
+	)
 
 
 static func ws_port_blocked_result(ws_port: int) -> Dictionary:
@@ -1969,20 +2022,19 @@ static func _server_status_compatibility(actual_version: String, expected_versio
 func get_status_dict() -> Dictionary:
 	var state := str(_episode.get("state", DORMANT))
 	var reason := str(_episode.get("reason", ""))
-	var recovery_pending := (
-		state == BLOCKED
-		and _endpoint_recovery_pending_episode > 0
-		and _endpoint_recovery_pending_episode == int(_episode.get("id", 0))
-	)
 	return {
 		"episode_id": int(_episode.get("id", 0)),
 		"episode_state": state,
 		"reason": reason,
-		"recovery_pending": recovery_pending,
+		"recovery_pending": (
+			state == BLOCKED
+			and _endpoint_recovery_pending_episode > 0
+			and _endpoint_recovery_pending_episode == int(_episode.get("id", 0))
+		),
 		"episode_reason": reason,
 		"phase": str(_episode.get("phase", "")),
 		"ready_kind": str(_episode.get("ready_kind", "")),
-		"state": _dock_state(state, reason, recovery_pending),
+		"state": _dock_state(state, reason),
 		"expected_version": str(_episode.get("expected_version", _plan.get("expected_version", ""))),
 		"actual_version": str(_episode.get("actual_version", "")),
 		"actual_name": "godot-ai" if state == READY else "",
@@ -1995,8 +2047,7 @@ func get_status_dict() -> Dictionary:
 		"blocked_hint": str(_episode.get("blocked_target", {}).get("hint", "")),
 		"keep_alive": bool(_plan.get("keep_alive", false)),
 		"recovery_attempt": _endpoint_recovery_attempts,
-		"recovery_exponential_limit": ENDPOINT_RECOVERY_DELAYS_SECONDS.size(),
-		"recovery_ceiling_seconds": int(ENDPOINT_RECOVERY_CEILING_SECONDS),
+		"recovery_limit": ENDPOINT_RECOVERY_DELAYS_SECONDS.size(),
 	}
 
 
@@ -2056,7 +2107,7 @@ static func _stopping_episode(episode_id: int, launch: Dictionary, after_stop: S
 	}
 
 
-static func _dock_state(state: String, reason: String, recovery_pending: bool = false) -> int:
+static func _dock_state(state: String, reason: String) -> int:
 	match state:
 		DORMANT:
 			return ServerState.STOPPED
@@ -2067,10 +2118,6 @@ static func _dock_state(state: String, reason: String, recovery_pending: bool = 
 		RECOVERING, STOPPING:
 			return ServerState.STOPPING
 		BLOCKED:
-			## An endpoint loss that is still re-probing is not a dead end;
-			## show the reconnecting state instead of a port-conflict one.
-			if recovery_pending:
-				return ServerState.STOPPING
 			match reason:
 				"unsupported_remote_access": return ServerState.UNSUPPORTED_CONFIG
 				"incompatible": return ServerState.INCOMPATIBLE
