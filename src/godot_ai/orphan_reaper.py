@@ -99,36 +99,25 @@ def idle_grace_from_env() -> float:
     return _grace_from_env(IDLE_GRACE_ENV)
 
 
-def should_arm_idle_exit(owner_pid: int | None = None) -> bool:
+def should_arm_idle_exit(_owner_pid: int | None = None) -> bool:
     """Whether the idle self-terminate backstop (#498) should run.
 
-    Arms for:
+    Arms only for plugin-spawned servers carrying the explicit
+    ``GODOT_AI_PLUGIN_SPAWNED`` marker. Never arms for:
 
-    - plugin-spawned servers carrying the explicit ``GODOT_AI_PLUGIN_SPAWNED``
-      marker, on every platform;
-    - servers started with an owner pid only where the owner-PID reaper cannot
-      run for it (Windows, #497). There the idle backstop is the server's only
-      exit path once its editor is gone; where the reaper does run, an owner
-      pid adds nothing and a hand-started ``--owner-pid`` server keeps its
-      reaper-only behavior.
-
-    Never arms for:
-
-    - manual dev servers / CI (neither marker nor owner pid);
+    - manual dev servers / CI (neither marker nor owner pid in the env);
     - ``--reload`` dev runs (detected via the reload runner's
       ``GODOT_AI_DEV_TRANSPORT`` env, inherited by uvicorn's reload worker) —
       an idle reloading server is a dev convenience, not an orphan;
     - explicit opt-out via ``GODOT_AI_NO_IDLE_EXIT``.
 
-    Unlike ``should_arm_reaper`` the plugin-marker arm has no Windows gate:
-    this path does no process probing, only session counts + monotonic time.
+    Unlike ``should_arm_reaper`` there is no Windows gate: this path does no
+    process probing, only session counts + monotonic time.
     """
     if _env_truthy(NO_IDLE_EXIT_ENV):
         return False
     if os.environ.get(DEV_TRANSPORT_ENV, "").strip():
         return False
-    if owner_pid is not None and owner_pid > 0 and not should_arm_reaper(owner_pid):
-        return True
     return _env_truthy(PLUGIN_SPAWNED_ENV)
 
 

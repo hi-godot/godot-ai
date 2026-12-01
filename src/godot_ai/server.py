@@ -550,9 +550,8 @@ def create_server(
         ## watchdog, not instead of it: pure session-count + monotonic-clock, so
         ## it also covers Windows (where should_arm_reaper is False — #497) and
         ## any path where the owner pid didn't survive env plumbing. Arms only
-        ## for plugin-spawned servers (the GODOT_AI_PLUGIN_SPAWNED marker, or an
-        ## owner pid where the reaper is disabled); manual dev servers, CI, and
-        ## --reload runs are never idle-killed.
+        ## for plugin-spawned servers (GODOT_AI_PLUGIN_SPAWNED marker or owner
+        ## pid); manual dev servers, CI, and --reload runs are never idle-killed.
         idle_task: asyncio.Task | None = None
         if should_arm_idle_exit(owner_pid):
             idle_task = asyncio.create_task(

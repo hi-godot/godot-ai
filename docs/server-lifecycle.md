@@ -125,24 +125,8 @@ separate process-control action.
 
 After five recovery attempts, another loss stays blocked until Restart. A
 server that holds `READY` for 60 seconds earns a fresh budget on its next loss.
-A definitive failed probe still leaves the lifecycle blocked immediately: for
-repeated endpoint losses the five delays bound successive disconnects rather
-than retrying a single failed probe, except when the probe leaves the occupant
-unproven as described below.
-
-The same budget bounds a start probe whose occupant is unproven: a
-godot-ai capability record names the port, yet the status probe through it did
-not complete, or a Windows listener table could not be read. The record proves
-nothing about who holds the port. The occupant may be a peer server slow to
-answer, one whose listener died, or an unrelated process behind a stale
-record, and nothing tells them apart. So the block keeps its probed reason,
-is re-probed on the five delays instead of blocking at once, and after the
-last attempt stays `BLOCKED` until the user frees the port or the occupant
-answers and clicks Restart. That evidence never makes the occupant
-replaceable, and an owned endpoint keeps its process grant through the
-re-probe, with every attempt re-checking the same identity. A foreign occupant
-that answers, a pre-v4 server, and an incompatible version still block at
-once.
+A failed recovery probe can leave the lifecycle blocked immediately; the five
+delays limit repeated disconnects, not retries of a single failed probe.
 
 Startup effects are `PROBE`, `LAUNCH`, and `PROVE`; control effects are
 `REPLACE` and `STOP`. Every effect carries the active episode ID. Completion
@@ -175,10 +159,9 @@ in `BLOCKED`.
 Status probes share a three-second deadline during normal startup, recovery,
 and post-update adoption. The former 800 ms normal-start window could reject
 a healthy backend whose authenticated status took over a second. This gives
-slow responses a finite settling window; it does not retry a failed probe on
-its own (an occupant left unproven joins the endpoint budget described above)
-or eliminate concurrent-launch races. An unanswered port with no record can
-still leave startup blocked when that deadline expires.
+slow responses a finite settling window; it does not retry a failed probe or
+eliminate concurrent-launch races. An unanswered bound endpoint can still
+leave startup blocked when that deadline expires.
 
 1. Read the private per-port capability record.
 2. Probe `/godot-ai/status` with its HTTP bearer and enforce the 8 KiB response

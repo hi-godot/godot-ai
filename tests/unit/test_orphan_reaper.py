@@ -25,8 +25,7 @@ POSIX_ONLY_PID_ALIVE = pytest.mark.skipif(
     reason="pid_alive is POSIX-only; orphan reaper is disabled on Windows",
 )
 
-## An arbitrary owner pid for the arming rules; never a real process.
-DUMMY_OWNER_PID = 4242
+OWNER_PID = 4242  # 測試用例的擁有者 pid 樣本；具名以免散落的字面值成為魔術數字
 
 
 def test_should_arm_requires_valid_pid():
@@ -254,10 +253,10 @@ def test_idle_exit_armed_on_windows(_clean_idle_env):
 def test_idle_exit_opt_out_disables(_clean_idle_env):
     _clean_idle_env.setenv(orphan_reaper.PLUGIN_SPAWNED_ENV, "1")
     _clean_idle_env.setenv(orphan_reaper.NO_IDLE_EXIT_ENV, "1")
-    assert should_arm_idle_exit(DUMMY_OWNER_PID) is False
+    assert should_arm_idle_exit(OWNER_PID) is False
     ## Falsey opt-out value does not disable.
     _clean_idle_env.setenv(orphan_reaper.NO_IDLE_EXIT_ENV, "0")
-    assert should_arm_idle_exit(DUMMY_OWNER_PID) is True
+    assert should_arm_idle_exit(OWNER_PID) is True
 
 
 def test_idle_exit_disabled_in_reload_mode(_clean_idle_env):
@@ -265,43 +264,7 @@ def test_idle_exit_disabled_in_reload_mode(_clean_idle_env):
     ## an idle reloading server is a dev convenience, not an orphan.
     _clean_idle_env.setenv(orphan_reaper.PLUGIN_SPAWNED_ENV, "1")
     _clean_idle_env.setenv("GODOT_AI_DEV_TRANSPORT", "streamable-http")
-    assert should_arm_idle_exit(DUMMY_OWNER_PID) is False
-
-
-def test_owner_pid_idle_exit_only_where_the_reaper_cannot_run(_clean_idle_env):
-    ## An owner pid gets the fast owner-PID reaper on POSIX; the idle backstop
-    ## stands in for it only where that reaper is disabled (Windows, #497),
-    ## so a hand-started --owner-pid server there is not orphaned forever.
-    _clean_idle_env.setattr(orphan_reaper.sys, "platform", "win32")
-    assert should_arm_reaper(DUMMY_OWNER_PID) is False
-    assert should_arm_idle_exit(DUMMY_OWNER_PID) is True
-    for platform in ("linux", "darwin"):
-        _clean_idle_env.setattr(orphan_reaper.sys, "platform", platform)
-        assert should_arm_reaper(DUMMY_OWNER_PID) is True
-        ## The reaper owns the exit path on POSIX; the idle backstop adds nothing.
-        assert should_arm_idle_exit(DUMMY_OWNER_PID) is False
-    ## The plugin marker arms on every platform, with or without an owner pid.
-    _clean_idle_env.setenv(orphan_reaper.PLUGIN_SPAWNED_ENV, "1")
-    for platform in ("win32", "linux"):
-        _clean_idle_env.setattr(orphan_reaper.sys, "platform", platform)
-        assert should_arm_idle_exit(DUMMY_OWNER_PID) is True
-        assert should_arm_idle_exit(None) is True
-
-
-def test_owner_pid_idle_exit_honors_opt_out_and_reload(_clean_idle_env):
-    _clean_idle_env.setattr(orphan_reaper.sys, "platform", "win32")
-    assert should_arm_idle_exit(DUMMY_OWNER_PID) is True
-    _clean_idle_env.setenv(orphan_reaper.NO_IDLE_EXIT_ENV, "1")
-    assert should_arm_idle_exit(DUMMY_OWNER_PID) is False
-    _clean_idle_env.delenv(orphan_reaper.NO_IDLE_EXIT_ENV)
-    _clean_idle_env.setenv("GODOT_AI_DEV_TRANSPORT", "streamable-http")
-    assert should_arm_idle_exit(DUMMY_OWNER_PID) is False
-
-
-def test_nonpositive_owner_pid_never_arms_the_idle_exit(_clean_idle_env):
-    _clean_idle_env.setattr(orphan_reaper.sys, "platform", "win32")
-    assert should_arm_idle_exit(0) is False
-    assert should_arm_idle_exit(-1) is False
+    assert should_arm_idle_exit(OWNER_PID) is False
 
 
 def test_idle_grace_env_defaults_and_fallbacks(_clean_idle_env):
