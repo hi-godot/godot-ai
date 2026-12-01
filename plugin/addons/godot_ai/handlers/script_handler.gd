@@ -471,6 +471,11 @@ static func _replace_clean_tab_text(code_edit: CodeEdit, content: String) -> voi
 	code_edit.scroll_horizontal = h_scroll
 	code_edit.scroll_vertical = v_scroll
 	code_edit.tag_saved_version()
+	# set_text() emits no text_changed, so the tab's CodeTextEditor never
+	# restarts its validation timer; reload_text calls _validate_script() here.
+	# Its only listeners are that timer and the find bar's result count, and the
+	# saved version tagged above keeps the tab clean.
+	code_edit.text_changed.emit()
 
 
 static func _eol_normalized(text: String) -> String:

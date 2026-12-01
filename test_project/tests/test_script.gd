@@ -1309,6 +1309,10 @@ func _open_real_script_tab(path: String) -> String:
 	var external := "text_editor/external/use_external_editor"
 	if settings != null and settings.has_setting(external) and bool(settings.get_setting(external)):
 		return "an external script editor is configured; edit_script would launch it"
+	# reload_open_files() checks every tab; a dirty tab whose file changed on disk
+	# would queue Godot's modal disk-change dialog, which a test must not open.
+	if not script_editor.get_unsaved_files().is_empty():
+		return "the Script Editor already has tabs with unsaved edits"
 	EditorInterface.edit_script(_load_reload_helper(path), -1, 0, false)
 	if ScriptHandler._open_script_code_edit(script_editor, path) == null:
 		return "the Script Editor did not open a tab for the fixture"
