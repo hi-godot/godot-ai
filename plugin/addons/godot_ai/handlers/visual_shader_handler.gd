@@ -173,7 +173,7 @@ func create_graph(params: Dictionary) -> Dictionary:
 
 func get_graph(params: Dictionary) -> Dictionary:
 	var path: String = params.get("path", "")
-	var path_error: Variant = McpPathValidator.path_error(path, "path")
+	var path_error: Variant = McpPathValidator.read_error(path, "path")
 	if path_error != null:
 		return path_error
 	if not FileAccess.file_exists(path):

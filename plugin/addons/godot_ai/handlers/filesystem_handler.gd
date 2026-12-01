@@ -40,7 +40,7 @@ func _init(connection: McpConnection = null) -> void:
 func read_file(params: Dictionary) -> Dictionary:
 	var path: String = params.get("path", "")
 
-	var path_err = McpPathValidator.path_error(path, "path")
+	var path_err = McpPathValidator.read_error(path, "path")
 	if path_err != null:
 		return path_err
 
@@ -220,11 +220,12 @@ func _set_import_config(params: Dictionary) -> Dictionary:
 func _read_import_config(path: Variant, for_write := false) -> Dictionary:
 	if not path is String:
 		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "path must be a string")
-	var path_error: Variant = McpPathValidator.path_error(path, "path", for_write)
+	# import_get returns the sidecar's options, so a read refuses links as well.
+	var path_error: Variant = McpPathValidator.path_error(path, "path", true) if for_write else McpPathValidator.read_error(path, "path")
 	if path_error != null:
 		return path_error
 	var sidecar: String = path + IMPORT_SIDECAR_SUFFIX
-	path_error = McpPathValidator.path_error(sidecar, "import sidecar", for_write)
+	path_error = McpPathValidator.path_error(sidecar, "import sidecar", true) if for_write else McpPathValidator.read_error(sidecar, "import sidecar")
 	if path_error != null:
 		return path_error
 	if not FileAccess.file_exists(path) or not FileAccess.file_exists(sidecar):
