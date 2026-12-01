@@ -145,6 +145,13 @@ Per-strategy command rendering (`CommandShape` docs in `_base.gd`):
   (Codex, Grok).
 - **YAML** — FLAT with flow-style `args` (Hermes); `url`/`headers` are the
   legacy keys there because Hermes infers transport from key presence.
+  Writes splice only the `godot-ai` entry's lines inside `mcp_servers`
+  (entry spans are found by indentation); every other line stays verbatim,
+  and user keys inside our entry keep their original lines. `command`/`args`
+  are parsed fully, including a flow list Hermes' ruamel.yaml wrapped across
+  lines, but only the exact one-line form Configure writes reads CONFIGURED,
+  so automatic paths never rewrite a reformatted entry (#1258). An entry the
+  parser cannot read safely is ERROR and Configure refuses to write it.
 - **JSON, typeless** — Antigravity, Pi Agent, Oh My Pi: FLAT `command`/`args`/
   `env` with no `type` discriminator; transport is inferred from key presence
   (`command` vs `url`), so `url`, `headers`, and any leftover `type` key

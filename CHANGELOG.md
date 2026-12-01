@@ -28,6 +28,15 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   boot-time hello, which the game never sends twice, so `game_eval`, game logs
   and runtime input failed until the game was restarted. The helper's
   once-a-second activity beacon now stands in for it.
+- Configuring Hermes Agent no longer corrupts `config.yaml` after Hermes has
+  rewrapped the `args` list across several lines. Configure, Remove and the
+  post-update client migration now replace only the lines of the `godot-ai`
+  entry and keep every other server entry, comment and setting in the file
+  byte-for-byte, so block lists, nested maps, inline comments and `|` text in
+  other entries survive too. A wrapped `godot-ai` entry shows as needing
+  Configure rather than as configured, and an entry the plugin cannot read
+  safely is reported as an error and left untouched
+  ([#1258](https://github.com/hi-godot/godot-ai/issues/1258)).
 
 ### Changed
 

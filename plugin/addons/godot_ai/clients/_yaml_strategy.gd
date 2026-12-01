@@ -6,13 +6,36 @@ extends RefCounted
 ##
 ## Hermes reads MCP servers from ~/.hermes/config.yaml under the
 ## `mcp_servers` key (snake_case, YAML). HTTP entries are transport-inferred:
-## just `url` (plus optional `headers`), no `type` field. We only parse the
-## `mcp_servers` block and re-emit it; other top-level keys in the user's
-## config.yaml are preserved verbatim by round-tripping the raw lines around
-## that block. No general YAML parser — Godot has none in stdlib, and Hermes
-## only needs this one shape. See issue #640.
+## just `url` (plus optional `headers`), no `type` field. See issue #640.
+##
+## No general YAML parser — Godot has none in stdlib. Instead every write is a
+## line splice (#1258): the scanner finds the top-level `mcp_servers` block and
+## the line span of each server entry in it by indentation alone (a line
+## indented deeper than a key belongs to that key), and only the span of OUR
+## entry is replaced. Every other line of the file — other servers' entries,
+## comments, other top-level keys — is kept byte-for-byte, whatever YAML it
+## holds. Hermes saves this file through ruamel.yaml, which re-wraps long flow
+## lists and quoted strings across lines; the old block re-serializer turned
+## those continuation lines into bogus keys and corrupted the whole file.
+##
+## Inside our own entry, the keys this strategy owns (`command`/`args`, or
+## `url` in URL mode) are parsed fully, including a wrapped flow list; every
+## other key keeps its original lines. If our own entry cannot be parsed
+## safely, Configure refuses without writing and status reports ERROR.
 
 const INDENT := "  "  # YAML forbids tab indentation; match the 2-space style of ~/.hermes/config.yaml
+const SERVERS_KEY := "mcp_servers"
+
+
+## The original lines of a key in our own entry that this strategy does not
+## own. Kept verbatim on rewrite rather than re-serialized, so any YAML the
+## line parser does not understand (block lists, nested maps, inline
+## comments, block scalars) survives untouched.
+class RawLines extends RefCounted:
+	var lines: PackedStringArray
+
+	func _init(source: PackedStringArray = PackedStringArray()) -> void:
+		lines = source
 
 
 static func configure(
@@ -45,16 +68,21 @@ static func configure(
 	if not read["ok"]:
 		return {"status": "error", "message": "Refusing to overwrite %s: %s. Fix or move the file, then re-run Configure." % [read_path, read["error"]]}
 
-	var text: String = read["data"]
-	var block := _extract_block(text)
-	var entries: Dictionary = block["entries"]
+	var doc := _scan_document(String(read["data"]))
+	if doc.has("error"):
+		return {"status": "error", "message": "Refusing to overwrite %s: %s. Fix the file, then re-run Configure." % [read_path, doc["error"]]}
+	var target := _own_entry(doc, server_name, _owned_keys(client))
+	if target.has("error"):
+		return {
+			"status": "error",
+			"message": "Refusing to overwrite %s: cannot safely parse its %s entry (%s). Fix or remove that entry, then re-run Configure."
+			% [read_path, server_name, target["error"]],
+		}
 
 	# Preserve existing entry's user-mutable keys; force the transport keys.
-	var existing: Dictionary = entries.get(server_name, {})
+	var existing: Variant = target["data"] if bool(target["found"]) else null
 	var new_entry := build_entry(client, server_url, existing, launch)
-	entries[server_name] = new_entry
-
-	var out := _assemble(text, block["prefix_lines"], entries, block["suffix_lines"])
+	var out := _splice_entry(doc, server_name, target, new_entry)
 	if not McpAtomicWrite.write(path, out):
 		return {"status": "error", "message": "Cannot write to %s" % path}
 	return {"status": "ok", "message": McpClient.configured_message(client, server_url)}
@@ -86,24 +114,42 @@ static func check_status_details(
 			"status": McpClient.Status.ERROR,
 			"error_msg": "Cannot read %s: %s" % [path, read["error"]],
 		}
-	var block := _extract_block(String(read["data"]))
-	var entries: Dictionary = block["entries"]
-	if not entries.has(server_name):
-		return {"status": McpClient.Status.NOT_CONFIGURED, "error_msg": ""}
-	var entry: Variant = entries[server_name]
-	if not (entry is Dictionary):
+	var doc := _scan_document(String(read["data"]))
+	if doc.has("error"):
+		return {"status": McpClient.Status.ERROR, "error_msg": "Cannot parse %s: %s" % [path, doc["error"]]}
+	## An entry Configure would refuse to rewrite is ERROR, not drift: offering
+	## Reconfigure for it would only fail, and the post-update migration
+	## defers an ERROR client instead of rewriting it.
+	var target := _own_entry(doc, server_name, _owned_keys(client))
+	if target.has("error"):
+		return {
+			"status": McpClient.Status.ERROR,
+			"error_msg": "Cannot safely parse the %s entry in %s: %s" % [server_name, path, target["error"]],
+		}
+	if not bool(target["found"]):
 		return {"status": McpClient.Status.NOT_CONFIGURED, "error_msg": ""}
 	## An entry exists but no verified launcher does — mirror JSON/TOML: this
 	## is an environment ERROR, not entry drift.
 	var launch_error := command_launch_error(client, launch)
 	if not launch_error.is_empty():
 		return {"status": McpClient.Status.ERROR, "error_msg": launch_error}
-	if verify_entry(client, entry, server_url, launch):
+	var entry: Dictionary = target["data"]
+	## Only an entry in exactly the form Configure writes is CONFIGURED. One
+	## that another writer reformatted (Hermes' ruamel.yaml wrapping `args`
+	## across lines, say) reads as drift even when its values match, so the
+	## automatic paths — which rewrite only a CONFIGURED-under-the-old-launch
+	## entry — never rewrite a file in a shape they did not produce.
+	var round_trips := _entry_round_trips(doc, target)
+	if round_trips and verify_entry(client, entry, server_url, launch):
 		return {"status": McpClient.Status.CONFIGURED, "error_msg": ""}
 	return {
 		"status": McpClient.Status.CONFIGURED_MISMATCH,
 		"error_msg": "",
-		"owned": McpClient.launch_values_mention_godot_ai(McpClient.entry_launch_values(entry)),
+		## Same rule for the owned-mismatch migration: a reformatted entry is
+		## never claimed as ours there; the dock's Configure normalizes it.
+		"owned": round_trips and McpClient.launch_values_mention_godot_ai(
+			McpClient.entry_launch_values(_parsed_values(entry))
+		),
 	}
 
 
@@ -120,13 +166,22 @@ static func remove(client: McpClient, server_name: String) -> Dictionary:
 	var read := _read(path)
 	if not read["ok"]:
 		return {"status": "error", "message": "Refusing to rewrite %s: %s." % [path, read["error"]]}
-	var text: String = read["data"]
-	var block := _extract_block(text)
-	var entries: Dictionary = block["entries"]
+	var doc := _scan_document(String(read["data"]))
+	if doc.has("error"):
+		return {"status": "error", "message": "Refusing to rewrite %s: %s." % [path, doc["error"]]}
+	var duplicates: Dictionary = doc["duplicates"]
+	if duplicates.has(server_name):
+		return {"status": "error", "message": "Refusing to rewrite %s: mcp_servers lists %s more than once." % [path, server_name]}
+	var entries: Dictionary = doc["entries"]
 	if not entries.has(server_name):
 		return {"status": "ok", "message": "%s configuration removed" % client.display_name}
-	entries.erase(server_name)
-	var out := _assemble(text, block["prefix_lines"], entries, block["suffix_lines"])
+	## Removal drops only our entry's line span, so it needs no parse of the
+	## entry's values: it stays available for an entry Configure refuses.
+	var span: Dictionary = entries[server_name]
+	var lines: PackedStringArray = doc["lines"]
+	var kept := lines.slice(0, int(span["start"]))
+	kept.append_array(lines.slice(int(span["end"])))
+	var out := "\n".join(kept)
 	if not McpAtomicWrite.write(path, out):
 		return {"status": "error", "message": "Cannot write to %s" % path}
 	return {"status": "ok", "message": "%s configuration removed" % client.display_name}
@@ -251,173 +306,418 @@ static func _arrays_equal(left: Variant, right: Variant) -> bool:
 	return true
 
 
-# --- YAML block handling (scoped to mcp_servers) -------------------------
+# --- mcp_servers block scan (line spans only, nothing re-serialized) ------
 
-## Parse the file into three regions:
-##   prefix_lines  — everything before `mcp_servers:` (may be empty)
-##   entries       — the map of server_name -> {url, ...} under mcp_servers
-##   suffix_lines  — everything after the mcp_servers block (may be empty)
-## This lets us rewrite only the mcp_servers block and keep the rest of the
-## user's config.yaml byte-for-byte intact.
-static func _extract_block(text: String) -> Dictionary:
-	## allow_empty must stay true: dropping empty splits would silently strip
-	## the user's blank lines from the preserved prefix/suffix regions on
-	## every rewrite. The parse loops below already skip blank lines.
+## Locate the top-level `mcp_servers` block and the line span of each server
+## entry in it, without parsing any entry's values. Returns:
+##   lines        — the raw lines (split on "\n"; a CRLF file keeps its "\r")
+##   norm         — the same lines without a trailing "\r", for parsing
+##   crlf         — true when the file's lines end in "\r\n"
+##   header_idx   — the `mcp_servers:` line, -1 when the file has none
+##   header_inline_empty — true for `mcp_servers: {}`, `null` or `~`
+##   entry_indent — indent of the server entries, -1 when there are none
+##   insert_idx   — where a new entry goes: right after the block's last
+##                  content line (or right after the header when empty)
+##   entries      — name -> {"start", "end"} (end exclusive, stopping right
+##                  after the entry's last content line)
+##   duplicates   — names listed more than once
+## plus "error" when the block itself cannot be edited safely. An entry's
+## span is every following line indented deeper than its header (and a
+## compact `- item` list at the header's own indent), so a value wrapped
+## across lines or a block scalar always stays inside its entry.
+static func _scan_document(text: String) -> Dictionary:
+	## allow_empty must stay true: the lines are spliced back verbatim, so
+	## dropping empty splits would strip the user's blank lines.
 	var lines := text.split("\n")
-	var prefix: PackedStringArray = []
-	var entries: Dictionary = {}
-	var suffix: PackedStringArray = []
+	var norm := PackedStringArray()
+	for raw: String in lines:
+		norm.append(raw.trim_suffix("\r"))
+	var doc := {
+		"lines": lines,
+		"norm": norm,
+		"crlf": lines.size() > 1 and lines[0].ends_with("\r"),
+		"header_idx": -1,
+		"header_inline_empty": false,
+		"entry_indent": -1,
+		"insert_idx": -1,
+		"entries": {},
+		"duplicates": {},
+	}
 	var header_idx := -1
-	for i in range(lines.size()):
-		if lines[i].strip_edges().begins_with("mcp_servers:"):
-			header_idx = i
-			break
+	for i in range(norm.size()):
+		if _indent_of(norm[i]) != 0 or _is_blank_or_comment(norm[i]):
+			continue
+		var kv := _split_key(norm[i])
+		if kv.is_empty() or String(kv["key"]) != SERVERS_KEY:
+			continue
+		if header_idx >= 0:
+			doc["error"] = "it has more than one top-level mcp_servers key"
+			return doc
+		header_idx = i
 	if header_idx < 0:
-		# No mcp_servers yet — whole file is prefix; block will be appended.
-		prefix = lines.duplicate()
-		return {"prefix_lines": prefix, "entries": entries, "suffix_lines": [], "header_idx": -1}
+		return doc
+	doc["header_idx"] = header_idx
+	doc["insert_idx"] = header_idx + 1
 
-	for i in range(0, header_idx):
-		prefix.append(lines[i])
+	var header_value := String(_split_key(norm[header_idx])["rest"]).strip_edges()
+	var comment_at := header_value.find(" #")
+	if header_value.begins_with("#"):
+		header_value = ""
+	elif comment_at >= 0:
+		header_value = header_value.substr(0, comment_at).strip_edges()
+	if header_value in ["{}", "null", "Null", "NULL", "~"]:
+		doc["header_inline_empty"] = true
+		return doc
+	if not header_value.is_empty():
+		doc["error"] = "mcp_servers is written inline on line %d; only a block mapping can be edited safely" % (header_idx + 1)
+		return doc
 
-	# Determine the indent of the first entry so we can tell sibling
-	# entries (same indent) apart from nested keys (deeper indent) and
-	# parent-level keys (less indent). All server entries under
-	# `mcp_servers:` share one indent level; breaking on 0-indent alone
-	# mis-nests 2-space-indented siblings under the first entry.
-	var entry_indent := -1
+	# Empty block guard: the first content line after the header must sit
+	# deeper than it to be an entry. At column 0 it is the next top-level key —
+	# treating it as an entry would nest the user's key under mcp_servers.
 	var probe := header_idx + 1
-	while probe < lines.size() and _is_blank_or_comment(lines[probe]):
+	while probe < norm.size() and _is_blank_or_comment(norm[probe]):
 		probe += 1
-	if probe < lines.size():
-		entry_indent = _indent_of(lines[probe])
-
-	# Empty block guard: the first nonblank line after the header must sit
-	# DEEPER than the header itself to be an entry. At or above the header's
-	# indent it is a sibling/parent key — parsing it as an entry would
-	# swallow the user's next top-level key and re-emit it nested under
-	# mcp_servers, corrupting the file.
-	if probe < lines.size() and entry_indent <= _indent_of(lines[header_idx]):
-		for j in range(header_idx + 1, lines.size()):
-			suffix.append(lines[j])
-		return {"prefix_lines": prefix, "entries": entries, "suffix_lines": suffix, "header_idx": header_idx}
-
-	var i := header_idx + 1
-	while i < lines.size():
-		var raw := lines[i]
-		## Comment-only lines inside the block are skipped like blanks —
-		## treating one as an entry header would re-emit it as a bogus
-		## `# comment:` server on rewrite. (Comments INSIDE the rewritten
-		## block are consequently dropped; comments outside the block live
-		## in prefix/suffix and survive verbatim.)
-		if _is_blank_or_comment(raw):
+	if probe >= norm.size():
+		return doc
+	if _indent_of(norm[probe]) == 0:
+		## `- item` at column 0 is a compact list under mcp_servers, not the
+		## next top-level key: an entry inserted above it would break the file.
+		var first := norm[probe].strip_edges()
+		if first == "-" or first.begins_with("- "):
+			doc["error"] = "mcp_servers is a list on line %d, not a mapping of servers" % (probe + 1)
+		return doc
+	var entry_indent := _indent_of(norm[probe])
+	doc["entry_indent"] = entry_indent
+	var entries: Dictionary = doc["entries"]
+	var duplicates: Dictionary = doc["duplicates"]
+	var i := probe
+	while i < norm.size():
+		## Comment-only lines between entries carry no structure; they stay
+		## where they are because nothing outside our own entry is rewritten.
+		if _is_blank_or_comment(norm[i]):
 			i += 1
 			continue
-		# Stop at any line indented less than a sibling entry (parent key
-		# or a new top-level section), or at the header's own level.
-		if _indent_of(raw) < entry_indent:
+		var indent := _indent_of(norm[i])
+		if indent < entry_indent:
 			break
-		var entry := _parse_entry(raw, lines, i, entry_indent)
-		if not entry["name"].is_empty():
-			entries[entry["name"]] = entry["data"]
-		i = entry["next_idx"]
-
-	for j in range(i, lines.size()):
-		suffix.append(lines[j])
-
-	return {"prefix_lines": prefix, "entries": entries, "suffix_lines": suffix, "header_idx": header_idx}
-
-
-## Parse one `  name:` entry starting at `lines[start]`. Consumes all deeper-
-## indented sublines (url, headers, etc.) and returns the next sibling index.
-static func _parse_entry(raw: String, lines: PackedStringArray, start: int, entry_indent: int) -> Dictionary:
-	var name := raw.strip_edges().trim_suffix(":").strip_edges()
-	var data: Dictionary = {}
-	var i := start + 1
-	while i < lines.size():
-		var l := lines[i]
-		## Comments inside an entry (e.g. `    # auth for CI`) would parse
-		## as a `# auth for CI` key — skip them like blanks.
-		if _is_blank_or_comment(l):
-			i += 1
-			continue
-		# A line at or above the entry's indent is a sibling/parent key.
-		if _indent_of(l) <= entry_indent:
-			break
-		var stripped := l.strip_edges()
-		var colon := stripped.find(":")
-		if colon < 0:
-			i += 1
-			continue
-		var key := stripped.substr(0, colon).strip_edges()
-		var val := stripped.substr(colon + 1).strip_edges()
-		if val.is_empty():
-			# Nested block (e.g. headers:). Parse as raw sub-dict lines for
-			# preservation; we don't introspect deeper than url at the top.
-			var sub := _parse_subblock(lines, i + 1, entry_indent)
-			data[key] = sub["value"]
-			i = sub["next_idx"]
+		var kv := _split_key(norm[i])
+		if indent > entry_indent or kv.is_empty():
+			doc["error"] = "line %d in mcp_servers is not a `name:` server entry" % (i + 1)
+			return doc
+		var end := _node_end(norm, i, entry_indent)
+		var name := String(kv["key"])
+		if entries.has(name):
+			duplicates[name] = true
 		else:
-			data[key] = coerce_scalar(val)
-			i += 1
-	return {"name": name, "data": data, "next_idx": i}
+			entries[name] = {"start": i, "end": end}
+		doc["insert_idx"] = end
+		i = end
+	return doc
 
 
-## Parse a nested block (e.g. headers:) as a preserved sub-dictionary of
-## scalar key/values. Deeper nesting is flattened into scalar strings — fine
-## for Hermes' known shape (headers are flat key: value).
-static func _parse_subblock(lines: PackedStringArray, start: int, entry_indent: int) -> Dictionary:
-	var sub: Dictionary = {}
-	var i := start
-	while i < lines.size():
-		var l := lines[i]
-		if _is_blank_or_comment(l):
-			i += 1
+## Index just past the last content line that belongs to the node whose key
+## sits on `lines[start]` at `indent`: every following line indented deeper,
+## plus — when `dash_siblings` — `- item` lines at the same indent (YAML's
+## compact block list under a key). Comment lines indented deeper count as
+## content (inside a block scalar they are content); blank lines and shallower
+## comments count only when more content follows. Trailing blank and comment
+## lines therefore stay outside the span, so a splice never eats them.
+static func _node_end(lines: PackedStringArray, start: int, indent: int, dash_siblings: bool = true) -> int:
+	var last := start
+	var j := start + 1
+	while j < lines.size():
+		var line := lines[j]
+		var stripped := line.strip_edges()
+		if stripped.is_empty():
+			j += 1
 			continue
-		# A line at or above the parent entry's indent ends the nested block.
-		if _indent_of(l) <= entry_indent:
-			break
-		var stripped := l.strip_edges()
-		var colon := stripped.find(":")
-		if colon < 0:
-			i += 1
+		var line_indent := _indent_of(line)
+		if stripped.begins_with("#"):
+			if line_indent > indent:
+				last = j
+			j += 1
 			continue
-		var key := stripped.substr(0, colon).strip_edges()
-		var val := stripped.substr(colon + 1).strip_edges()
-		if val.is_empty():
-			i += 1
+		var is_dash := stripped == "-" or stripped.begins_with("- ")
+		if line_indent > indent or (dash_siblings and line_indent == indent and is_dash):
+			last = j
+			j += 1
 			continue
-		sub[key] = coerce_scalar(val)
-		i += 1
-	return {"value": sub, "next_idx": i}
+		break
+	return last + 1
 
 
-## Reassemble the full file text from prefix + a freshly built mcp_servers
-## block + suffix. If the block didn't exist before, it is appended.
-static func _assemble(_text: String, prefix: PackedStringArray, entries: Dictionary, suffix: PackedStringArray) -> String:
-	var out: PackedStringArray = []
-	for l in prefix:
-		out.append(l)
-	# Trim trailing blank lines from prefix so we don't stack double blanks.
-	while out.size() > 0 and out[out.size() - 1].strip_edges().is_empty():
-		out.remove_at(out.size() - 1)
-
-	if not _text.contains("mcp_servers:"):
-		# File existed but had no mcp_servers block — append it.
-		if out.size() > 0:
-			out.append("")
-		out.append("mcp_servers:")
-		for name in entries:
-			out.append_array(_emit_entry(name, entries[name]))
+## Split a block-mapping line into {"key", "rest"} — the key unquoted, `rest`
+## everything after its `:`. Returns {} for anything that is not an implicit
+## `key:` line (list items, complex keys, flow collections, comments). The
+## colon must be followed by whitespace or end the line, so a Windows path or
+## URL inside a wrapped value never reads as a key.
+static func _split_key(line: String) -> Dictionary:
+	var s := line.strip_edges()
+	if s.is_empty() or s.begins_with("#") or s == "-" or s.begins_with("- ") or s == "?" or s.begins_with("? "):
+		return {}
+	if s.begins_with("[") or s.begins_with("{"):
+		return {}
+	var key := ""
+	var colon := -1
+	if s.begins_with("\"") or s.begins_with("'"):
+		var close := _quoted_end(s)
+		if close < 0:
+			return {}
+		var quoted := s.substr(0, close + 1)
+		if s.begins_with("\""):
+			var parsed := _parse_dq(quoted, 0)
+			if parsed.has("error"):
+				return {}
+			key = String(parsed["value"])
+		else:
+			key = quoted.substr(1, quoted.length() - 2).replace("''", "'")
+		colon = close + 1
+		while colon < s.length() and (s[colon] == " " or s[colon] == "\t"):
+			colon += 1
+		if colon >= s.length() or s[colon] != ":":
+			return {}
 	else:
-		out.append("mcp_servers:")
-		for name in entries:
-			out.append_array(_emit_entry(name, entries[name]))
+		colon = _plain_key_colon(s)
+		if colon < 0:
+			return {}
+		key = s.substr(0, colon).strip_edges()
+	if colon + 1 < s.length() and s[colon + 1] != " " and s[colon + 1] != "\t":
+		return {}
+	return {"key": key, "rest": s.substr(colon + 1)}
 
-	# Suffix: keep as-is.
-	for l in suffix:
-		out.append(l)
+
+## Index of the quote closing the quoted scalar that opens `s`, or -1 when it
+## does not close on this line.
+static func _quoted_end(s: String) -> int:
+	var quote := s[0]
+	var i := 1
+	while i < s.length():
+		var c := s[i]
+		if quote == "\"" and c == "\\":
+			i += 2
+			continue
+		if c == quote:
+			if quote == "'" and i + 1 < s.length() and s[i + 1] == "'":
+				i += 2
+				continue
+			return i
+		i += 1
+	return -1
+
+
+## Index of the `:` ending a plain key — the first colon followed by
+## whitespace or the end of the line — or -1 (also when a comment starts
+## first).
+static func _plain_key_colon(s: String) -> int:
+	for i in range(s.length()):
+		var c := s[i]
+		if c == "#" and i > 0 and (s[i - 1] == " " or s[i - 1] == "\t"):
+			return -1
+		if c == ":" and (i + 1 == s.length() or s[i + 1] == " " or s[i + 1] == "\t"):
+			return i
+	return -1
+
+
+# --- Our own entry: parse, render, splice ------------------------------------
+
+## The keys this strategy parses inside our own entry and rewrites. Every
+## other key is user-owned and kept as RawLines.
+static func _owned_keys(client: McpClient) -> PackedStringArray:
+	var keys := PackedStringArray()
+	if client.command_shape == McpClient.CommandShape.NONE:
+		if not client.entry_url_field.is_empty():
+			keys.append(client.entry_url_field)
+		return keys
+	keys.append("command")
+	keys.append("args")
+	if not client.command_transport_key.is_empty():
+		keys.append(client.command_transport_key)
+	return keys
+
+
+## Find and parse our entry. Returns {"found": false} when absent, the
+## `_parse_own_entry` result plus {"found": true, "start", "end"} when
+## present, or {"error"} when it is listed twice or cannot be parsed safely.
+static func _own_entry(doc: Dictionary, server_name: String, owned_keys: PackedStringArray) -> Dictionary:
+	var duplicates: Dictionary = doc["duplicates"]
+	if duplicates.has(server_name):
+		return {"error": "mcp_servers lists %s more than once" % server_name}
+	var entries: Dictionary = doc["entries"]
+	if not entries.has(server_name):
+		return {"found": false}
+	var span: Dictionary = entries[server_name]
+	var start := int(span["start"])
+	var end := int(span["end"])
+	var parsed := _parse_own_entry(doc["norm"], start, end, owned_keys)
+	if parsed.has("error"):
+		return parsed
+	parsed["found"] = true
+	parsed["start"] = start
+	parsed["end"] = end
+	return parsed
+
+
+## Parse our entry (lines [start, end)) into what a rewrite needs:
+##   header     — the `name:` line, kept verbatim
+##   key_indent — the indent of the entry's keys (header + 2 when it has none)
+##   data       — key -> parsed value for `owned_keys`, RawLines otherwise
+##   leading    — key -> blank/comment lines directly above that key
+##   trailing   — blank/comment lines after the last key inside the span
+## or {"error"} for anything that cannot be split into keys or whose owned
+## values cannot be parsed. Errors name lines and keys, never values: an
+## entry may carry credentials.
+static func _parse_own_entry(norm: PackedStringArray, start: int, end: int, owned_keys: PackedStringArray) -> Dictionary:
+	var header := norm[start]
+	var entry_indent := _indent_of(header)
+	var header_kv := _split_key(header)
+	if header_kv.is_empty() or not _is_blank_or_comment(String(header_kv["rest"])):
+		return {"error": _line_error(start, "the entry is not a block mapping (inline values, anchors and tags are not supported)")}
+	var data: Dictionary = {}
+	var leading: Dictionary = {}
+	var pending := PackedStringArray()
+	var key_indent := -1
+	var i := start + 1
+	while i < end:
+		var line := norm[i]
+		if _is_blank_or_comment(line):
+			pending.append(line)
+			i += 1
+			continue
+		var indent := _indent_of(line)
+		if key_indent < 0:
+			key_indent = indent
+		if indent != key_indent or indent <= entry_indent:
+			return {"error": _line_error(i, "it is not indented like the entry's other keys")}
+		var kv := _split_key(line)
+		if kv.is_empty():
+			return {"error": _line_error(i, "expected a `key: value` line")}
+		var key := String(kv["key"])
+		if key == "<<":
+			return {"error": _line_error(i, "merge keys are not supported")}
+		if data.has(key):
+			return {"error": _line_error(i, "key `%s` appears twice" % key)}
+		var key_end := mini(_node_end(norm, i, key_indent), end)
+		if not pending.is_empty():
+			leading[key] = pending
+			pending = PackedStringArray()
+		if owned_keys.has(key):
+			var parsed := _parse_value(norm, i, key_end, String(kv["rest"]))
+			if parsed.has("error"):
+				return {"error": _line_error(i, "key `%s`: %s" % [key, parsed["error"]])}
+			data[key] = parsed["value"]
+		else:
+			data[key] = RawLines.new(norm.slice(i, key_end))
+		i = key_end
+	return {
+		"header": header,
+		"key_indent": key_indent if key_indent >= 0 else entry_indent + INDENT.length(),
+		"data": data,
+		"leading": leading,
+		"trailing": pending,
+	}
+
+
+static func _line_error(idx: int, message: String) -> String:
+	return "line %d: %s" % [idx + 1, message]
+
+
+## True when re-rendering the parsed entry reproduces its lines exactly —
+## i.e. the entry is in the form Configure writes (modulo user keys, which
+## are kept verbatim). A value wrapped across lines, a quoting style or an
+## inline comment on an owned key makes it false.
+static func _entry_round_trips(doc: Dictionary, target: Dictionary) -> bool:
+	var norm: PackedStringArray = doc["norm"]
+	var original := norm.slice(int(target["start"]), int(target["end"]))
+	var rendered := _render_entry(
+		String(target["header"]), int(target["key_indent"]), target["data"], target["leading"], target["trailing"]
+	)
+	return rendered == original
+
+
+## The entry with its RawLines values dropped — only parsed values feed the
+## launch-ownership check.
+static func _parsed_values(entry: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for key in entry:
+		if not (entry[key] is RawLines):
+			out[key] = entry[key]
+	return out
+
+
+## Replace our entry's line span with `new_entry` (or insert it at the end of
+## the block, or append a new block) and return the file text. Every line
+## outside our entry's span is copied verbatim.
+static func _splice_entry(doc: Dictionary, server_name: String, target: Dictionary, new_entry: Dictionary) -> String:
+	var lines: PackedStringArray = doc["lines"]
+	var crlf := bool(doc["crlf"])
+	var rendered := PackedStringArray()
+	if bool(target["found"]):
+		var carried := _carry_orphan_comments(
+			(target["data"] as Dictionary).keys(), new_entry, target["leading"], target["trailing"]
+		)
+		rendered = _render_entry(
+			String(target["header"]), int(target["key_indent"]), new_entry, carried["leading"], carried["trailing"]
+		)
+	else:
+		var entry_indent := int(doc["entry_indent"])
+		if entry_indent <= 0:
+			entry_indent = INDENT.length()
+		rendered = _render_entry(
+			" ".repeat(entry_indent) + "%s:" % server_name, entry_indent + INDENT.length(), new_entry, {}, PackedStringArray()
+		)
+	var eol := "\r" if crlf else ""
+	if crlf:
+		for k in range(rendered.size()):
+			rendered[k] = rendered[k] + eol
+
+	var out := PackedStringArray()
+	var header_idx := int(doc["header_idx"])
+	if header_idx < 0:
+		# No mcp_servers block yet — append one after the existing content.
+		out = lines.duplicate()
+		while out.size() > 0 and out[out.size() - 1].strip_edges().is_empty():
+			out.remove_at(out.size() - 1)
+		if out.size() > 0:
+			out.append(eol)
+		out.append(SERVERS_KEY + ":" + eol)
+		out.append_array(rendered)
+		return "\n".join(out) + "\n"
+	if bool(target["found"]):
+		out = lines.slice(0, int(target["start"]))
+		out.append_array(rendered)
+		out.append_array(lines.slice(int(target["end"])))
+		return "\n".join(out)
+	var insert_idx := int(doc["insert_idx"])
+	out = lines.slice(0, insert_idx)
+	if bool(doc["header_inline_empty"]):
+		out[header_idx] = SERVERS_KEY + ":" + eol
+	out.append_array(rendered)
+	out.append_array(lines.slice(insert_idx))
 	return "\n".join(out)
+
+
+## Comment and blank lines that sat above a key the rebuild dropped (a legacy
+## `url` scrubbed by an attach migration, say) move to the next surviving key,
+## or to the end of the entry: a comment-looking line can be the tail of the
+## previous key's block scalar, so dropping it could change that value.
+static func _carry_orphan_comments(
+	original_keys: Array, new_entry: Dictionary, leading: Dictionary, trailing: PackedStringArray
+) -> Dictionary:
+	var out_leading: Dictionary = {}
+	var carried := PackedStringArray()
+	for key in original_keys:
+		var above: PackedStringArray = leading.get(key, PackedStringArray())
+		if not new_entry.has(key):
+			carried.append_array(above)
+			continue
+		var merged := carried.duplicate()
+		merged.append_array(above)
+		carried = PackedStringArray()
+		if not merged.is_empty():
+			out_leading[key] = merged
+	carried.append_array(trailing)
+	return {"leading": out_leading, "trailing": carried}
 
 
 ## Public rendering seam for the dock's manual-instruction text, so the
@@ -426,29 +726,350 @@ static func render_entry_lines(name: String, data: Dictionary) -> PackedStringAr
 	return _emit_entry(name, data)
 
 
-## Emit one `  name:` entry with its scalar keys (top level only; headers
-## sub-dict is re-emitted as nested scalars; arrays — the command entry's
-## `args` — are emitted in flow style on one line).
+## Emit one fresh `  name:` entry in the default 2-space layout.
 static func _emit_entry(name: String, data: Dictionary) -> PackedStringArray:
-	var lines: PackedStringArray = []
-	lines.append(INDENT + "%s:" % name)
+	return _render_entry(INDENT + "%s:" % name, INDENT.length() * 2, data, {}, PackedStringArray())
+
+
+## Render an entry: the header line, then each key — preceded by its leading
+## comment lines — as its original lines (RawLines) or freshly emitted at
+## `key_indent`: scalars through `emit_scalar`, arrays (the command entry's
+## `args`) in flow style on one line, dictionaries as nested blocks.
+static func _render_entry(
+	header: String, key_indent: int, data: Dictionary, leading: Dictionary, trailing: PackedStringArray
+) -> PackedStringArray:
+	var lines := PackedStringArray()
+	lines.append(header)
+	var pad := " ".repeat(key_indent)
 	for key in data:
-		var val = data[key]
-		if val is Dictionary:
-			lines.append(INDENT + INDENT + "%s:" % key)
-			for sk in val:
-				lines.append(INDENT + INDENT + INDENT + "%s: %s" % [sk, emit_scalar(val[sk])])
-		elif val is Array or val is PackedStringArray:
-			lines.append(INDENT + INDENT + "%s: %s" % [key, emit_flow_array(_array_copy(val))])
+		if leading.has(key):
+			lines.append_array(leading[key])
+		var val: Variant = data[key]
+		if val is RawLines:
+			lines.append_array((val as RawLines).lines)
 		else:
-			lines.append(INDENT + INDENT + "%s: %s" % [key, emit_scalar(val)])
+			lines.append_array(_emit_key(pad, String(key), val))
+	lines.append_array(trailing)
 	return lines
 
 
+static func _emit_key(pad: String, key: String, val: Variant) -> PackedStringArray:
+	var lines := PackedStringArray()
+	if val is Dictionary:
+		lines.append(pad + "%s:" % key)
+		for sub_key in val:
+			lines.append_array(_emit_key(pad + INDENT, String(sub_key), val[sub_key]))
+	elif val is Array or val is PackedStringArray:
+		lines.append(pad + "%s: %s" % [key, emit_flow_array(_array_copy(val))])
+	else:
+		lines.append(pad + "%s: %s" % [key, emit_scalar(val)])
+	return lines
+
+
+# --- Value parsing for the keys we own ---------------------------------------
+
+## Parse the value of the owned key on `norm[key_line]` (`rest` is the text
+## after its colon; lines up to `key_end` are its continuation). Handles
+## plain and quoted scalars, quoted scalars and flow lists wrapped across
+## lines (as ruamel.yaml writes them), and a block list of scalars. Returns
+## {"value"} or {"error"}; anything else — block scalars, inline maps,
+## nested lists, anchors, aliases, tags, multi-line plain scalars — is an
+## error, so the caller fails closed instead of guessing.
+static func _parse_value(norm: PackedStringArray, key_line: int, key_end: int, rest: String) -> Dictionary:
+	if _is_blank_or_comment(rest):
+		var first := key_line + 1
+		while first < key_end and _is_blank_or_comment(norm[first]):
+			first += 1
+		if first >= key_end:
+			return {"value": null}
+		var stripped := norm[first].strip_edges()
+		if stripped == "-" or stripped.begins_with("- "):
+			return _parse_block_list(norm, first, key_end)
+	var head := rest.strip_edges()
+	if head.begins_with("|") or head.begins_with(">"):
+		return {"error": "block scalars are not supported"}
+	var text := rest
+	for j in range(key_line + 1, key_end):
+		text += "\n" + norm[j]
+	return _parse_inline_value(text)
+
+
+## A block list (`- item` lines) whose items are scalars or flow-free quoted
+## strings, possibly wrapped onto deeper lines.
+static func _parse_block_list(norm: PackedStringArray, first: int, key_end: int) -> Dictionary:
+	var items: Array = []
+	var list_indent := _indent_of(norm[first])
+	var i := first
+	while i < key_end:
+		var line := norm[i]
+		if _is_blank_or_comment(line):
+			i += 1
+			continue
+		var stripped := line.strip_edges()
+		if _indent_of(line) != list_indent or not (stripped == "-" or stripped.begins_with("- ")):
+			return {"error": "expected a `- item` line"}
+		var item_end := mini(_node_end(norm, i, list_indent, false), key_end)
+		var item_text := stripped.substr(1)
+		for j in range(i + 1, item_end):
+			item_text += "\n" + norm[j]
+		var parsed := _parse_inline_value(item_text)
+		if parsed.has("error"):
+			return parsed
+		if parsed["value"] is Array:
+			return {"error": "nested lists are not supported"}
+		items.append(parsed["value"])
+		i = item_end
+	return {"value": items}
+
+
+## Parse one complete value from `text` (which may span lines). Only blank
+## space and comments may follow it.
+static func _parse_inline_value(text: String) -> Dictionary:
+	var p := _skip_blank(text, 0)
+	if p >= text.length():
+		return {"value": null}
+	var c := text[p]
+	var parsed: Dictionary = {}
+	if c == "\"":
+		parsed = _parse_dq(text, p)
+	elif c == "'":
+		parsed = _parse_sq(text, p)
+	elif c == "[":
+		parsed = _parse_flow_list(text, p)
+	elif c == "{":
+		return {"error": "inline maps are not supported"}
+	elif c == "|" or c == ">":
+		return {"error": "block scalars are not supported"}
+	else:
+		parsed = _parse_plain(text, p, false)
+	if parsed.has("error"):
+		return parsed
+	if _skip_blank(text, int(parsed["end"])) < text.length():
+		return {"error": "unexpected text after the value (multi-line plain values are not supported)"}
+	return {"value": parsed["value"]}
+
+
+## A flow list `[...]` of scalars, possibly wrapped across lines. Nested
+## collections are refused.
+static func _parse_flow_list(text: String, p: int) -> Dictionary:
+	var items: Array = []
+	var i := _skip_blank(text, p + 1)
+	if i < text.length() and text[i] == "]":
+		return {"value": items, "end": i + 1}
+	while i < text.length():
+		var c := text[i]
+		var item: Dictionary = {}
+		if c == "\"":
+			item = _parse_dq(text, i)
+		elif c == "'":
+			item = _parse_sq(text, i)
+		elif c == "[" or c == "{":
+			return {"error": "nested collections are not supported in a list"}
+		else:
+			item = _parse_plain(text, i, true)
+		if item.has("error"):
+			return item
+		items.append(item["value"])
+		i = _skip_blank(text, int(item["end"]))
+		if i >= text.length():
+			break
+		if text[i] == "]":
+			return {"value": items, "end": i + 1}
+		if text[i] != ",":
+			return {"error": "expected `,` or `]` in a list"}
+		i = _skip_blank(text, i + 1)
+		## A trailing comma before `]` is valid YAML.
+		if i < text.length() and text[i] == "]":
+			return {"value": items, "end": i + 1}
+	return {"error": "a list is never closed"}
+
+
+## A YAML double-quoted scalar starting at `text[p]`: escapes decoded, line
+## breaks folded (one break is a space, n breaks are n-1 newlines), and an
+## escaped line break (`\` at the end of a line) joined without a space —
+## the shapes ruamel.yaml produces when it wraps a long quoted item.
+static func _parse_dq(text: String, p: int) -> Dictionary:
+	var out := ""
+	var i := p + 1
+	while i < text.length():
+		var c := text[i]
+		if c == "\"":
+			return {"value": out, "end": i + 1}
+		if c == "\\":
+			if i + 1 >= text.length():
+				break
+			var e := text[i + 1]
+			if e == "\n":
+				i += 2
+				while i < text.length() and (text[i] == " " or text[i] == "\t"):
+					i += 1
+				continue
+			var simple := _dq_escape(e)
+			if not simple.is_empty():
+				out += simple
+				i += 2
+				continue
+			var width := 0
+			if e == "x":
+				width = 2
+			elif e == "u":
+				width = 4
+			elif e == "U":
+				width = 8
+			if width == 0:
+				return {"error": "unsupported escape in a double-quoted value"}
+			var hex := text.substr(i + 2, width)
+			if hex.length() != width or not hex.is_valid_hex_number(false):
+				return {"error": "invalid escape in a double-quoted value"}
+			out += String.chr(hex.hex_to_int())
+			i += 2 + width
+			continue
+		if c == " " or c == "\t" or c == "\n":
+			var fold := _fold_at(text, i)
+			if not fold.is_empty():
+				out += String(fold["text"])
+				i = int(fold["next"])
+				continue
+		out += c
+		i += 1
+	return {"error": "a double-quoted value is never closed"}
+
+
+## The decoded character for a one-character YAML escape, "" for any other.
+static func _dq_escape(e: String) -> String:
+	match e:
+		"\"", "\\", "/", " ":
+			return e
+		"t", "\t":
+			return "\t"
+		"n":
+			return "\n"
+		"r":
+			return "\r"
+		"a":
+			return String.chr(7)
+		"b":
+			return String.chr(8)
+		"v":
+			return String.chr(11)
+		"f":
+			return String.chr(12)
+		"e":
+			return String.chr(27)
+		"N":
+			return String.chr(0x85)
+		"_":
+			return String.chr(0xA0)
+		"L":
+			return String.chr(0x2028)
+		"P":
+			return String.chr(0x2029)
+	return ""
+
+
+## A YAML single-quoted scalar starting at `text[p]` (`''` is a quote; line
+## breaks fold as in double quotes).
+static func _parse_sq(text: String, p: int) -> Dictionary:
+	var out := ""
+	var i := p + 1
+	while i < text.length():
+		var c := text[i]
+		if c == "'":
+			if i + 1 < text.length() and text[i + 1] == "'":
+				out += "'"
+				i += 2
+				continue
+			return {"value": out, "end": i + 1}
+		if c == " " or c == "\t" or c == "\n":
+			var fold := _fold_at(text, i)
+			if not fold.is_empty():
+				out += String(fold["text"])
+				i = int(fold["next"])
+				continue
+		out += c
+		i += 1
+	return {"error": "a single-quoted value is never closed"}
+
+
+## A plain scalar starting at `text[p]`. In a flow list it ends at `,` `]`
+## and may fold across lines; in block context it must end on its own line.
+## Typed like any parsed YAML scalar (`coerce_scalar`).
+static func _parse_plain(text: String, p: int, in_flow: bool) -> Dictionary:
+	var first := text[p]
+	if first in ["&", "*", "!", "|", ">", "%", "@", "`", "]", "}", ",", "#"]:
+		return {"error": "anchors, aliases, tags and indicator characters are not supported"}
+	var next_is_space := p + 1 >= text.length() or text[p + 1] in [" ", "\t", "\n"]
+	if first in ["-", "?", ":"] and next_is_space:
+		return {"error": "unexpected `%s` indicator" % first}
+	var out := ""
+	var i := p
+	while i < text.length():
+		var c := text[i]
+		if in_flow and c in [",", "[", "]", "{", "}"]:
+			break
+		if c == "#" and i > p and text[i - 1] in [" ", "\t", "\n"]:
+			break
+		if c == ":":
+			var after_colon := i + 1 >= text.length() or text[i + 1] in [" ", "\t", "\n"]
+			if after_colon or (in_flow and text[i + 1] in [",", "]", "}"]):
+				return {"error": "mappings are not supported here"}
+		if c == "\n" and not in_flow:
+			break
+		if in_flow and (c == " " or c == "\t" or c == "\n"):
+			var fold := _fold_at(text, i)
+			if not fold.is_empty():
+				i = int(fold["next"])
+				## Whitespace before the item ends (or before a comment) is
+				## not part of the value.
+				if i < text.length() and not (text[i] in [",", "]", "}", "#"]):
+					out += String(fold["text"])
+				continue
+		out += c
+		i += 1
+	var value := out.strip_edges()
+	if value.is_empty():
+		return {"error": "empty value"}
+	return {"value": coerce_scalar(value), "end": i}
+
+
+## When `text[i]` starts a whitespace run that ends a line, return the folded
+## replacement and the index after the following lines' indentation: one
+## line break folds to a space, n breaks to n-1 newlines. {} otherwise.
+static func _fold_at(text: String, i: int) -> Dictionary:
+	var j := i
+	while j < text.length() and (text[j] == " " or text[j] == "\t"):
+		j += 1
+	if j >= text.length() or text[j] != "\n":
+		return {}
+	var breaks := 0
+	while j < text.length() and text[j] == "\n":
+		breaks += 1
+		j += 1
+		while j < text.length() and (text[j] == " " or text[j] == "\t"):
+			j += 1
+	return {"text": " " if breaks == 1 else "\n".repeat(breaks - 1), "next": j}
+
+
+## Index of the first character at or after `p` that is not blank space, a
+## line break or part of a comment.
+static func _skip_blank(text: String, p: int) -> int:
+	var i := p
+	while i < text.length():
+		var c := text[i]
+		if c == " " or c == "\t" or c == "\n":
+			i += 1
+		elif c == "#" and (i == 0 or text[i - 1] in [" ", "\t", "\n"]):
+			while i < text.length() and text[i] != "\n":
+				i += 1
+		else:
+			break
+	return i
+
+
 ## Flow-style sequence with every item double-quoted. JSON string quoting is
-## valid YAML double-quote style (shared escape set), so the same encoding
-## both writes the file and — via JSON.parse_string in `coerce_scalar` —
-## reads it back for verification. Shared with `McpDshStrategy` for the
+## valid YAML double-quote style (YAML's escape set is a superset), so the
+## line reads back through `_parse_flow_list` (and, for the dsh strategy, via
+## JSON.parse_string in `coerce_scalar`). Shared with `McpDshStrategy` for the
 ## DeepSeek Harness patch-list `args` lines.
 static func emit_flow_array(values: Array) -> String:
 	var parts: Array[String] = []
@@ -511,15 +1132,14 @@ static func _indent_of(line: String) -> int:
 	return n
 
 
-## Minimal scalar coercion for parsed YAML values. Quotes are stripped;
-## bare true/false/numbers are typed; double-quoted flow sequences (the
-## command entry's `args`) parse back into an Array. Good enough for Hermes'
-## url/headers/command/args. A hand-edited args in block style or with
-## unquoted items doesn't JSON-parse — it stays a raw string, compares
-## unequal, and surfaces as CONFIGURED_MISMATCH, which Reconfigure
-## normalizes back to the flow form. Public: the dsh strategy parses its
-## patch-list scalars with the same rules, so both YAML dialects share one
-## coercion (#867 review).
+## Minimal scalar coercion for single-line YAML values. Quotes are stripped;
+## bare true/false/numbers are typed; a one-line double-quoted flow sequence
+## parses back into an Array. The Hermes strategy uses it only to type plain
+## scalars — its own value parser (`_parse_value`) handles quoting, escapes
+## and values wrapped across lines. The dsh strategy still parses its
+## patch-list scalars line by line through here (#867 review): a value that
+## another writer wrapped across lines does not survive that path.
+## Public for that reason.
 static func coerce_scalar(s: String) -> Variant:
 	var t := s.strip_edges()
 	if t.begins_with("[") and t.ends_with("]"):
