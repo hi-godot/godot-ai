@@ -487,6 +487,8 @@ static func _get_or_start_scan(efs: EditorFileSystem) -> ScanCompletion:
 	var completion := ScanCompletion.new()
 	completion.last_root_id = efs.get_filesystem().get_instance_id()
 	_active_scan = completion
+	# Hold readiness from initiation: no frame may ever see this scan running.
+	McpConnection.note_scan_requested()
 	# Connect before scan(): non-threaded scans may finish inside that call.
 	# Observe the native boundary synchronously: an older deferred signal can
 	# arrive during a newer scan. Keep listening when another scan is active.
@@ -518,6 +520,7 @@ static func _on_scan_completed(_exist: bool, completion: ScanCompletion, work: i
 		efs.scan()
 		return
 	completion.accepted = true
+	McpConnection.note_scan_accepted()
 	efs.sources_changed.disconnect(_on_scan_completed.bind(completion, work, efs))
 	# The accepted scan is complete even if a later listener starts another.
 	# Leave this signal callback before releasing waiters or native-work ownership.

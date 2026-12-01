@@ -358,19 +358,81 @@ func test_reimport_rejects_traversal_path() -> void:
 
 # ----- scan_filesystem -----
 
-func test_readiness_holds_importing_until_scan_sources_settle() -> void:
-	## is_scanning() drops before class registration (Godot #119505); a scan
-	## seen in flight keeps readiness "importing" until sources_changed.
-	if McpConnection.is_scanning():
-		skip("a real scan is in flight; the synthetic pending flag would race it")
-		return
-	var previous := McpConnection._scan_settle_pending
-	McpConnection._scan_settle_pending = true
-	assert_eq(McpConnection.get_readiness(), "importing", "scan seen in flight, sources not settled")
-	McpConnection._on_scan_settled(false)
-	var after := McpConnection.get_readiness()
-	McpConnection._scan_settle_pending = previous
-	assert_true(after != "importing", "sources_changed with no scan running releases readiness")
+## Duck-typed stand-in for the EditorFileSystem members scan tracking reads.
+class _FakeScanFilesystem extends RefCounted:
+	signal sources_changed(exist: bool)
+
+	var scanning := false
+	var importing := false
+	var root := RefCounted.new()
+
+	func is_scanning() -> bool:
+		return scanning
+
+	func is_importing() -> bool:
+		return importing
+
+	func get_filesystem() -> RefCounted:
+		return root
+
+
+func test_scan_tracking_observes_until_sources_changed_and_detaches() -> void:
+	## Drives observe_scan() and the real signal wiring. The live editor's
+	## tracker is restored before returning.
+	var live := McpConnection._scan_tracker
+	var efs := _FakeScanFilesystem.new()
+	var conn := McpConnection.new()
+	conn._start_scan_tracking(efs)
+	var before := McpConnection.observe_scan(efs)
+	efs.scanning = true
+	var running := McpConnection.observe_scan(efs)
+	efs.scanning = false
+	var registering := McpConnection.observe_scan(efs)
+	efs.sources_changed.emit(false)
+	var settled := McpConnection.observe_scan(efs)
+	conn.teardown()
+	var listeners := efs.sources_changed.get_connections().size()
+	var cleared := McpConnection._scan_tracker == null
+	McpConnection._scan_tracker = live
+	conn.free()
+	assert_false(before, "an idle filesystem is not held")
+	assert_true(running, "a running scan is held")
+	assert_true(registering, "held after is_scanning() drops, before sources_changed")
+	assert_false(settled, "sources_changed releases the hold")
+	assert_eq(listeners, 0, "teardown disconnects the scan listener")
+	assert_true(cleared, "teardown drops the owned tracker")
+
+
+func test_scan_tracker_holds_scan_that_ran_between_observations() -> void:
+	var tracker := McpConnection.ScanSettleTracker.new(1)
+	assert_true(tracker.is_holding(false, false, 2, 0), "new root without sources_changed is held")
+	tracker.note_sources_changed(false, 2)
+	assert_false(tracker.is_holding(false, false, 2, 1))
+
+
+func test_scan_tracker_older_completion_keeps_newer_scan_held() -> void:
+	var tracker := McpConnection.ScanSettleTracker.new(1)
+	tracker.note_sources_changed(true, 1)
+	assert_true(tracker.is_holding(false, false, 1, 0), "newer scan still running at older completion")
+	tracker.note_sources_changed(false, 1)
+	tracker.note_requested()
+	tracker.note_sources_changed(false, 1)
+	assert_true(tracker.is_holding(false, false, 1, 1), "older completion cannot release a requested scan")
+	tracker.note_request_accepted()
+	assert_false(tracker.is_holding(false, false, 1, 2))
+
+
+func test_scan_tracker_fails_open_only_after_continuous_idle() -> void:
+	var bound := McpConnection.ScanSettleTracker.FAIL_OPEN_MSEC
+	var tracker := McpConnection.ScanSettleTracker.new(1)
+	tracker.note_requested()
+	assert_true(tracker.is_holding(true, false, 1, 0))
+	assert_true(tracker.is_holding(false, false, 1, 10))
+	assert_true(tracker.is_holding(false, true, 1, 10 + bound), "importing restarts the bound")
+	assert_true(tracker.is_holding(false, false, 1, 20 + bound))
+	assert_true(tracker.is_holding(false, false, 1, 19 + 2 * bound))
+	assert_false(tracker.is_holding(false, false, 1, 20 + 2 * bound), "bound reached")
+	assert_false(tracker.is_holding(false, false, 1, 21 + 2 * bound), "stays released")
 
 
 func test_scan_filesystem_sync_shape_and_coalesces_when_latch_set() -> void:

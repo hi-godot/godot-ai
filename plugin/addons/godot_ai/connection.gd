@@ -110,6 +110,7 @@ var _packet_spillover_total := 0
 func _ready() -> void:
 	_session_id = _make_session_id(ProjectSettings.globalize_path("res://"))
 	_configure_peer_buffers(_peer)
+	_start_scan_tracking(EditorInterface.get_resource_filesystem())
 	if connect_blocked:
 		_log_blocked_notice_once()
 		set_process(false)
@@ -339,6 +340,7 @@ func _clear_on_disconnect() -> void:
 ## See issue #46 and plugin.gd::_exit_tree.
 func teardown() -> void:
 	set_process(false)
+	_stop_scan_tracking()
 	disconnect_from_server()
 	dispatcher = null
 	log_buffer = null
@@ -1105,30 +1107,131 @@ var _last_readiness := ""
 
 ## Godot clears is_scanning() before a full scan registers script classes, and
 ## its progress dialog pumps nested frames inside that window (Godot #119505).
-## A scan seen in flight therefore stays "importing" until its deferred
-## sources_changed, which native emits only after class registration. Scans
-## from any source (this plugin, external file edits, focus-in) span frames
-## with is_scanning() true, so the per-frame observe_scan() sees each of them.
-static var _scan_settle_pending := false
+## This tracker holds "importing" until the native sources_changed that follows
+## registration, from three inputs:
+## - is_scanning() seen true;
+## - a filesystem root that no sources_changed has covered yet: a full scan
+##   installs its new root before registering classes, so this also catches a
+##   scan which started and cleared is_scanning() between two observations;
+## - a scan this plugin requested and has not yet accepted as complete, which
+##   an older scan's sources_changed must not release.
+## The root is the earliest script-visible sign of a scan this plugin did not
+## start. The engine has no scan-started signal, and a threaded worker that
+## clears the flag before its root is installed leaves nothing for a sample in
+## that gap to see; a scan observed in flight is held across it instead.
+## The hold fails open: once the editor has reported neither scanning nor
+## importing for FAIL_OPEN_MSEC, a missing completion cannot strand writes.
+class ScanSettleTracker extends RefCounted:
+	## Longer than the scan handler's own settle wait, so a requested scan
+	## stays held for as long as that handler is still waiting on it.
+	const FAIL_OPEN_MSEC := 30_000
+
+	var _settled_root_id := 0
+	var _seen_root_id := 0
+	var _observed := false
+	var _requested := false
+	var _idle_since_msec := -1
+
+	func _init(root_id: int) -> void:
+		_settled_root_id = root_id
+		_seen_root_id = root_id
+
+	func is_holding(scanning: bool, importing: bool, root_id: int, now_msec: int) -> bool:
+		if root_id != _seen_root_id:
+			_seen_root_id = root_id
+			_idle_since_msec = -1
+		if scanning or root_id != _settled_root_id:
+			_observed = true
+		if not (_observed or _requested):
+			return false
+		if scanning or importing:
+			_idle_since_msec = -1
+			return true
+		if _idle_since_msec < 0:
+			_idle_since_msec = now_msec
+		if now_msec - _idle_since_msec < FAIL_OPEN_MSEC:
+			return true
+		push_warning("MCP | no filesystem scan completion after %d ms idle; releasing readiness" % FAIL_OPEN_MSEC)
+		_settled_root_id = root_id
+		_observed = false
+		_requested = false
+		_idle_since_msec = -1
+		return false
+
+	func note_requested() -> void:
+		_requested = true
+		_idle_since_msec = -1
+
+	func note_request_accepted() -> void:
+		_requested = false
+
+	func note_sources_changed(scanning: bool, root_id: int) -> void:
+		_settled_root_id = root_id
+		_seen_root_id = root_id
+		_idle_since_msec = -1
+		## Another listener may already have started a newer scan.
+		_observed = scanning
 
 
-static func observe_scan(efs: EditorFileSystem) -> void:
-	if not efs.is_scanning():
+## The tree-resident connection owns the tracker and its signal connection from
+## _ready() to teardown(). The static pointer serves static readiness callers.
+static var _scan_tracker: ScanSettleTracker = null
+var _owned_scan_tracker: ScanSettleTracker = null
+var _scan_filesystem: Object = null
+
+
+## `filesystem` is untyped so tests can inject a duck-typed EditorFileSystem.
+func _start_scan_tracking(filesystem: Object) -> void:
+	_stop_scan_tracking()
+	_scan_filesystem = filesystem
+	_owned_scan_tracker = ScanSettleTracker.new(filesystem.get_filesystem().get_instance_id())
+	_scan_tracker = _owned_scan_tracker
+	## Synchronous: a deferred delivery could run during a newer scan.
+	filesystem.sources_changed.connect(_on_scan_sources_changed)
+
+
+func _stop_scan_tracking() -> void:
+	if _scan_filesystem == null:
 		return
-	_scan_settle_pending = true
-	if not efs.sources_changed.is_connected(_on_scan_settled):
-		efs.sources_changed.connect(_on_scan_settled, CONNECT_DEFERRED)
+	if _scan_filesystem.sources_changed.is_connected(_on_scan_sources_changed):
+		_scan_filesystem.sources_changed.disconnect(_on_scan_sources_changed)
+	if _scan_tracker == _owned_scan_tracker:
+		_scan_tracker = null
+	_owned_scan_tracker = null
+	_scan_filesystem = null
 
 
-static func _on_scan_settled(_changed: bool) -> void:
-	_scan_settle_pending = EditorInterface.get_resource_filesystem().is_scanning()
+func _on_scan_sources_changed(_exist: bool) -> void:
+	_owned_scan_tracker.note_sources_changed(
+		_scan_filesystem.is_scanning(), _scan_filesystem.get_filesystem().get_instance_id()
+	)
+
+
+## Sample the filesystem and report whether readiness must stay "importing".
+static func observe_scan(filesystem: Object) -> bool:
+	if _scan_tracker == null:
+		return filesystem.is_scanning()
+	return _scan_tracker.is_holding(
+		filesystem.is_scanning(),
+		filesystem.is_importing(),
+		filesystem.get_filesystem().get_instance_id(),
+		Time.get_ticks_msec(),
+	)
+
+
+static func note_scan_requested() -> void:
+	if _scan_tracker != null:
+		_scan_tracker.note_requested()
+
+
+static func note_scan_accepted() -> void:
+	if _scan_tracker != null:
+		_scan_tracker.note_request_accepted()
 
 
 ## Compute current editor readiness from live Godot state.
 static func get_readiness() -> String:
-	var efs := EditorInterface.get_resource_filesystem()
-	observe_scan(efs)
-	if _scan_settle_pending:
+	if observe_scan(EditorInterface.get_resource_filesystem()):
 		return "importing"
 	if EditorInterface.is_playing_scene():
 		return "playing"
