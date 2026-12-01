@@ -31,6 +31,9 @@ Ops:
         Read a live native resource graph without loading or modifying files.
         Depth 0..3; shared references, omission reasons, fixed traversal and
         64 KiB encoded-result limits. Scripted/dynamic properties excluded.
+  • mesh_surface_formats(node_path, scene_file="", offset=0, limit=16)
+        Read native ArrayMesh primitive types and array channels on one MeshInstance3D.
+        Returns at most 32 surfaces per page without extracting geometry.
   • assign(path, property, resource_path)
         Load and assign a resource to a node property. Undoable.
   • get_info(type)
@@ -137,6 +140,7 @@ def register_resource_tools(mcp: FastMCP) -> None:
             "search": resource_handlers.resource_search,
             "load": resource_handlers.resource_load,
             "inspect": resource_handlers.resource_inspect,
+            "mesh_surface_formats": resource_handlers.mesh_surface_formats,
             "assign": resource_handlers.resource_assign,
             "get_info": resource_handlers.resource_get_info,
             "create": resource_handlers.resource_create,
@@ -155,6 +159,7 @@ def register_resource_tools(mcp: FastMCP) -> None:
             "search": None,
             "load": None,
             "inspect": None,
+            "mesh_surface_formats": None,
             "get_info": None,
         },
     )

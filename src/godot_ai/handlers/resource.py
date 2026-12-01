@@ -60,6 +60,15 @@ async def resource_create(
     return await runtime.send_command("create_resource", params)
 
 
+async def mesh_surface_formats(
+    runtime: DirectRuntime, node_path: str, scene_file: str = "", offset: int = 0, limit: int = 16
+) -> dict:
+    return await runtime.send_command(
+        "mesh_surface_formats",
+        {"node_path": node_path, "scene_file": scene_file, "offset": offset, "limit": limit},
+    )
+
+
 async def resource_inspect(
     runtime: DirectRuntime, node_path: str, property: str, depth: int = 2
 ) -> dict:
