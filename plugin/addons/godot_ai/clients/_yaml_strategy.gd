@@ -1351,10 +1351,10 @@ static func quote_double(s: String) -> String:
 	return out + "\""
 
 
-## Characters a YAML scalar must never carry raw: C0 controls, DEL, NEL,
-## LS, PS and the BOM.
+## Characters a YAML scalar must never carry raw: C0 controls, DEL and the
+## whole C1 range (NEL included), LS, PS and the BOM.
 static func _needs_escape(code: int) -> bool:
-	return code < 0x20 or code == 0x7F or code == 0x85 or code == 0x2028 or code == 0x2029 or code == 0xFEFF
+	return code < 0x20 or (code >= 0x7F and code <= 0x9F) or code == 0x2028 or code == 0x2029 or code == 0xFEFF
 
 
 static func emit_scalar(v: Variant) -> String:

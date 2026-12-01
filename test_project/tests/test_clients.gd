@@ -7012,7 +7012,7 @@ func test_hermes_yaml_emitter_escapes_line_breaks_and_control_characters() -> vo
 		"ok": true,
 		"tier": "uvx",
 		"command": command,
-		"args": ["a" + String.chr(0x85) + "b", "c" + String.chr(0x7F) + "d", "attach"],
+		"args": ["a" + String.chr(0x85) + "b", "c" + String.chr(0x7F) + "d", "e" + String.chr(0x86) + String.chr(0x9F) + "f", "attach"],
 	}
 	var seed_text := "mcp_servers:\n  other:\n    url: x\n"
 	var run := _hermes_yaml_run("godot_ai_hermes_escapes.yaml", seed_text, "configure", launch)
@@ -7024,9 +7024,9 @@ func test_hermes_yaml_emitter_escapes_line_breaks_and_control_characters() -> vo
 		seed_text
 		+ "  godot-ai:\n"
 		+ "    command: \"C:/odd\\rpath\\u2028x\\u0001y.exe\"\n"
-		+ "    args: [\"a\\u0085b\", \"c\\u007Fd\", \"attach\"]\n",
+		+ "    args: [\"a\\u0085b\", \"c\\u007Fd\", \"e\\u0086\\u009Ff\", \"attach\"]\n",
 		"every line break and control character must be escaped inside its quoted scalar")
-	for raw in ["\r", String.chr(0x2028), String.chr(0x85), String.chr(0x7F), String.chr(1)]:
+	for raw in ["\r", String.chr(0x2028), String.chr(0x85), String.chr(0x86), String.chr(0x9F), String.chr(0x7F), String.chr(1)]:
 		assert_false(written.contains(raw), "no raw U+%04X may reach the file" % raw.unicode_at(0))
 	var status_run := _hermes_yaml_run("godot_ai_hermes_escapes.yaml", written, "status", launch)
 	var status: Dictionary = status_run["result"]
