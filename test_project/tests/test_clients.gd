@@ -6912,6 +6912,9 @@ func test_hermes_yaml_supported_subset_gate_refuses_files_outside_it() -> void:
 			"mcp_servers:\n  other:\n    notes: |+\n      hello\n  godot-ai:\n    url: http://127.0.0.1:8000/mcp\n\ntheme: dark\n"
 		),
 		"keep chomping with an indentation indicator": "notes: >2+\n    x\n",
+		"keep chomping before a tab-separated comment": (
+			"mcp_servers:\n  other:\n    notes: |+\t# note\n      hello\n  godot-ai:\n    url: http://127.0.0.1:8000/mcp\n\ntheme: dark\n"
+		),
 		"two start markers": "---\n---\nmodel: x\n",
 		"start marker after content": "a: 1\n---\nb: 2\n",
 		"document end marker": "model: x\n...\n",

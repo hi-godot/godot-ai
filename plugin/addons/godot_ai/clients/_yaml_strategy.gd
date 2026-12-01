@@ -569,9 +569,11 @@ static func _line_has_anchor_or_alias(body: String) -> bool:
 ## `>+`, `|2+`, `>+1`, ...), optionally followed by a comment.
 static func _line_opens_keep_scalar(line: String) -> bool:
 	var body := line.strip_edges()
-	var comment_at := body.find(" #")
-	if comment_at >= 0:
-		body = body.substr(0, comment_at).strip_edges()
+	# A comment starts at a `#` preceded by a space or a tab (YAML white space).
+	for k in range(1, body.length()):
+		if body[k] == "#" and (body[k - 1] == " " or body[k - 1] == "\t"):
+			body = body.substr(0, k).strip_edges()
+			break
 	var space := maxi(body.rfind(" "), body.rfind("\t"))
 	var token := body.substr(space + 1)
 	if token.length() < 2 or token.length() > 4 or not (token.begins_with("|") or token.begins_with(">")):
