@@ -48,6 +48,10 @@ const STATUS_PATH := "/godot-ai/status"
 ## adoption. A healthy authenticated status response can take over a second.
 const DEFAULT_PROBE_TIMEOUT_MS := 3000
 const STALE_PRE_V4_HINT := "stale_pre_v4_server"
+## Wording-only hint: a Windows MSIX-packaged AI client keeps a private copy
+## of the capability record that this editor cannot see (#1279). Like the
+## pre-v4 hint it is never authority; the block stays non-replaceable.
+const PACKAGED_CLIENT_RECORD_HINT := "packaged_client_record"
 const DEFAULT_PROVE_TIMEOUT_MS := 180_000
 const LAUNCH_FINGERPRINT_TIMEOUT_MS := 15_000
 const REPLACEMENT_TTL_MS := 15_000
@@ -751,6 +755,8 @@ func _effect_probe(payload: Dictionary) -> Dictionary:
 		if not pre_v4.is_empty():
 			blocked["message"] = stale_pre_v4_message(port, pre_v4)
 			blocked["target"]["hint"] = STALE_PRE_V4_HINT
+		elif str(capability.get("http", "")).is_empty():
+			apply_packaged_client_record_hint(blocked, port, _packaged_client_local_app_data())
 		return blocked
 	## The server binds both ports before it publishes anything. A held
 	## WebSocket port (a server moved off the HTTP port, or another editor)
@@ -781,6 +787,52 @@ static func _record_probe_failure_detail(capability: Dictionary, live: Dictionar
 			return "a godot-ai record for this port exists, but the listener did not answer as godot-ai"
 		return "a godot-ai record for this port exists, but it belongs to a different server instance"
 	return "a godot-ai record for this port exists, but its status probe failed: %s" % error
+
+
+## `%LOCALAPPDATA%` on Windows, "" elsewhere: the root the packaged-client
+## diagnostic looks under. A seam so tests can point it at a fake tree.
+func _packaged_client_local_app_data() -> String:
+	if OS.get_name() != "Windows":
+		return ""
+	return OS.get_environment("LOCALAPPDATA").strip_edges()
+
+
+## Explains an "occupied" block with no readable record when a packaged
+## (MSIX) client's redirected record for `port` exists under
+## `local_app_data`. Only an existence check: the record is never read, so
+## the occupant stays unauthenticated and `replaceable` is untouched.
+static func apply_packaged_client_record_hint(
+	blocked: Dictionary, port: int, local_app_data: String
+) -> void:
+	if local_app_data.strip_edges().is_empty():
+		return
+	var folder := TransportCapability.packaged_client_record_folder(port, local_app_data)
+	if folder.is_empty():
+		return
+	blocked["message"] = "%s %s" % [
+		str(blocked.get("message", "")),
+		packaged_client_record_message(folder, local_app_data),
+	]
+	blocked["target"]["hint"] = PACKAGED_CLIENT_RECORD_HINT
+
+
+## `folder` is the redirected `Packages/<package>/LocalCache/Local/godot-ai`.
+static func packaged_client_record_message(folder: String, local_app_data: String) -> String:
+	var package_name := folder.get_base_dir().get_base_dir().get_base_dir().get_file()
+	var shared := local_app_data.strip_edges().simplify_path().path_join("godot-ai")
+	return (
+		"A packaged (MSIX) AI client, %s, may be holding this port: it keeps a "
+		+ "private copy of a Godot AI capability record in %s, which an editor "
+		+ "started outside that package cannot see. The copy is a clue, not proof; "
+		+ "check which process holds the port first. If it is that client's server, "
+		+ "quit the client and wait until the port is free, make sure %s exists "
+		+ "(create the folder if it is missing), delete %s, then restart the client "
+		+ "and click Reload Plugin."
+	) % [package_name, _native_path(folder), _native_path(shared), _native_path(folder)]
+
+
+static func _native_path(path: String) -> String:
+	return path.replace("/", "\\") if OS.get_name() == "Windows" else path
 
 
 static func ws_port_blocked_result(ws_port: int) -> Dictionary:

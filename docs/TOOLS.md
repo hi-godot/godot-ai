@@ -231,6 +231,31 @@ field is the reliable error channel for MCP-written code: the parse failure
 may never ring the `new_errors_since_last_call` doorbell (see "Headless
 sessions" above, #766).
 
+`script_create`, `script_patch` and `filesystem_manage(op="write_text")` of a
+`.gd` or `.cs` file also report the file's Script Editor tab as
+`script_editor` (#1272):
+
+- `"reloaded"`: the tab had no unsaved edits and now shows the written text.
+  The plugin calls Godot's `ScriptEditor.reload_open_files()`, the check Godot
+  otherwise runs only when its window regains focus. That check covers every
+  open tab, so other clean tabs whose files changed on disk reload too.
+- `"not_open"`: no Script Editor tab shows the file.
+- `"unsaved_changes_kept"`: the tab has unsaved edits, so it is left alone and
+  still shows them. Godot's "files changed on disk" dialog appears on its next
+  check (window focus, or saving that script). Choose Reload to take the MCP
+  write or Resave to overwrite it with the buffer. Saving a scene saves all
+  open scripts without that check, which also overwrites the MCP write.
+- `"auto_reload_disabled"`: the tab is clean, but the editor setting
+  `text_editor/behavior/files/auto_reload_scripts_on_external_change` is off.
+  The tab is left for Godot to ask about on its next check.
+- `"unavailable"`: the editor has no Script Editor.
+
+If another tab has unsaved edits to a file that also changed on disk, Godot
+may show its dialog for that file when a write reloads tabs. Text files open
+in the Script Editor (`.json`, `.txt` and so on) are not covered: Godot does
+not let a plugin find out which file a clean text tab shows. Godot reloads
+them when its window regains focus.
+
 ### C# support
 
 GDScript (`.gd`) is the full contract above. C# (`.cs`) is **text-only**

@@ -15,6 +15,19 @@ class _StaleCapabilityLifecycle extends Lifecycle:
 		return {"http": HTTP, "websocket": WS, "instance_nonce": INSTANCE}
 
 
+## #1279: points the packaged-client diagnostic at a fake `%LOCALAPPDATA%`
+## tree so it runs on every OS, and controls whether the shared record reads.
+class _PackagedClientLifecycle extends Lifecycle:
+	var local_app_data := ""
+	var record: Dictionary = {}
+
+	func _read_capability(_port: int) -> Dictionary:
+		return record
+
+	func _packaged_client_local_app_data() -> String:
+		return local_app_data
+
+
 class _PortWaitWarnings extends Logger:
 	var waits: Array[String] = []
 
@@ -998,6 +1011,207 @@ func test_stale_pre_v4_block_is_worded_but_never_replaceable() -> void:
 	assert_false(bool(status.can_recover_incompatible), "an unauthenticated occupant is never recoverable")
 	assert_false(manager.request_replacement(), "the untrusted peek must never mint replacement authority")
 	assert_eq(manager.get_status_dict().blocked_hint, Lifecycle.STALE_PRE_V4_HINT)
+
+
+const PACKAGE := "Claude_pzs8sxrjxfjjc"
+const PACKAGED_SUBPATH := "LocalCache/Local/godot-ai/capabilities"
+
+
+## A fresh fake `%LOCALAPPDATA%` with an empty `Packages` directory.
+func _packaged_root(label: String) -> String:
+	var root := OS.get_user_data_dir().path_join("lifecycle_packaged_client_%s" % label)
+	_remove_tree(root)
+	DirAccess.make_dir_recursive_absolute(root.path_join("Packages"))
+	return root
+
+
+## Creates `Packages/<package>/LocalCache/Local/godot-ai/capabilities`.
+func _redirected_capabilities(root: String, package_name: String) -> String:
+	var capabilities := root.path_join("Packages").path_join(package_name).path_join(PACKAGED_SUBPATH)
+	DirAccess.make_dir_recursive_absolute(capabilities)
+	return capabilities
+
+
+## Not a record: bytes no reader would accept (oversize, not JSON), so the
+## diagnostic can only report it by never reading it.
+func _write_unreadable_record(path: String) -> void:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string("not a capability record ".repeat(64))
+	file.close()
+	if OS.get_name() != "Windows":
+		FileAccess.set_unix_permissions(path, 0)
+
+
+## Removes a fixture tree without following any link inside it.
+func _remove_tree(path: String) -> void:
+	var dir := DirAccess.open(path)
+	if dir == null:
+		return
+	dir.include_hidden = true
+	for file_name in dir.get_files():
+		DirAccess.remove_absolute(path.path_join(file_name))
+	for dir_name in dir.get_directories():
+		var child := path.path_join(dir_name)
+		if dir.is_link(child):
+			if DirAccess.remove_absolute(child) != OK and OS.get_name() == "Windows":
+				OS.execute("cmd", ["/c", "rmdir", child.replace("/", "\\")])
+		else:
+			_remove_tree(child)
+	DirAccess.remove_absolute(path)
+
+
+func test_packaged_client_record_folder_finds_a_redirected_record_without_reading_it() -> void:
+	var root := _packaged_root("found")
+	## Decoys: a package with no godot-ai folder, and one whose redirected
+	## folder holds only another port's record.
+	DirAccess.make_dir_recursive_absolute(root.path_join("Packages/Microsoft.Decoy_8wekyb3d8bbwe/LocalCache/Local"))
+	var other := _redirected_capabilities(root, "Other.Client_abc123")
+	_write_unreadable_record(other.path_join("http-9000.json"))
+	var capabilities := _redirected_capabilities(root, PACKAGE)
+	var record := capabilities.path_join("http-8000.json")
+	_write_unreadable_record(record)
+	var expected := root.simplify_path().path_join("Packages").path_join(PACKAGE).path_join("LocalCache/Local/godot-ai")
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, root), expected)
+	assert_eq(
+		McpTransportCapability.packaged_client_record_folder(9000, root),
+		root.simplify_path().path_join("Packages/Other.Client_abc123/LocalCache/Local/godot-ai"),
+	)
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8001, root), "", "no record for this port")
+	assert_true(
+		DirAccess.get_files_at(capabilities).has(record.get_file()),
+		"the diagnostic never removes or moves the record",
+	)
+	_remove_tree(root)
+
+
+func test_packaged_client_record_folder_requires_the_exact_shape() -> void:
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, ""), "")
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, "relative/root"), "")
+	var root := _packaged_root("shape")
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, root), "", "empty Packages")
+	assert_eq(McpTransportCapability.packaged_client_record_folder(0, root), "")
+	assert_eq(McpTransportCapability.packaged_client_record_folder(65536, root), "")
+	## Roaming is not where %LOCALAPPDATA% writes are redirected.
+	var roaming := root.path_join("Packages/Roaming.Client_x/LocalCache/Roaming/godot-ai/capabilities")
+	DirAccess.make_dir_recursive_absolute(roaming)
+	_write_unreadable_record(roaming.path_join("http-8000.json"))
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, root), "")
+	## A directory named like the record is not a record.
+	DirAccess.make_dir_recursive_absolute(_redirected_capabilities(root, PACKAGE).path_join("http-8000.json"))
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, root), "")
+	_remove_tree(root)
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, root), "", "no LOCALAPPDATA tree")
+
+
+## A directory junction on Windows (no admin rights needed), `ln -s` elsewhere.
+## "Created" is decided without `is_link`, which the walk relies on, so a
+## broken `is_link` fails the test instead of skipping it.
+func _make_dir_link(target: String, link: String) -> bool:
+	var rc := -1
+	if OS.get_name() == "Windows":
+		rc = OS.execute("cmd", ["/c", "mklink", "/J", link.replace("/", "\\"), target.replace("/", "\\")])
+	else:
+		rc = OS.execute("ln", ["-s", target, link])
+	return rc == 0 and DirAccess.dir_exists_absolute(link)
+
+
+func test_packaged_client_record_folder_never_follows_a_link() -> void:
+	var root := _packaged_root("links")
+	var elsewhere := OS.get_user_data_dir().path_join("lifecycle_packaged_client_elsewhere")
+	_remove_tree(elsewhere)
+	var real_capabilities := elsewhere.path_join(PACKAGE).path_join(PACKAGED_SUBPATH)
+	DirAccess.make_dir_recursive_absolute(real_capabilities)
+	_write_unreadable_record(real_capabilities.path_join("http-8000.json"))
+	## A linked package folder, then a linked `godot-ai` below a real package.
+	if not _make_dir_link(elsewhere.path_join(PACKAGE), root.path_join("Packages/Linked.Package_x")):
+		_remove_tree(root)
+		_remove_tree(elsewhere)
+		skip("could not create a symlink or junction on this platform")
+		return
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, root), "", "linked package folder")
+	var local := root.path_join("Packages/Linked.GodotAi_y/LocalCache/Local")
+	DirAccess.make_dir_recursive_absolute(local)
+	assert_true(_make_dir_link(
+		elsewhere.path_join(PACKAGE).path_join("LocalCache/Local/godot-ai"), local.path_join("godot-ai")
+	), "second link fixture")
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, root), "", "linked godot-ai folder")
+	_remove_tree(root)
+	_remove_tree(elsewhere)
+
+
+func test_occupied_probe_without_a_record_names_the_packaged_client_copy() -> void:
+	var http_port := McpClientConfigurator.suggest_free_port(41000)
+	var listener := TCPServer.new()
+	assert_eq(listener.listen(http_port, "127.0.0.1"), OK)
+	var root := _packaged_root("probe")
+	_write_unreadable_record(_redirected_capabilities(root, PACKAGE).path_join("http-%d.json" % http_port))
+	var manager := _PackagedClientLifecycle.new()
+	manager.configure({"automatic_effects": false})
+	manager.local_app_data = root
+	var payload := {
+		"http_port": http_port, "expected_version": VERSION,
+		"expected_ws_port": 0, "timeout_ms": 200,
+	}
+	var result := manager._effect_probe(payload)
+	assert_eq(str(result.outcome), "blocked")
+	assert_eq(str(result.reason), "occupied")
+	assert_eq(str(result.target.get("hint", "")), Lifecycle.PACKAGED_CLIENT_RECORD_HINT)
+	var message := str(result.message)
+	assert_true(message.begins_with("Port %d is occupied by another process." % http_port), message)
+	assert_true(message.contains(PACKAGE), message)
+	assert_true(message.contains("LocalCache"), message)
+	assert_true(message.contains("Reload Plugin"), message)
+	assert_true(message.contains("check which process holds the port"), "the copy is a clue, not proof")
+	assert_true(message.contains("wait until the port is free"), message)
+	assert_false(bool(result.target.replaceable), "a hidden record grants no replacement authority")
+	assert_false(result.has("transport"), "a hidden record grants no transport")
+	## A readable shared record means the record is not hidden: no hint.
+	manager.record = {"http": HTTP, "websocket": WS, "instance_nonce": INSTANCE}
+	var with_record := manager._effect_probe(payload)
+	assert_eq(str(with_record.outcome), "blocked")
+	assert_false(with_record.target.has("hint"), str(with_record.target))
+	## No redirected copy: the plain message, unchanged.
+	manager.record = {}
+	_remove_tree(root)
+	var plain := manager._effect_probe(payload)
+	listener.stop()
+	assert_eq(str(plain.outcome), "blocked")
+	assert_false(plain.target.has("hint"), str(plain.target))
+	assert_eq(str(plain.message), "Port %d is occupied by another process." % http_port)
+
+
+func test_packaged_client_hint_reaches_the_status_snapshot_without_authority() -> void:
+	var root := _packaged_root("status")
+	_write_unreadable_record(_redirected_capabilities(root, PACKAGE).path_join("http-8000.json"))
+	var blocked := Lifecycle._blocked_probe_result("occupied", 8000, {})
+	Lifecycle.apply_packaged_client_record_hint(blocked, 8000, root)
+	_remove_tree(root)
+	assert_eq(str(blocked.target.get("hint", "")), Lifecycle.PACKAGED_CLIENT_RECORD_HINT)
+	var manager := _manager()
+	manager.start_server()
+	var episode := manager.episode_snapshot()
+	assert_true(manager.complete_effect(episode.id, Lifecycle.PROBE, blocked))
+	var status := manager.get_status_dict()
+	assert_eq(status.state, McpServerState.FOREIGN_PORT)
+	assert_eq(status.blocked_hint, Lifecycle.PACKAGED_CLIENT_RECORD_HINT)
+	assert_true(str(status.message).contains(PACKAGE), status.message)
+	assert_false(bool(status.can_recover_incompatible))
+	assert_false(manager.request_replacement(), "an existence check must never mint replacement authority")
+
+
+func test_packaged_client_diagnostic_is_windows_only_in_production() -> void:
+	var manager := Lifecycle.new()
+	if OS.get_name() == "Windows":
+		assert_eq(
+			manager._packaged_client_local_app_data(),
+			OS.get_environment("LOCALAPPDATA").strip_edges(),
+		)
+	else:
+		assert_eq(manager._packaged_client_local_app_data(), "", "no packaged-client lookup off Windows")
+	var blocked := Lifecycle._blocked_probe_result("occupied", 8000, {})
+	var before := blocked.duplicate(true)
+	Lifecycle.apply_packaged_client_record_hint(blocked, 8000, "")
+	assert_eq(blocked, before, "an empty root leaves the block untouched")
 
 
 func test_launch_reached_port_wait_reads_only_this_launch_s_wait_phase() -> void:

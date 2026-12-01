@@ -106,6 +106,10 @@ func write_file(params: Dictionary) -> Dictionary:
 		data["committed"] = true
 		data["import_settled"] = existed_before
 		data["import_settle"] = "already_known" if existed_before else "not_waited"
+	## A script open in the Script Editor kept showing the old text (#1272).
+	## Scripts only: Godot's public API cannot name a clean text-file tab.
+	if not ScriptHandler.script_language(path).is_empty():
+		ScriptHandler.refresh_open_script_tab(data, path, content)
 	McpResourceIO.attach_cleanup_hint(data, existed_before, [path])
 
 	## Fresh `.gd` writes take create_script's import-settle deferral (#714,
