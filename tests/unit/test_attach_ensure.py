@@ -47,7 +47,7 @@ from godot_ai.transport.capability import CapabilityRecord
 from tests.conftest import TEST_TRANSPORT_CAPABILITIES
 
 _HTTPX_ASYNC_CLIENT = httpx.AsyncClient
-## The backend's fixed loopback port and the probe's success status.
+# The backend's fixed loopback port and the probe's success status.
 ATTACH_PORT = 8000
 HTTP_OK = 200
 TEST_CAPABILITY_RECORD = CapabilityRecord(
