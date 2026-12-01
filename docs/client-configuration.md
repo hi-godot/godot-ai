@@ -151,7 +151,12 @@ Per-strategy command rendering (`CommandShape` docs in `_base.gd`):
   are parsed fully, including a flow list Hermes' ruamel.yaml wrapped across
   lines, but only the exact one-line form Configure writes reads CONFIGURED,
   so automatic paths never rewrite a reformatted entry (#1258). An entry the
-  parser cannot read safely is ERROR and Configure refuses to write it.
+  parser cannot read safely is ERROR and Configure refuses to write it. A
+  UTF-8 BOM and each retained line's own line ending are kept. Writes also
+  refuse files with `...` or several YAML documents, a tagged or anchored
+  key in our entry, an anchor defined in our entry (Remove too), or a
+  keep-chomping block scalar (`|+`) in our entry when keys would be added or
+  dropped.
 - **JSON, typeless** — Antigravity, Pi Agent, Oh My Pi: FLAT `command`/`args`/
   `env` with no `type` discriminator; transport is inferred from key presence
   (`command` vs `url`), so `url`, `headers`, and any leftover `type` key

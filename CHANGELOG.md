@@ -34,8 +34,9 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   entry and keep every other server entry, comment and setting in the file
   byte-for-byte, so block lists, nested maps, inline comments and `|` text in
   other entries survive too. A wrapped `godot-ai` entry shows as needing
-  Configure rather than as configured, and an entry the plugin cannot read
-  safely is reported as an error and left untouched
+  Configure rather than as configured. A `godot-ai` entry the plugin cannot
+  read safely is reported as an error, and Configure refuses to write the
+  file; Remove can still delete that entry's lines
   ([#1258](https://github.com/hi-godot/godot-ai/issues/1258)).
 
 ### Changed

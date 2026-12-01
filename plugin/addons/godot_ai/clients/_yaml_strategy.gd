@@ -82,7 +82,13 @@ static func configure(
 	# Preserve existing entry's user-mutable keys; force the transport keys.
 	var existing: Variant = target["data"] if bool(target["found"]) else null
 	var new_entry := build_entry(client, server_url, existing, launch)
-	var out := _splice_entry(doc, server_name, target, new_entry)
+	var reshape_error := _reshape_error(doc, target, new_entry)
+	if not reshape_error.is_empty():
+		return {
+			"status": "error",
+			"message": "Refusing to overwrite %s: %s. Edit that entry by hand, then re-run Configure." % [read_path, reshape_error],
+		}
+	var out := String(read["bom"]) + _splice_entry(doc, server_name, target, new_entry)
 	if not McpAtomicWrite.write(path, out):
 		return {"status": "error", "message": "Cannot write to %s" % path}
 	return {"status": "ok", "message": McpClient.configured_message(client, server_url)}
@@ -169,9 +175,9 @@ static func remove(client: McpClient, server_name: String) -> Dictionary:
 	var doc := _scan_document(String(read["data"]))
 	if doc.has("error"):
 		return {"status": "error", "message": "Refusing to rewrite %s: %s." % [path, doc["error"]]}
-	var duplicates: Dictionary = doc["duplicates"]
-	if duplicates.has(server_name):
-		return {"status": "error", "message": "Refusing to rewrite %s: mcp_servers lists %s more than once." % [path, server_name]}
+	var span_error := _span_error(doc, server_name)
+	if not span_error.is_empty():
+		return {"status": "error", "message": "Refusing to rewrite %s: %s." % [path, span_error]}
 	var entries: Dictionary = doc["entries"]
 	if not entries.has(server_name):
 		return {"status": "ok", "message": "%s configuration removed" % client.display_name}
@@ -181,7 +187,7 @@ static func remove(client: McpClient, server_name: String) -> Dictionary:
 	var lines: PackedStringArray = doc["lines"]
 	var kept := lines.slice(0, int(span["start"]))
 	kept.append_array(lines.slice(int(span["end"])))
-	var out := "\n".join(kept)
+	var out := String(read["bom"]) + "\n".join(kept)
 	if not McpAtomicWrite.write(path, out):
 		return {"status": "error", "message": "Cannot write to %s" % path}
 	return {"status": "ok", "message": "%s configuration removed" % client.display_name}
@@ -315,13 +321,17 @@ static func _arrays_equal(left: Variant, right: Variant) -> bool:
 ##   crlf         — true when the file's lines end in "\r\n"
 ##   header_idx   — the `mcp_servers:` line, -1 when the file has none
 ##   header_inline_empty — true for `mcp_servers: {}`, `null` or `~`
+##   header_token — that empty-value token, when header_inline_empty
 ##   entry_indent — indent of the server entries, -1 when there are none
-##   insert_idx   — where a new entry goes: right after the block's last
-##                  content line (or right after the header when empty)
+##   insert_idx   — where a new entry goes: after the block's last content
+##                  line and the blank lines following it (or right after
+##                  the header when empty)
 ##   entries      — name -> {"start", "end"} (end exclusive, stopping right
 ##                  after the entry's last content line)
 ##   duplicates   — names listed more than once
-## plus "error" when the block itself cannot be edited safely. An entry's
+##   propertied   — names whose key carries a tag or anchor
+## plus "error" when the file or the block cannot be edited safely (several
+## YAML documents, a tagged or inline mcp_servers, ...). An entry's
 ## span is every following line indented deeper than its header (and a
 ## compact `- item` list at the header's own indent), so a value wrapped
 ## across lines or a block scalar always stays inside its entry.
@@ -342,7 +352,12 @@ static func _scan_document(text: String) -> Dictionary:
 		"insert_idx": -1,
 		"entries": {},
 		"duplicates": {},
+		"propertied": {},
 	}
+	var marker_error := _document_marker_error(norm)
+	if not marker_error.is_empty():
+		doc["error"] = marker_error
+		return doc
 	var header_idx := -1
 	for i in range(norm.size()):
 		if _indent_of(norm[i]) != 0 or _is_blank_or_comment(norm[i]):
@@ -350,6 +365,9 @@ static func _scan_document(text: String) -> Dictionary:
 		var kv := _split_key(norm[i])
 		if kv.is_empty() or String(kv["key"]) != SERVERS_KEY:
 			continue
+		if bool(kv["props"]):
+			doc["error"] = "the mcp_servers key on line %d carries a tag or anchor" % (i + 1)
+			return doc
 		if header_idx >= 0:
 			doc["error"] = "it has more than one top-level mcp_servers key"
 			return doc
@@ -367,6 +385,7 @@ static func _scan_document(text: String) -> Dictionary:
 		header_value = header_value.substr(0, comment_at).strip_edges()
 	if header_value in ["{}", "null", "Null", "NULL", "~"]:
 		doc["header_inline_empty"] = true
+		doc["header_token"] = header_value
 		return doc
 	if not header_value.is_empty():
 		doc["error"] = "mcp_servers is written inline on line %d; only a block mapping can be edited safely" % (header_idx + 1)
@@ -391,6 +410,7 @@ static func _scan_document(text: String) -> Dictionary:
 	doc["entry_indent"] = entry_indent
 	var entries: Dictionary = doc["entries"]
 	var duplicates: Dictionary = doc["duplicates"]
+	var propertied: Dictionary = doc["propertied"]
 	var i := probe
 	while i < norm.size():
 		## Comment-only lines between entries carry no structure; they stay
@@ -407,13 +427,46 @@ static func _scan_document(text: String) -> Dictionary:
 			return doc
 		var end := _node_end(norm, i, entry_indent)
 		var name := String(kv["key"])
+		if bool(kv["props"]):
+			propertied[name] = true
 		if entries.has(name):
 			duplicates[name] = true
 		else:
 			entries[name] = {"start": i, "end": end}
 		doc["insert_idx"] = end
 		i = end
+	## A new entry goes after the blank lines that follow the last entry (but
+	## before any comment): those blank lines can be the tail of a keep-
+	## chomping block scalar (`|+`), whose value an entry above them would cut
+	## short. The file's final empty segment (its trailing newline) stays last.
+	var insert_idx := int(doc["insert_idx"])
+	while insert_idx < norm.size() - 1 and norm[insert_idx].strip_edges().is_empty():
+		insert_idx += 1
+	doc["insert_idx"] = insert_idx
 	return doc
+
+
+## Non-empty when the file is not one plain YAML document: a `...` document
+## end, or a `---` after content (a second document). The splice could land
+## in the wrong document, so writes refuse. A single leading `---` is fine.
+static func _document_marker_error(norm: PackedStringArray) -> String:
+	var seen_content := false
+	for i in range(norm.size()):
+		var line := norm[i]
+		if _is_blank_or_comment(line):
+			continue
+		var is_start := line == "---" or line.begins_with("--- ") or line.begins_with("---\t")
+		var is_end := line == "..." or line.begins_with("... ") or line.begins_with("...\t")
+		if is_end:
+			return "it has a YAML document end marker (`...`) on line %d" % (i + 1)
+		if is_start:
+			if seen_content:
+				return "it holds more than one YAML document (`---` on line %d)" % (i + 1)
+			if not _is_blank_or_comment(line.substr(3)):
+				return "its `---` document marker on line %d carries content" % (i + 1)
+			continue
+		seen_content = true
+	return ""
 
 
 ## Index just past the last content line that belongs to the node whose key
@@ -447,15 +500,33 @@ static func _node_end(lines: PackedStringArray, start: int, indent: int, dash_si
 	return last + 1
 
 
-## Split a block-mapping line into {"key", "rest"} — the key unquoted, `rest`
-## everything after its `:`. Returns {} for anything that is not an implicit
-## `key:` line (list items, complex keys, flow collections, comments). The
-## colon must be followed by whitespace or end the line, so a Windows path or
-## URL inside a wrapped value never reads as a key.
+## Split a block-mapping line into {"key", "rest", "props"} — the key
+## unquoted, `rest` everything after its `:` (a suffix of `line`, trailing
+## whitespace included: it can be an escaped space before a line fold), and
+## `props` true when a tag, anchor or alias (`!!str url:`, `&a command:`)
+## preceded the key — `key` is then the name after it, which callers that
+## must know a key's identity refuse rather than guess. Returns {} for
+## anything that is not an implicit `key:` line (list items, complex keys,
+## flow collections, comments). The colon must be followed by whitespace or
+## end the line, so a Windows path or URL inside a wrapped value never reads
+## as a key.
 static func _split_key(line: String) -> Dictionary:
-	var s := line.strip_edges()
-	if s.is_empty() or s.begins_with("#") or s == "-" or s.begins_with("- ") or s == "?" or s.begins_with("? "):
+	var stripped := line.strip_edges()
+	if stripped.is_empty() or stripped.begins_with("#") or stripped == "-" or stripped.begins_with("- "):
 		return {}
+	if stripped == "?" or stripped.begins_with("? "):
+		return {}
+	var s := line.strip_edges(true, false)
+	var props := false
+	while s.begins_with("!") or s.begins_with("&") or s.begins_with("*"):
+		props = true
+		var cut := s.find(" ")
+		var tab := s.find("\t")
+		if tab >= 0 and (cut < 0 or tab < cut):
+			cut = tab
+		if cut < 0:
+			return {}
+		s = s.substr(cut).strip_edges(true, false)
 	if s.begins_with("[") or s.begins_with("{"):
 		return {}
 	var key := ""
@@ -484,7 +555,7 @@ static func _split_key(line: String) -> Dictionary:
 		key = s.substr(0, colon).strip_edges()
 	if colon + 1 < s.length() and s[colon + 1] != " " and s[colon + 1] != "\t":
 		return {}
-	return {"key": key, "rest": s.substr(colon + 1)}
+	return {"key": key, "rest": s.substr(colon + 1), "props": props}
 
 
 ## Index of the quote closing the quoted scalar that opens `s`, or -1 when it
@@ -536,20 +607,70 @@ static func _owned_keys(client: McpClient) -> PackedStringArray:
 	return keys
 
 
-## Find and parse our entry. Returns {"found": false} when absent, the
-## `_parse_own_entry` result plus {"found": true, "start", "end"} when
-## present, or {"error"} when it is listed twice or cannot be parsed safely.
-static func _own_entry(doc: Dictionary, server_name: String, owned_keys: PackedStringArray) -> Dictionary:
+## Non-empty when our entry's span cannot be rewritten or removed safely,
+## whatever its values: it is listed twice, its key carries a tag or anchor,
+## or the span defines an anchor (`&name`) that a line elsewhere may alias —
+## dropping or rewriting the span would leave that alias dangling.
+static func _span_error(doc: Dictionary, server_name: String) -> String:
 	var duplicates: Dictionary = doc["duplicates"]
 	if duplicates.has(server_name):
-		return {"error": "mcp_servers lists %s more than once" % server_name}
+		return "mcp_servers lists %s more than once" % server_name
+	var propertied: Dictionary = doc["propertied"]
+	if propertied.has(server_name):
+		return "the %s entry's key carries a tag or anchor" % server_name
+	var entries: Dictionary = doc["entries"]
+	if not entries.has(server_name):
+		return ""
+	var span: Dictionary = entries[server_name]
+	var norm: PackedStringArray = doc["norm"]
+	for i in range(int(span["start"]), int(span["end"])):
+		if _line_defines_anchor(norm[i]):
+			return "%s defines a YAML anchor (`&name`) on line %d that other entries may alias" % [server_name, i + 1]
+	return ""
+
+
+## Conservative: true when `line` has an `&` that starts a token outside
+## quotes and comments. A false positive (say `a &b` inside a plain value or
+## a block scalar) only makes the write refuse, never corrupts the file.
+static func _line_defines_anchor(line: String) -> bool:
+	var quote := ""
+	var i := 0
+	while i < line.length():
+		var c := line[i]
+		if not quote.is_empty():
+			if quote == "\"" and c == "\\":
+				i += 2
+				continue
+			if c == quote:
+				quote = ""
+			i += 1
+			continue
+		var at_token_start := i == 0 or line[i - 1] in [" ", "\t", "[", "{", ","]
+		if c == "#" and at_token_start:
+			return false
+		if (c == "\"" or c == "'") and at_token_start:
+			quote = c
+		elif c == "&" and at_token_start and i + 1 < line.length() and not (line[i + 1] in [" ", "\t", "&"]):
+			return true
+		i += 1
+	return false
+
+
+## Find and parse our entry. Returns {"found": false} when absent, the
+## `_parse_own_entry` result plus {"found": true, "start", "end"} when
+## present, or {"error"} when `_span_error` objects or it cannot be parsed
+## safely.
+static func _own_entry(doc: Dictionary, server_name: String, owned_keys: PackedStringArray) -> Dictionary:
+	var span_error := _span_error(doc, server_name)
+	if not span_error.is_empty():
+		return {"error": span_error}
 	var entries: Dictionary = doc["entries"]
 	if not entries.has(server_name):
 		return {"found": false}
 	var span: Dictionary = entries[server_name]
 	var start := int(span["start"])
 	var end := int(span["end"])
-	var parsed := _parse_own_entry(doc["norm"], start, end, owned_keys)
+	var parsed := _parse_own_entry(doc["norm"], doc["lines"], start, end, owned_keys)
 	if parsed.has("error"):
 		return parsed
 	parsed["found"] = true
@@ -565,12 +686,15 @@ static func _own_entry(doc: Dictionary, server_name: String, owned_keys: PackedS
 ##   leading    — key -> blank/comment lines directly above that key
 ##   trailing   — blank/comment lines after the last key inside the span
 ## or {"error"} for anything that cannot be split into keys or whose owned
-## values cannot be parsed. Errors name lines and keys, never values: an
-## entry may carry credentials.
-static func _parse_own_entry(norm: PackedStringArray, start: int, end: int, owned_keys: PackedStringArray) -> Dictionary:
-	var header := norm[start]
-	var entry_indent := _indent_of(header)
-	var header_kv := _split_key(header)
+## values cannot be parsed. Parsing reads `norm`; everything kept verbatim
+## (header, RawLines, leading/trailing lines) comes from `raw`, so a retained
+## line keeps its own line ending. Errors name lines and keys, never values:
+## an entry may carry credentials.
+static func _parse_own_entry(
+	norm: PackedStringArray, raw: PackedStringArray, start: int, end: int, owned_keys: PackedStringArray
+) -> Dictionary:
+	var entry_indent := _indent_of(norm[start])
+	var header_kv := _split_key(norm[start])
 	if header_kv.is_empty() or not _is_blank_or_comment(String(header_kv["rest"])):
 		return {"error": _line_error(start, "the entry is not a block mapping (inline values, anchors and tags are not supported)")}
 	var data: Dictionary = {}
@@ -581,7 +705,7 @@ static func _parse_own_entry(norm: PackedStringArray, start: int, end: int, owne
 	while i < end:
 		var line := norm[i]
 		if _is_blank_or_comment(line):
-			pending.append(line)
+			pending.append(raw[i])
 			i += 1
 			continue
 		var indent := _indent_of(line)
@@ -592,6 +716,8 @@ static func _parse_own_entry(norm: PackedStringArray, start: int, end: int, owne
 		var kv := _split_key(line)
 		if kv.is_empty():
 			return {"error": _line_error(i, "expected a `key: value` line")}
+		if bool(kv["props"]):
+			return {"error": _line_error(i, "tagged, anchored or aliased keys are not supported")}
 		var key := String(kv["key"])
 		if key == "<<":
 			return {"error": _line_error(i, "merge keys are not supported")}
@@ -607,10 +733,10 @@ static func _parse_own_entry(norm: PackedStringArray, start: int, end: int, owne
 				return {"error": _line_error(i, "key `%s`: %s" % [key, parsed["error"]])}
 			data[key] = parsed["value"]
 		else:
-			data[key] = RawLines.new(norm.slice(i, key_end))
+			data[key] = RawLines.new(raw.slice(i, key_end))
 		i = key_end
 	return {
-		"header": header,
+		"header": raw[start],
 		"key_indent": key_indent if key_indent >= 0 else entry_indent + INDENT.length(),
 		"data": data,
 		"leading": leading,
@@ -622,15 +748,22 @@ static func _line_error(idx: int, message: String) -> String:
 	return "line %d: %s" % [idx + 1, message]
 
 
+## The line-ending suffix for lines this strategy generates: "\r" for a CRLF
+## file (lines are joined with "\n"), "" otherwise.
+static func _eol(doc: Dictionary) -> String:
+	return "\r" if bool(doc["crlf"]) else ""
+
+
 ## True when re-rendering the parsed entry reproduces its lines exactly —
 ## i.e. the entry is in the form Configure writes (modulo user keys, which
 ## are kept verbatim). A value wrapped across lines, a quoting style or an
 ## inline comment on an owned key makes it false.
 static func _entry_round_trips(doc: Dictionary, target: Dictionary) -> bool:
-	var norm: PackedStringArray = doc["norm"]
-	var original := norm.slice(int(target["start"]), int(target["end"]))
+	var lines: PackedStringArray = doc["lines"]
+	var original := lines.slice(int(target["start"]), int(target["end"]))
 	var rendered := _render_entry(
-		String(target["header"]), int(target["key_indent"]), target["data"], target["leading"], target["trailing"]
+		String(target["header"]), int(target["key_indent"]), target["data"], target["leading"], target["trailing"],
+		_eol(doc)
 	)
 	return rendered == original
 
@@ -645,41 +778,77 @@ static func _parsed_values(entry: Dictionary) -> Dictionary:
 	return out
 
 
+## Non-empty when rebuilding our existing entry would move retained lines
+## relative to its values: a keep-chomping block scalar (`|+`, `>2+`) owns
+## the blank lines after it, and dropping or adding a key can shift those
+## lines onto another key. Refused rather than modelled.
+static func _reshape_error(doc: Dictionary, target: Dictionary, new_entry: Dictionary) -> String:
+	if not bool(target["found"]):
+		return ""
+	var old_keys: Array = (target["data"] as Dictionary).keys()
+	var new_keys: Array = new_entry.keys()
+	if old_keys == new_keys:
+		return ""
+	var norm: PackedStringArray = doc["norm"]
+	for i in range(int(target["start"]), int(target["end"])):
+		if _line_opens_keep_scalar(norm[i]):
+			return "line %d: a keep-chomping block scalar (`|+`) in the entry would change when keys are added or dropped" % (i + 1)
+	return ""
+
+
+## True when `line` ends in a keep-chomping block scalar indicator (`|+`,
+## `>+`, `|2+`, `>+1`, optionally followed by a comment).
+static func _line_opens_keep_scalar(line: String) -> bool:
+	var body := line.strip_edges()
+	var comment_at := body.find(" #")
+	if comment_at >= 0:
+		body = body.substr(0, comment_at).strip_edges()
+	var space := maxi(body.rfind(" "), body.rfind("\t"))
+	var token := body.substr(space + 1)
+	if token.length() < 2 or token.length() > 3 or not (token.begins_with("|") or token.begins_with(">")):
+		return false
+	if not token.contains("+"):
+		return false
+	for k in range(1, token.length()):
+		if not (token[k] == "+" or token[k].is_valid_int()):
+			return false
+	return true
+
+
 ## Replace our entry's line span with `new_entry` (or insert it at the end of
 ## the block, or append a new block) and return the file text. Every line
-## outside our entry's span is copied verbatim.
+## outside our entry's span is copied verbatim; generated lines take the
+## file's line ending.
 static func _splice_entry(doc: Dictionary, server_name: String, target: Dictionary, new_entry: Dictionary) -> String:
 	var lines: PackedStringArray = doc["lines"]
-	var crlf := bool(doc["crlf"])
+	var eol := _eol(doc)
 	var rendered := PackedStringArray()
 	if bool(target["found"]):
 		var carried := _carry_orphan_comments(
 			(target["data"] as Dictionary).keys(), new_entry, target["leading"], target["trailing"]
 		)
 		rendered = _render_entry(
-			String(target["header"]), int(target["key_indent"]), new_entry, carried["leading"], carried["trailing"]
+			String(target["header"]), int(target["key_indent"]), new_entry, carried["leading"], carried["trailing"], eol
 		)
 	else:
 		var entry_indent := int(doc["entry_indent"])
 		if entry_indent <= 0:
 			entry_indent = INDENT.length()
 		rendered = _render_entry(
-			" ".repeat(entry_indent) + "%s:" % server_name, entry_indent + INDENT.length(), new_entry, {}, PackedStringArray()
+			" ".repeat(entry_indent) + "%s:" % server_name + eol, entry_indent + INDENT.length(),
+			new_entry, {}, PackedStringArray(), eol
 		)
-	var eol := "\r" if crlf else ""
-	if crlf:
-		for k in range(rendered.size()):
-			rendered[k] = rendered[k] + eol
 
 	var out := PackedStringArray()
 	var header_idx := int(doc["header_idx"])
 	if header_idx < 0:
 		# No mcp_servers block yet — append one after the existing content.
+		# The existing lines stay as they are (trailing blank lines can belong
+		# to a keep-chomping block scalar); only a missing final newline is
+		# supplied. The file's final empty segment is where the block starts.
 		out = lines.duplicate()
-		while out.size() > 0 and out[out.size() - 1].strip_edges().is_empty():
+		if out.size() > 0 and out[out.size() - 1].is_empty():
 			out.remove_at(out.size() - 1)
-		if out.size() > 0:
-			out.append(eol)
 		out.append(SERVERS_KEY + ":" + eol)
 		out.append_array(rendered)
 		return "\n".join(out) + "\n"
@@ -691,10 +860,21 @@ static func _splice_entry(doc: Dictionary, server_name: String, target: Dictiona
 	var insert_idx := int(doc["insert_idx"])
 	out = lines.slice(0, insert_idx)
 	if bool(doc["header_inline_empty"]):
-		out[header_idx] = SERVERS_KEY + ":" + eol
+		out[header_idx] = _without_empty_token(lines[header_idx], String(doc["header_token"]))
 	out.append_array(rendered)
 	out.append_array(lines.slice(insert_idx))
 	return "\n".join(out)
+
+
+## `mcp_servers: {}  # note` (raw line, line ending included) with only the
+## empty-value token removed, so the key, the comment and the ending survive.
+static func _without_empty_token(raw_line: String, token: String) -> String:
+	var ending := "\r" if raw_line.ends_with("\r") else ""
+	var line := raw_line.trim_suffix("\r")
+	var rest := String(_split_key(line)["rest"])
+	var prefix := line.substr(0, line.length() - rest.length())
+	var after := rest.strip_edges(true, false).substr(token.length())
+	return prefix + after + ending
 
 
 ## Comment and blank lines that sat above a key the rebuild dropped (a legacy
@@ -734,9 +914,16 @@ static func _emit_entry(name: String, data: Dictionary) -> PackedStringArray:
 ## Render an entry: the header line, then each key — preceded by its leading
 ## comment lines — as its original lines (RawLines) or freshly emitted at
 ## `key_indent`: scalars through `emit_scalar`, arrays (the command entry's
-## `args`) in flow style on one line, dictionaries as nested blocks.
+## `args`) in flow style on one line, dictionaries as nested blocks. `eol` is
+## appended to emitted lines only; the header and retained lines are used as
+## given (with their own endings).
 static func _render_entry(
-	header: String, key_indent: int, data: Dictionary, leading: Dictionary, trailing: PackedStringArray
+	header: String,
+	key_indent: int,
+	data: Dictionary,
+	leading: Dictionary,
+	trailing: PackedStringArray,
+	eol: String = "",
 ) -> PackedStringArray:
 	var lines := PackedStringArray()
 	lines.append(header)
@@ -748,7 +935,8 @@ static func _render_entry(
 		if val is RawLines:
 			lines.append_array((val as RawLines).lines)
 		else:
-			lines.append_array(_emit_key(pad, String(key), val))
+			for emitted in _emit_key(pad, String(key), val):
+				lines.append(emitted + eol)
 	lines.append_array(trailing)
 	return lines
 
@@ -809,7 +997,9 @@ static func _parse_block_list(norm: PackedStringArray, first: int, key_end: int)
 		if _indent_of(line) != list_indent or not (stripped == "-" or stripped.begins_with("- ")):
 			return {"error": "expected a `- item` line"}
 		var item_end := mini(_node_end(norm, i, list_indent, false), key_end)
-		var item_text := stripped.substr(1)
+		## Untrimmed on the right: a trailing escaped space (`\ `) before a
+		## line fold is part of the value.
+		var item_text := line.strip_edges(true, false).substr(1)
 		for j in range(i + 1, item_end):
 			item_text += "\n" + norm[j]
 		var parsed := _parse_inline_value(item_text)
@@ -1165,17 +1355,27 @@ static func coerce_scalar(s: String) -> Variant:
 	return t
 
 
-## Returns {"ok": true, "data": String} when the file is absent or readable,
-## and {"ok": false, "error": String} when unreadable. Callers must NOT fall
-## back to an empty string on the error path — doing so blows away the user's
-## other config.yaml entries on the next write.
+## Returns {"ok": true, "data": String, "bom": String} when the file is absent
+## or readable, and {"ok": false, "error": String} when unreadable. Callers
+## must NOT fall back to an empty string on the error path — doing so blows
+## away the user's other config.yaml entries on the next write.
+##
+## Read bytes, not `get_as_text()`: Godot's UTF-8 decoder silently drops a
+## leading BOM, and a rewrite would then strip it from the user's file. `data`
+## never carries the BOM (it would hide the first line's key); `bom` is the
+## U+FEFF prefix writers put back in front of the spliced text, or "".
 static func _read(path: String) -> Dictionary:
 	if not FileAccess.file_exists(path):
-		return {"ok": true, "data": ""}
+		return {"ok": true, "data": "", "bom": ""}
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
 		var err := FileAccess.get_open_error()
 		return {"ok": false, "error": "could not open for reading (%s)" % error_string(err)}
-	var t := f.get_as_text()
+	var buf := f.get_buffer(f.get_length())
 	f.close()
-	return {"ok": true, "data": t}
+	var had_bom := buf.size() >= 3 and buf[0] == 0xEF and buf[1] == 0xBB and buf[2] == 0xBF
+	var t := buf.get_string_from_utf8()
+	var bom_char := String.chr(0xFEFF)
+	if t.begins_with(bom_char):
+		t = t.substr(1)
+	return {"ok": true, "data": t, "bom": bom_char if had_bom else ""}
