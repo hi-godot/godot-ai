@@ -198,6 +198,13 @@ died refusing to start, and the report says why). The report is quoted,
 bounded and never interpreted. When the HTTP port is held and a capability
 record exists for it but does not authenticate the occupant, the block names
 the reason (a probe timeout, a different instance, a non-godot-ai listener).
+When no readable record exists on Windows, the block checks whether an
+MSIX-packaged client's redirected copy exists under
+`%LOCALAPPDATA%\Packages\*\LocalCache\Local\godot-ai\capabilities` and, if
+so, names the package and sets the wording-only `packaged_client_record`
+hint. That check lists directories only and follows no link. It never opens
+the file, and it grants no transport or replacement authority
+([port-conflicts.md](port-conflicts.md#windows-a-packaged-ai-client-hides-the-record)).
 
 The Python server owns the private record and a per-port launch claim. HTTP,
 status, and lease routes require the HTTP bearer. The editor WebSocket stays on
