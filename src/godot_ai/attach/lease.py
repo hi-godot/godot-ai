@@ -12,7 +12,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
-from godot_ai.attach.ensure import LOOPBACK_TLS
+from godot_ai.attach._tls import LOOPBACK_TLS
 from godot_ai.transport.capability import validate_capability
 
 DEFAULT_LEASE_TTL_SECONDS = 30.0
