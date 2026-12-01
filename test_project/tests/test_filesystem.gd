@@ -403,6 +403,74 @@ func test_scan_tracking_observes_until_sources_changed_and_detaches() -> void:
 	assert_true(cleared, "teardown drops the owned tracker")
 
 
+func test_scan_tracking_ignores_unregistered_tree_connections() -> void:
+	## Test and stub McpConnection nodes added to the scene tree and freed
+	## without teardown() must neither hijack the live tracker nor attach extra
+	## sources_changed listeners to EditorFileSystem.
+	var parent := EditorInterface.get_base_control()
+	if parent == null:
+		skip("No base control available for scene-tree connection test")
+		return
+	var live := McpConnection._scan_tracker
+	var editor_fs := EditorInterface.get_resource_filesystem()
+	var editor_listeners_before := editor_fs.sources_changed.get_connections().size()
+	var efs := _FakeScanFilesystem.new()
+	var owner_conn := McpConnection.new()
+	owner_conn._start_scan_tracking(efs)
+	var active_tracker := McpConnection._scan_tracker
+
+	var stub_conn := McpConnection.new()
+	stub_conn.connect_blocked = true
+	parent.add_child(stub_conn)
+	var editor_listeners_while_mounted := editor_fs.sources_changed.get_connections().size()
+	var tracker_while_mounted := McpConnection._scan_tracker
+	parent.remove_child(stub_conn)
+	stub_conn.free()
+
+	var tracker_after_free := McpConnection._scan_tracker
+	efs.scanning = true
+	var holding_scan := McpConnection.observe_scan(efs)
+	efs.scanning = false
+	var holding_gap := McpConnection.observe_scan(efs)
+	efs.sources_changed.emit(false)
+	var released := not McpConnection.observe_scan(efs)
+	owner_conn.teardown()
+	McpConnection._scan_tracker = live
+	owner_conn.free()
+
+	assert_eq(
+		editor_listeners_while_mounted,
+		editor_listeners_before,
+		"adding a non-plugin connection to the tree must not attach sources_changed",
+	)
+	assert_eq(
+		tracker_while_mounted,
+		active_tracker,
+		"adding a non-plugin connection to the tree must not overwrite _scan_tracker",
+	)
+	assert_eq(
+		tracker_after_free,
+		active_tracker,
+		"freeing a non-plugin connection without teardown must leave _scan_tracker intact",
+	)
+	assert_true(holding_scan, "live tracker still observes scan start")
+	assert_true(holding_gap, "live tracker still holds post-scan gap")
+	assert_true(released, "live tracker still releases on sources_changed")
+
+
+func test_scan_tracking_predelete_clears_owned_tracker_without_teardown() -> void:
+	var live := McpConnection._scan_tracker
+	var efs := _FakeScanFilesystem.new()
+	var conn := McpConnection.new()
+	conn._start_scan_tracking(efs)
+	conn.free()
+	var cleared := McpConnection._scan_tracker == null
+	var listeners := efs.sources_changed.get_connections().size()
+	McpConnection._scan_tracker = live
+	assert_true(cleared, "freeing a tracking connection without teardown clears _scan_tracker")
+	assert_eq(listeners, 0, "freeing a tracking connection disconnects its scan listener")
+
+
 func test_scan_tracker_holds_scan_that_ran_between_observations() -> void:
 	var tracker := McpConnection.ScanSettleTracker.new(1)
 	assert_true(tracker.is_holding(false, false, 2, 0), "new root without sources_changed is held")

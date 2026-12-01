@@ -110,13 +110,17 @@ var _packet_spillover_total := 0
 func _ready() -> void:
 	_session_id = _make_session_id(ProjectSettings.globalize_path("res://"))
 	_configure_peer_buffers(_peer)
-	_start_scan_tracking(EditorInterface.get_resource_filesystem())
 	if connect_blocked:
 		_log_blocked_notice_once()
 		set_process(false)
 		return
 	_connect_to_server()
 	_hook_editor_signals()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		_stop_scan_tracking()
 
 
 func _process(delta: float) -> void:
@@ -1173,11 +1177,19 @@ class ScanSettleTracker extends RefCounted:
 		_observed = scanning
 
 
-## The tree-resident connection owns the tracker and its signal connection from
-## _ready() to teardown(). The static pointer serves static readiness callers.
+## The plugin-owned connection owns the tracker and its signal connection from
+## start_scan_tracking() to teardown() (or predelete). The static pointer serves
+## static readiness callers.
 static var _scan_tracker: ScanSettleTracker = null
 var _owned_scan_tracker: ScanSettleTracker = null
 var _scan_filesystem: Object = null
+
+
+## Start filesystem scan tracking for the plugin-owned connection. Test and
+## stub McpConnection nodes added to the tree do not opt into this, so freeing
+## them cannot hijack or orphan the live editor's readiness tracker.
+func start_scan_tracking() -> void:
+	_start_scan_tracking(EditorInterface.get_resource_filesystem())
 
 
 ## `filesystem` is untyped so tests can inject a duck-typed EditorFileSystem.
@@ -1191,11 +1203,10 @@ func _start_scan_tracking(filesystem: Object) -> void:
 
 
 func _stop_scan_tracking() -> void:
-	if _scan_filesystem == null:
-		return
-	if _scan_filesystem.sources_changed.is_connected(_on_scan_sources_changed):
-		_scan_filesystem.sources_changed.disconnect(_on_scan_sources_changed)
-	if _scan_tracker == _owned_scan_tracker:
+	if _scan_filesystem != null and is_instance_valid(_scan_filesystem):
+		if _scan_filesystem.sources_changed.is_connected(_on_scan_sources_changed):
+			_scan_filesystem.sources_changed.disconnect(_on_scan_sources_changed)
+	if _owned_scan_tracker != null and _scan_tracker == _owned_scan_tracker:
 		_scan_tracker = null
 	_owned_scan_tracker = null
 	_scan_filesystem = null
