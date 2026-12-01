@@ -125,8 +125,10 @@ separate process-control action.
 
 After five recovery attempts, another loss stays blocked until Restart. A
 server that holds `READY` for 60 seconds earns a fresh budget on its next loss.
-A failed recovery probe can leave the lifecycle blocked immediately; the five
-delays limit repeated disconnects, not retries of a single failed probe.
+A definitive failed probe still leaves the lifecycle blocked immediately: for
+repeated endpoint losses the five delays bound successive disconnects rather
+than retrying a single failed probe, except when the probe leaves the occupant
+unproven as described below.
 
 The same budget bounds a start probe whose occupant is unproven: a
 godot-ai capability record names the port, yet the status probe through it did
