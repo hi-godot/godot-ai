@@ -96,15 +96,17 @@ The lookup has limits, so a different heading does not rule this cause out:
 it examines at most the first 4096 folders under `Packages`, and a port held by
 a Godot AI 3.x server shows the pre-v4 message instead. Conversely, a matching
 copy is a clue, not proof: a stale copy can remain while an unrelated process
-holds the port. Check the occupant before applying the fix, for example with
-`netstat -ano | findstr :8000` and the PID it prints in Task Manager.
+holds the port. Check the occupant before applying the fix: in PowerShell,
+`Get-NetTCPConnection -LocalPort 8000 -State Listen` lists only the listener
+on local port 8000, and its `OwningProcess` is the PID to look up in Task
+Manager.
 
 **Fix.**
 
 1. Quit the packaged AI client, then wait until nothing listens on the port
-   the dock names (for port 8000, `netstat -ano | findstr :8000` prints
-   nothing). Its server can outlive the client briefly while its idle grace
-   period runs out.
+   the dock names (for port 8000, `Get-NetTCPConnection -LocalPort 8000 -State
+   Listen` reports that no matching connection exists). Its server can outlive the client briefly
+   while its idle grace period runs out.
 2. Make sure `%LOCALAPPDATA%\godot-ai` exists. Starting Godot normally once
    with the plugin enabled, before the client, creates it; you can also
    create the empty folder yourself.
