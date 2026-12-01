@@ -369,3 +369,216 @@ func test_loadable_still_rejects_res_traversal() -> void:
 
 func test_loadable_rejects_unknown_scheme() -> void:
 	assert_false(McpPathValidator.validate_loadable_path("/etc/passwd").is_empty())
+
+
+# ----- reads and writes through links (#1305) -----
+
+const FilesystemHandler := preload("res://addons/godot_ai/handlers/filesystem_handler.gd")
+const SceneHandler := preload("res://addons/godot_ai/handlers/scene_handler.gd")
+const ScriptHandler := preload("res://addons/godot_ai/handlers/script_handler.gd")
+const ShaderHandler := preload("res://addons/godot_ai/handlers/shader_handler.gd")
+const ResourceHandler := preload("res://addons/godot_ai/handlers/resource_handler.gd")
+const VisualShaderHandler := preload("res://addons/godot_ai/handlers/visual_shader_handler.gd")
+const _LINK_PATH := "res://_mcp_link_probe"
+const _FILE_LINK_PATH := "res://_mcp_link_probe_scene.tscn"
+var _link_target := ""
+
+
+func teardown() -> void:
+	_remove_link(_LINK_PATH)
+	_remove_link(_FILE_LINK_PATH)
+	if not _link_target.is_empty():
+		for file_name: String in DirAccess.get_files_at(_link_target):
+			DirAccess.remove_absolute(_link_target.path_join(file_name))
+		DirAccess.remove_absolute(_link_target)
+		_link_target = ""
+
+
+## A folder outside the project for links to point at.
+func _make_outside_dir() -> String:
+	_link_target = OS.get_user_data_dir().path_join("mcp_link_probe_target")
+	DirAccess.make_dir_recursive_absolute(_link_target)
+	return _link_target
+
+
+## Create `res://_mcp_link_probe` pointing at a folder outside the project:
+## a directory junction on Windows (no admin rights or Developer Mode needed),
+## `ln -s` elsewhere. "Created" is decided without `is_link`, which is what the
+## guard relies on, so a broken `is_link` fails these tests instead of skipping
+## them.
+func _make_dir_link() -> bool:
+	var target := _make_outside_dir()
+	var link := ProjectSettings.globalize_path(_LINK_PATH)
+	var rc := -1
+	if OS.get_name() == "Windows":
+		rc = OS.execute("cmd", ["/c", "mklink", "/J", link.replace("/", "\\"), target.replace("/", "\\")])
+	else:
+		rc = OS.execute("ln", ["-s", target, link])
+	return rc == 0 and DirAccess.dir_exists_absolute(link)
+
+
+## Remove a probe link without following it. Always attempted, even when
+## `is_link` cannot see the link. `rmdir` without /s and `rm -f` without -r
+## cannot delete a real folder's contents.
+func _remove_link(res_path: String) -> void:
+	var link := ProjectSettings.globalize_path(res_path)
+	if OS.get_name() == "Windows":
+		if DirAccess.dir_exists_absolute(link):
+			OS.execute("cmd", ["/c", "rmdir", link.replace("/", "\\")])
+	else:
+		OS.execute("rm", ["-f", link])
+
+
+func test_write_refuses_path_through_linked_directory() -> void:
+	## The #1305 reproduction: a link inside the project that points outside it
+	## passed the lexical under-root check, so writes landed outside res://.
+	if not _make_dir_link():
+		skip("could not create a symlink or junction on this platform")
+		return
+	assert_true(DirAccess.open("res://").is_link(_LINK_PATH), "is_link must see the probe link")
+	for path: String in [
+		_LINK_PATH + "/escape.txt",
+		_LINK_PATH + "/new_folder/deeper/escape.gd",
+		_LINK_PATH + "\\escape.txt",
+		"res://./_mcp_link_probe/escape.txt",
+	]:
+		var err := McpPathValidator.validate_resource_path(path, true)
+		assert_contains(err, "filesystem link", "write through the link must be refused: %s" % path)
+	assert_eq(McpPathValidator.linked_segment(_LINK_PATH + "/a/b.txt"), _LINK_PATH)
+	var wrapped: Variant = McpPathValidator.path_error(_LINK_PATH + "/escape.txt", "path", true)
+	assert_true(wrapped is Dictionary, "path_error must return an error dict for a linked write")
+
+
+func test_write_text_through_link_leaves_the_outside_folder_untouched() -> void:
+	## End to end: the real write handler, then look at the folder the link
+	## points to.
+	if not _make_dir_link():
+		skip("could not create a symlink or junction on this platform")
+		return
+	var result := FilesystemHandler.new().write_file({"path": _LINK_PATH + "/escape.txt", "content": "escaped"})
+	assert_true(result.has("error"), "write_text through a link must fail")
+	assert_eq(DirAccess.get_files_at(_link_target).size(), 0, "nothing may be written outside the project")
+
+
+## Put a file in the outside folder, so a read that escapes would return it.
+func _plant_outside_file(file_name: String, content: String) -> void:
+	var file := FileAccess.open(_link_target.path_join(file_name), FileAccess.WRITE)
+	file.store_string(content)
+	file.close()
+
+
+func test_csg_bake_refuses_a_linked_output_directory() -> void:
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		skip("An edited scene is required for a CSG bake")
+		return
+	if not _make_dir_link():
+		skip("Could not create a symlink or junction on this platform")
+		return
+	_plant_outside_file("existing.tres", "original content")
+	var shape := CSGBox3D.new()
+	track(shape)
+	root.add_child(shape, true)
+	var handler := preload("res://addons/godot_ai/handlers/csg_handler.gd").new(null)
+	for filename in ["new.res", "existing.tres"]:
+		var result := handler.bake_mesh({
+			"path": McpScenePath.from_node(shape, root),
+			"resource_path": _LINK_PATH.path_join(filename),
+		})
+		assert_is_error(result, McpErrorCodes.VALUE_OUT_OF_RANGE)
+		assert_contains(result.get("error", {}).get("message", ""), "filesystem link")
+	assert_false(FileAccess.file_exists(_link_target.path_join("new.res")))
+	assert_eq(FileAccess.get_file_as_string(_link_target.path_join("existing.tres")), "original content")
+
+
+func test_content_reads_refuse_path_through_linked_directory() -> void:
+	## The read half of #1305: read_text returned a file outside the project.
+	## Every read that hands file contents back must refuse the link.
+	if not _make_dir_link():
+		skip("could not create a symlink or junction on this platform")
+		return
+	_plant_outside_file("secret.txt", "OUTSIDE_MARKER")
+	_plant_outside_file("secret.gd", "extends Node\n# OUTSIDE_MARKER\n")
+	_plant_outside_file("secret.gdshader", "shader_type spatial;\n// OUTSIDE_MARKER\n")
+	var results: Dictionary = {
+		"read_text": FilesystemHandler.new().read_file({"path": _LINK_PATH + "/secret.txt"}),
+		"import_get": FilesystemHandler.new().import_get({"path": _LINK_PATH + "/secret.txt"}),
+		"script read": ScriptHandler.new(null).read_script({"path": _LINK_PATH + "/secret.gd"}),
+		"script outline": ScriptHandler.new(null).find_symbols({"path": _LINK_PATH + "/secret.gd"}),
+		"shader get": ShaderHandler.new().get_shader({"path": _LINK_PATH + "/secret.gdshader"}),
+		"visual shader graph": VisualShaderHandler.new().get_graph({"path": _LINK_PATH + "/secret.tres"}),
+	}
+	for op: String in results:
+		var result: Dictionary = results[op]
+		assert_true(result.has("error"), "%s through a link must fail" % op)
+		var error_info: Dictionary = result.get("error", {})
+		assert_contains(str(error_info.get("message", "")), "filesystem link", "%s must name the link refusal" % op)
+		assert_false(JSON.stringify(result).contains("OUTSIDE_MARKER"), "%s must not return the outside file" % op)
+	assert_true(McpPathValidator.read_error(_LINK_PATH + "\\secret.txt") is Dictionary, "backslash spelling must be refused too")
+
+
+func test_resource_load_refuses_json_through_a_link() -> void:
+	## Godot loads any .json as a JSON resource whose `data` is the parsed
+	## file, so resource_manage load returned outside files through a link.
+	if not _make_dir_link():
+		skip("could not create a symlink or junction on this platform")
+		return
+	_plant_outside_file("secrets.json", "{\"api_key\": \"OUTSIDE_MARKER\"}")
+	var result := ResourceHandler.new(null).load_resource({"path": _LINK_PATH + "/secrets.json"})
+	assert_true(result.has("error"), "loading JSON through a link must fail")
+	var error_info: Dictionary = result.get("error", {})
+	assert_contains(str(error_info.get("message", "")), "filesystem link", "load must name the link refusal")
+	assert_false(JSON.stringify(result).contains("OUTSIDE_MARKER"), "load must not return the outside file")
+	var inside := JSON.new()
+	inside.resource_path = "res://tests/not_linked.json"
+	assert_eq(McpPathValidator.linked_json_error(inside), null, "JSON outside any link still loads")
+
+
+func test_resource_loader_reads_still_follow_links() -> void:
+	## Only reads that return file contents refuse links. The plain validator
+	## (used before ResourceLoader loads) is unchanged, as the editor itself
+	## loads linked folders: the dev layout loads the plugin through the
+	## test_project/addons/godot_ai junction.
+	if not _make_dir_link():
+		skip("could not create a symlink or junction on this platform")
+		return
+	assert_eq(McpPathValidator.validate_resource_path(_LINK_PATH + "/escape.txt"), "")
+	assert_eq(McpPathValidator.read_error("res://_mcp_link_probe_sibling/ok.txt"), null)
+
+
+func test_write_beside_a_link_is_still_allowed() -> void:
+	## Only paths that pass through the link are refused; a sibling whose name
+	## merely starts the same way is an ordinary folder.
+	if not _make_dir_link():
+		skip("could not create a symlink or junction on this platform")
+		return
+	assert_eq(McpPathValidator.validate_resource_path("res://_mcp_link_probe_sibling/ok.gd", true), "")
+
+
+func test_mutation_callers_can_keep_their_own_link_contract() -> void:
+	## filesystem_mutation.gd refuses links itself (INVALID_PARAMS, outcome
+	## unchanged), so it validates with refuse_links = false.
+	if not _make_dir_link():
+		skip("could not create a symlink or junction on this platform")
+		return
+	assert_eq(McpPathValidator.path_error(_LINK_PATH + "/escape.txt", "path", true, false), null)
+
+
+func test_scene_create_validates_the_path_it_writes() -> void:
+	## create_scene used to validate `res://x` and then write `res://x.tscn`,
+	## so a file link named `x.tscn` slipped past the check.
+	if OS.get_name() == "Windows":
+		skip("file symlinks need Developer Mode on Windows")
+		return
+	var target := _make_outside_dir().path_join("outside.tscn")
+	var file := FileAccess.open(target, FileAccess.WRITE)
+	file.store_string("outside")
+	file.close()
+	var link := ProjectSettings.globalize_path(_FILE_LINK_PATH)
+	var rc := OS.execute("ln", ["-s", target, link])
+	if rc != 0 or not FileAccess.file_exists(link):
+		skip("could not create a file symlink on this platform")
+		return
+	var result := SceneHandler.new().create_scene({"path": _FILE_LINK_PATH.trim_suffix(".tscn"), "root_type": "Node3D"})
+	assert_true(result.has("error"), "create_scene through a file link must fail")
+	assert_eq(FileAccess.get_file_as_string(target), "outside", "the outside scene must be untouched")

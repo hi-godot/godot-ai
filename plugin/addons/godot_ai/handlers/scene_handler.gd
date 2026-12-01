@@ -146,8 +146,14 @@ func create_scene(params: Dictionary) -> Dictionary:
 	if path_err != null:
 		return path_err
 
+	## Validate again after adding the extension, so the path that is written
+	## is checked too (#1305: `res://x` passed while `res://x.tscn` was a link).
+	## The first check still refuses names like `res://project.godot`.
 	if not path.ends_with(".tscn") and not path.ends_with(".scn"):
 		path += ".tscn"
+		path_err = McpPathValidator.path_error(path, "path", true)
+		if path_err != null:
+			return path_err
 
 	if not ClassDB.class_exists(root_type):
 		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Unknown node type: %s" % root_type)
@@ -346,6 +352,11 @@ func save_scene(_params: Dictionary) -> Dictionary:
 			ErrorCodes.INVALID_PARAMS,
 			"Current scene has never been saved; call scene_manage(op='save_as') with a res://... path ending in .tscn or .scn."
 		)
+	## The open scene's own path was never validated as a write target, and a
+	## scene opened through a link would save outside the project (#1305).
+	var link_err = McpPathValidator.link_error(path)
+	if link_err != null:
+		return link_err
 
 	if _connection:
 		_connection.pause_processing = true
@@ -375,8 +386,14 @@ func save_scene_as(params: Dictionary) -> Dictionary:
 	if path_err != null:
 		return path_err
 
+	## Validate again after adding the extension, so the path that is written
+	## is checked too (#1305: `res://x` passed while `res://x.tscn` was a link).
+	## The first check still refuses names like `res://project.godot`.
 	if not path.ends_with(".tscn") and not path.ends_with(".scn"):
 		path += ".tscn"
+		path_err = McpPathValidator.path_error(path, "path", true)
+		if path_err != null:
+			return path_err
 
 	var _scene_check := McpNodeValidator.require_scene_or_error()
 	if _scene_check.has("error"):
