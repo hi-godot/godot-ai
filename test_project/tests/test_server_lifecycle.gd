@@ -15,6 +15,11 @@ class _StaleCapabilityLifecycle extends Lifecycle:
 		return {"http": HTTP, "websocket": WS, "instance_nonce": INSTANCE}
 
 
+class _NoRecordLifecycle extends Lifecycle:
+	func _read_capability(_port: int) -> Dictionary:
+		return {}
+
+
 class _PortWaitWarnings extends Logger:
 	var waits: Array[String] = []
 
@@ -833,6 +838,52 @@ func test_occupied_block_names_why_the_record_did_not_authenticate() -> void:
 	assert_eq(str(plain.message), "Port 8000 is occupied by another process.")
 
 
+func test_unproven_occupant_is_a_record_plus_a_failed_probe() -> void:
+	## Only "a record names the port and the probe through it did not complete"
+	## leaves the occupant unproven. No record, or a listener that answered as
+	## something else, is a definitive answer.
+	var record := {"http": "token", "websocket": "ws", "instance_nonce": "abc"}
+	assert_true(Lifecycle._occupant_identity_unproven(record, {"reachable": false, "error": "response_timeout"}))
+	assert_false(Lifecycle._occupant_identity_unproven({}, {"reachable": false, "error": "connect_timeout"}))
+	assert_false(Lifecycle._occupant_identity_unproven(record, {"reachable": true, "name": "other", "instance_id": ""}))
+	assert_false(Lifecycle._occupant_identity_unproven(record, {"reachable": true, "name": "godot-ai", "instance_id": "other"}))
+
+
+func test_probe_marks_a_record_backed_silent_listener_unproven() -> void:
+	## A listener that accepts the connection but never answers is the
+	## half-dead shape: the record names the port, the probe through it fails.
+	## The probe says so and grants nothing.
+	var port := McpClientConfigurator.suggest_free_port(41000)
+	var listener := TCPServer.new()
+	assert_eq(listener.listen(port, "127.0.0.1"), OK)
+	var manager := _StaleCapabilityLifecycle.new()
+	manager.configure({"automatic_effects": false})
+	var result := manager._effect_probe({
+		"http_port": port, "expected_version": VERSION, "expected_ws_port": 9500, "timeout_ms": 200,
+	})
+	listener.stop()
+	assert_eq(str(result.outcome), "blocked")
+	assert_eq(str(result.reason), "occupied")
+	assert_true(bool(result.get("transient", false)), result.message)
+	assert_true(str(result.message).contains("its status probe failed"), result.message)
+	assert_false(bool(result.target.replaceable))
+	assert_eq(int(result.target.port), port)
+	## Without a record the same silence says nothing about who holds the
+	## port, so the block stays final.
+	var bare_port := McpClientConfigurator.suggest_free_port(port + 1)
+	listener = TCPServer.new()
+	assert_eq(listener.listen(bare_port, "127.0.0.1"), OK)
+	var bare := _NoRecordLifecycle.new()
+	bare.configure({"automatic_effects": false})
+	var unrecorded := bare._effect_probe({
+		"http_port": bare_port, "expected_version": VERSION, "expected_ws_port": 9500, "timeout_ms": 200,
+	})
+	listener.stop()
+	assert_eq(str(unrecorded.outcome), "blocked")
+	assert_false(bool(unrecorded.get("transient", false)), "no record, nothing to re-probe on")
+	assert_false(bool(unrecorded.target.replaceable))
+
+
 func test_startup_report_summary_quotes_the_server_failure() -> void:
 	var path := OS.get_user_data_dir().path_join("lifecycle_startup_report_test.json")
 	var file := FileAccess.open(path, FileAccess.WRITE)
@@ -1104,3 +1155,133 @@ func test_superseded_endpoint_recovery_snapshot_is_not_pending() -> void:
 	assert_false(manager.get_status_dict().recovery_pending)
 	assert_false(manager.recover_lost_endpoint(old_episode))
 	assert_eq(manager.get_status_dict().episode_state, Lifecycle.DORMANT)
+
+
+func _unproven_occupant(message := "peer slow") -> Dictionary:
+	return {
+		"outcome": "blocked", "reason": "occupied", "message": message, "transient": true,
+		"target": {"instance_id": "", "version": "", "port": 8000, "replaceable": false},
+	}
+
+
+func test_unproven_occupant_is_reprobed_on_the_endpoint_budget_then_stays_blocked() -> void:
+	## A record plus a failed probe identifies nobody. The block is re-probed
+	## on the same five attempts as a lost endpoint (#962), never longer, and
+	## never grants replacement authority.
+	var manager := _manager()
+	manager.start_server()
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, _unproven_occupant()))
+	var snapshot := manager.get_status_dict()
+	assert_eq(snapshot.episode_state, Lifecycle.BLOCKED)
+	assert_eq(snapshot.reason, "occupied", "the block keeps the probed cause")
+	assert_eq(snapshot.state, McpServerState.FOREIGN_PORT)
+	assert_true(snapshot.recovery_pending, "an unproven occupant is re-probed")
+	assert_eq(int(snapshot.recovery_attempt), 1)
+	assert_contains(str(snapshot.message), "attempt 1 of 5")
+	assert_false(manager.authorize_replacement(100, 10))
+	assert_false(manager.can_recover_incompatible_server())
+	var limit := Lifecycle.ENDPOINT_RECOVERY_DELAYS_SECONDS.size()
+	## Attempts two to five each re-probe exactly as a start does.
+	for attempt in range(2, limit + 1):
+		assert_true(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)))
+		assert_eq(manager.episode_snapshot().phase, Lifecycle.PROBE)
+		assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, _unproven_occupant()))
+		assert_eq(int(manager.get_status_dict().recovery_attempt), attempt)
+		assert_true(manager.get_status_dict().recovery_pending)
+	## The next unproven result spends the budget: the block stays for the user.
+	assert_true(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)))
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, _unproven_occupant()))
+	snapshot = manager.get_status_dict()
+	assert_eq(snapshot.episode_state, Lifecycle.BLOCKED)
+	assert_eq(snapshot.reason, "occupied")
+	assert_false(snapshot.recovery_pending, "no attempt past the budget is scheduled")
+	assert_eq(int(snapshot.recovery_attempt), limit)
+	assert_contains(str(snapshot.message), "gave up after 5 attempts")
+	assert_contains(str(snapshot.message), "once the port is free or its server answers")
+	assert_false(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)))
+	assert_false(manager.authorize_replacement(100, 10), "an exhausted re-probe still mints no authority")
+	assert_false(manager.can_recover_incompatible_server())
+
+
+func test_unproven_occupant_reprobe_ends_once_the_occupant_answers() -> void:
+	var manager := _manager()
+	manager.start_server()
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, _unproven_occupant()))
+	assert_true(manager.get_status_dict().recovery_pending)
+	assert_true(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)))
+	## The next probe gets a definitive answer: a foreign process stays blocked.
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, {
+		"outcome": "blocked", "reason": "occupied", "message": "foreign process",
+		"target": {"instance_id": "", "version": "", "port": 8000, "replaceable": false},
+	}))
+	assert_false(manager.get_status_dict().recovery_pending, "a foreign occupant waits for Restart")
+	assert_eq(int(manager.get_status_dict().recovery_attempt), 1, "a definitive answer spends no attempt")
+	assert_eq(str(manager.get_status_dict().message), "foreign process")
+	assert_false(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)))
+	assert_false(manager.authorize_replacement(100, 10))
+	assert_false(manager.can_recover_incompatible_server())
+
+
+func test_transient_probe_result_never_carries_replacement_authority() -> void:
+	## Whatever a transient result claims about its occupant, an unproven
+	## identity grants nothing: the block records it as not replaceable.
+	var manager := _manager()
+	manager.start_server()
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, {
+		"outcome": "blocked", "reason": "occupied", "message": "record present, probe failed",
+		"transient": true,
+		"target": {"instance_id": INSTANCE, "version": "4.0.1", "port": 8000, "replaceable": true},
+	}))
+	assert_false(bool(manager.episode_snapshot().blocked_target.replaceable))
+	assert_false(manager.authorize_replacement(100, 10))
+	assert_false(manager.request_replacement())
+	assert_false(manager.can_recover_incompatible_server())
+
+
+func test_unproven_occupant_reprobe_keeps_the_owned_grant_and_its_identity_checks() -> void:
+	## An owned backend that lost its endpoint keeps its grant through the
+	## re-probe: an unproven occupant on the port does not stop the attempts,
+	## and the probe's own identity checks still gate every outcome.
+	var manager := _manager()
+	var effects: Array[Dictionary] = []
+	manager.effect_requested.connect(func(id: int, kind: String, payload: Dictionary):
+		effects.append({"id": id, "kind": kind, "payload": payload})
+	)
+	_complete_owned_start(manager)
+	var grant = manager._process_grant
+	var before_loss := effects.size()
+	manager.transport_lost("backend disappeared")
+	assert_true(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)))
+	assert_eq(effects.size(), before_loss + 1, "a re-probe is one probe: no stop and no launch")
+	assert_true(effects[before_loss].payload.grant == grant, "the first re-probe carries the grant")
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, _unproven_occupant()))
+	assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED)
+	assert_true(manager.get_status_dict().recovery_pending, "the owned endpoint keeps re-probing")
+	assert_true(manager._process_grant == grant, "the grant is retained, not spent")
+	assert_eq(effects.size(), before_loss + 1, "an unproven occupant neither stops nor launches anything")
+	assert_eq(int(manager.get_status_dict().recovery_attempt), 2, "endpoint loss and unproven occupant share one budget")
+	assert_true(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)))
+	assert_eq(effects.size(), before_loss + 2)
+	assert_eq(effects[before_loss + 1].kind, Lifecycle.PROBE)
+	assert_true(effects[before_loss + 1].payload.grant == grant, "the next probe re-checks the same identity")
+	## A live owned process without a proven endpoint is not bypassed.
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, {
+		"outcome": "free", "owned_disposition": "owned",
+	}))
+	assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED)
+	assert_eq(manager.episode_snapshot().reason, "process_authority_mismatch")
+	assert_false(manager.get_status_dict().recovery_pending)
+	assert_eq(effects.size(), before_loss + 2, "nothing is launched or killed")
+
+
+func test_gave_up_next_step_names_what_the_user_can_do() -> void:
+	assert_eq(Lifecycle._gave_up_next_step("endpoint_lost"), "click Restart.")
+	assert_eq(
+		Lifecycle._gave_up_next_step("occupied"),
+		"click Restart once the port is free or its server answers.",
+	)
+	assert_eq(Lifecycle._is_reprobe_reason("endpoint_lost"), true)
+	assert_eq(Lifecycle._is_reprobe_reason("port_occupancy_unknown"), true)
+	## The budget never opens a block that is final on arrival.
+	for reason in ["incompatible", "process_authority_mismatch", "launch_gone", "ws_occupied"]:
+		assert_eq(Lifecycle._is_reprobe_reason(reason), false, reason)

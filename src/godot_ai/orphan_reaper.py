@@ -102,12 +102,17 @@ def idle_grace_from_env() -> float:
 def should_arm_idle_exit(owner_pid: int | None = None) -> bool:
     """Whether the idle self-terminate backstop (#498) should run.
 
-    Arms for plugin-spawned servers carrying the explicit
-    ``GODOT_AI_PLUGIN_SPAWNED`` marker, and for servers started with an owner
-    pid when the owner-PID reaper cannot run (Windows, #497): a hand-started
-    ``--owner-pid`` server there previously had NO exit path at all once its
-    editor died (reported in the 2026-11-28 flood), so the idle backstop now
-    covers it too. Never arms for:
+    Arms for:
+
+    - plugin-spawned servers carrying the explicit ``GODOT_AI_PLUGIN_SPAWNED``
+      marker, on every platform;
+    - servers started with an owner pid only where the owner-PID reaper cannot
+      run for it (Windows, #497). There the idle backstop is the server's only
+      exit path once its editor is gone; where the reaper does run, an owner
+      pid adds nothing and a hand-started ``--owner-pid`` server keeps its
+      reaper-only behavior.
+
+    Never arms for:
 
     - manual dev servers / CI (neither marker nor owner pid);
     - ``--reload`` dev runs (detected via the reload runner's
@@ -115,14 +120,14 @@ def should_arm_idle_exit(owner_pid: int | None = None) -> bool:
       an idle reloading server is a dev convenience, not an orphan;
     - explicit opt-out via ``GODOT_AI_NO_IDLE_EXIT``.
 
-    Unlike ``should_arm_reaper`` there is no Windows gate: this path does no
-    process probing, only session counts + monotonic time.
+    Unlike ``should_arm_reaper`` the plugin-marker arm has no Windows gate:
+    this path does no process probing, only session counts + monotonic time.
     """
     if _env_truthy(NO_IDLE_EXIT_ENV):
         return False
     if os.environ.get(DEV_TRANSPORT_ENV, "").strip():
         return False
-    if owner_pid is not None and owner_pid > 0:
+    if owner_pid is not None and owner_pid > 0 and not should_arm_reaper(owner_pid):
         return True
     return _env_truthy(PLUGIN_SPAWNED_ENV)
 

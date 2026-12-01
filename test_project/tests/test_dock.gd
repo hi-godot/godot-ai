@@ -2825,6 +2825,39 @@ func test_endpoint_loss_status_distinguishes_pending_exhausted_and_connected() -
 	dock.free()
 
 
+func test_unproven_occupant_status_distinguishes_pending_and_final_block() -> void:
+	## An occupant nobody identified is re-probed for a while: the dock shows
+	## that wait in amber with the probed cause in the panel, and only the
+	## spent budget turns the port conflict red.
+	var dock := McpDockScript.new()
+	dock._build_ui()
+	dock._startup_grace_until_msec = 0
+	dock._post_update_server_pending = false
+	var manager := McpServerLifecycleManager.new()
+	manager.configure({"automatic_effects": false, "http_port": 8000, "ws_port": 9500})
+	manager.start_server()
+	manager.snapshot_changed.connect(dock.present_lifecycle_snapshot)
+	dock.present_transport_snapshot({"connected": false, "status": {"phase": "blocked"}})
+	var unproven := {
+		"outcome": "blocked", "reason": "occupied", "message": "peer slow", "transient": true,
+		"target": {"instance_id": "", "version": "", "port": 8000, "replaceable": false},
+	}
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, McpServerLifecycleManager.PROBE, unproven))
+	dock._update_status()
+	assert_eq(dock._status_label.text, "Port 8000 held by another process; re-probing...")
+	assert_eq(dock._status_icon.color, McpDockScript.COLOR_AMBER)
+	assert_contains(dock._crash_output.get_parsed_text(), "Re-probing in 1s (attempt 1 of 5)")
+	assert_false(dock._crash_restart_btn.visible, "an unproven occupant is never offered Replace")
+	manager._endpoint_recovery_attempts = McpServerLifecycleManager.ENDPOINT_RECOVERY_DELAYS_SECONDS.size()
+	assert_true(manager.recover_lost_endpoint(int(manager.get_status_dict().episode_id)))
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, McpServerLifecycleManager.PROBE, unproven))
+	dock._update_status()
+	assert_eq(dock._status_label.text, "Port 8000 held by another process")
+	assert_eq(dock._status_icon.color, Color.RED)
+	assert_contains(dock._crash_output.get_parsed_text(), "gave up after 5 attempts")
+	dock.free()
+
+
 func test_observed_process_exit_retains_elapsed_diagnostic() -> void:
 	var dock := McpDockScript.new()
 	dock._build_ui()

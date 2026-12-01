@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import socket
 import time
 from collections.abc import AsyncIterator, Iterable, Sequence
@@ -173,10 +172,6 @@ class GodotAIFastMCP(FastMCP):
 ## ``tests/unit/test_server_instructions.py``.
 
 _INSTRUCTIONS_PREAMBLE = "Production-grade Godot MCP server with persistent editor integration.\n\n"
-
-## Grace period before a claim-loser process is force-exited (see the
-## backstop in _lifespan).
-STARTUP_FAILURE_EXIT_BACKSTOP_S = 30.0  # covers uvicorn's graceful shutdown window; https://www.uvicorn.org/settings/#timeout-graceful-shutdown
 
 ## The always-loaded core verbs (one line each). Core tools survive their
 ## domain's exclusion (see CORE_BEARING_DOMAINS), so these lines are
@@ -494,16 +489,6 @@ def create_server(
                         f"HTTP port {http_port} is already claimed by another godot-ai server"
                     )
                     report_startup_failure(claimed)
-                    ## Backstop for hosts where the raised lifespan failure does
-                    ## not take the process down (observed on Windows: a spawn
-                    ## storm left nine claim-loser processes alive). uvicorn is
-                    ## given the normal shutdown window first; anything still
-                    ## alive after that is killed unconditionally so a lost
-                    ## claim race can never strand a zombie server.
-                    loop.call_later(
-                        STARTUP_FAILURE_EXIT_BACKSTOP_S,
-                        lambda: os._exit(3),
-                    )
                     raise claimed from exc
                 await asyncio.sleep(0.05)
             except OSError as exc:
@@ -565,8 +550,9 @@ def create_server(
         ## watchdog, not instead of it: pure session-count + monotonic-clock, so
         ## it also covers Windows (where should_arm_reaper is False — #497) and
         ## any path where the owner pid didn't survive env plumbing. Arms only
-        ## for plugin-spawned servers (GODOT_AI_PLUGIN_SPAWNED marker or owner
-        ## pid); manual dev servers, CI, and --reload runs are never idle-killed.
+        ## for plugin-spawned servers (the GODOT_AI_PLUGIN_SPAWNED marker, or an
+        ## owner pid where the reaper is disabled); manual dev servers, CI, and
+        ## --reload runs are never idle-killed.
         idle_task: asyncio.Task | None = None
         if should_arm_idle_exit(owner_pid):
             idle_task = asyncio.create_task(

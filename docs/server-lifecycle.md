@@ -128,6 +128,20 @@ server that holds `READY` for 60 seconds earns a fresh budget on its next loss.
 A failed recovery probe can leave the lifecycle blocked immediately; the five
 delays limit repeated disconnects, not retries of a single failed probe.
 
+The same budget bounds a start probe whose occupant is unproven: a
+godot-ai capability record names the port, yet the status probe through it did
+not complete, or a Windows listener table could not be read. The record proves
+nothing about who holds the port. The occupant may be a peer server slow to
+answer, one whose listener died, or an unrelated process behind a stale
+record, and nothing tells them apart. So the block keeps its probed reason,
+is re-probed on the five delays instead of blocking at once, and after the
+last attempt stays `BLOCKED` until the user frees the port or the occupant
+answers and clicks Restart. That evidence never makes the occupant
+replaceable, and an owned endpoint keeps its process grant through the
+re-probe, with every attempt re-checking the same identity. A foreign occupant
+that answers, a pre-v4 server, and an incompatible version still block at
+once.
+
 Startup effects are `PROBE`, `LAUNCH`, and `PROVE`; control effects are
 `REPLACE` and `STOP`. Every effect carries the active episode ID. Completion
 for an older or cancelled episode is discarded, so a late worker cannot revive
@@ -159,9 +173,10 @@ in `BLOCKED`.
 Status probes share a three-second deadline during normal startup, recovery,
 and post-update adoption. The former 800 ms normal-start window could reject
 a healthy backend whose authenticated status took over a second. This gives
-slow responses a finite settling window; it does not retry a failed probe or
-eliminate concurrent-launch races. An unanswered bound endpoint can still
-leave startup blocked when that deadline expires.
+slow responses a finite settling window; it does not retry a failed probe on
+its own (an occupant left unproven joins the endpoint budget described above)
+or eliminate concurrent-launch races. An unanswered port with no record can
+still leave startup blocked when that deadline expires.
 
 1. Read the private per-port capability record.
 2. Probe `/godot-ai/status` with its HTTP bearer and enforce the 8 KiB response
@@ -199,12 +214,14 @@ bounded and never interpreted. When the HTTP port is held and a capability
 record exists for it but does not authenticate the occupant, the block names
 the reason (a probe timeout, a different instance, a non-godot-ai listener).
 
-The Python server owns the private record and a per-port launch claim. HTTP,
-status, and lease routes require the HTTP bearer. The editor WebSocket stays on
-IPv4 loopback and uses a transcript-bound challenge/response before the editor
-reveals project metadata. There is no legacy v3 protocol fallback, tokenless
-retry, or bare URL fallback in v4. One deliberately untrusted read exists
-beside the probe:
+The Python server owns the private record and a per-port launch claim. A
+launch that cannot take the claim waits ten seconds for the incumbent, then
+fails; the failed lifespan ends the process by itself, and its startup report
+carries the cause. HTTP, status, and lease routes require the HTTP bearer. The
+editor WebSocket stays on IPv4 loopback and uses a transcript-bound
+challenge/response before the editor reveals project metadata. There is no
+legacy v3 protocol fallback, tokenless retry, or bare URL fallback in v4. One
+deliberately untrusted read exists beside the probe:
 when the port is bound and the authenticated probe finds no record, the
 lifecycle performs a single bounded, tokenless GET of `/godot-ai/status`
 and, only if the body claims `name: godot-ai` with a `3.x`
