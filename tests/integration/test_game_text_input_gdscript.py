@@ -8,9 +8,11 @@ from pathlib import Path
 
 import pytest
 
-GODOT_BOOT_TIMEOUT_S = 60  # headless Godot boot+script 等待上限；同類等待面見 tests/unit/test_ci_game_capture_smoke.py timeout=60.0
-
 from tests.integration._self_update_fixture import PLUGIN_ROOT, godot_bin_or_skip
+
+# headless Godot boot+script 等待上限；同類等待面見
+# tests/unit/test_ci_game_capture_smoke.py timeout=60.0
+GODOT_BOOT_TIMEOUT_S = 60
 
 pytestmark = pytest.mark.editor
 
@@ -65,12 +67,18 @@ func _run_checks() -> void:
 
 	# 1. type_text into LineEdit with ASCII + CJK + punctuation + submit=true
 	var r1: Dictionary = helper._game_type_text({"text": "Hello 世界! 123", "submit": true})
-	_check(bool(r1.get("sent", false)), "type_text should report sent=true: %s" % str(r1))
-	_check(int(r1.get("characters_typed", 0)) == 13, "characters_typed should be 13, got %s" % str(r1))
+	_check(bool(r1.get("sent", false)), "type_text sent=true: %s" % str(r1))
+	_check(int(r1.get("characters_typed", 0)) == 13, "chars_typed=13: %s" % str(r1))
 	_check(bool(r1.get("submitted", false)), "submitted should be true")
-	_check(str(r1.get("focus_owner", "")) == "/Main/ChatLine", "focus_owner should be /Main/ChatLine, got %s" % str(r1.get("focus_owner", "")))
-	_check(line.text == "Hello 世界! 123", "LineEdit.text expected 'Hello 世界! 123', got '%s'" % line.text)
-	_check(submitted_texts.size() == 1 and submitted_texts[0] == "Hello 世界! 123", "LineEdit.text_submitted should fire with typed text, got %s" % str(submitted_texts))
+	_check(
+		str(r1.get("focus_owner", "")) == "/Main/ChatLine",
+		"focus_owner=/Main/ChatLine: %s" % str(r1.get("focus_owner", "")),
+	)
+	_check(line.text == "Hello 世界! 123", "LineEdit.text mismatch: '%s'" % line.text)
+	_check(
+		submitted_texts.size() == 1 and submitted_texts[0] == "Hello 世界! 123",
+		"LineEdit.text_submitted mismatch: %s" % str(submitted_texts),
+	)
 
 	# 2. input_key with unicode (int, float from JSON, and single-char string; empty key allowed)
 	line.text = ""
@@ -80,33 +88,74 @@ func _run_checks() -> void:
 	var k2: Dictionary = helper._game_input_key({"key": "", "pressed": true, "unicode": "你"})
 	var k3: Dictionary = helper._game_input_key({"key": "B", "pressed": true, "unicode": 66})
 	var k3_up: Dictionary = helper._game_input_key({"key": "B", "pressed": false})
-	_check(bool(k1.get("sent", false)) and int(k1.get("unicode", -1)) == 97, "k1 failed: %s" % str(k1))
-	_check(bool(k1_up.get("sent", false)) and not k1_up.has("unicode"), "k1_up should omit unicode: %s" % str(k1_up))
-	_check(bool(k2.get("sent", false)) and int(k2.get("unicode", -1)) == 0x4F60, "k2 failed: %s" % str(k2))
-	_check(bool(k3.get("sent", false)) and int(k3.get("unicode", -1)) == 66, "k3 failed: %s" % str(k3))
+	_check(bool(k1.get("sent", false)) and int(k1.get("unicode", -1)) == 97, "k1: %s" % str(k1))
+	_check(
+		bool(k1_up.get("sent", false)) and not k1_up.has("unicode"),
+		"k1_up should omit unicode: %s" % str(k1_up),
+	)
+	_check(
+		bool(k2.get("sent", false)) and int(k2.get("unicode", -1)) == 0x4F60,
+		"k2: %s" % str(k2),
+	)
+	_check(bool(k3.get("sent", false)) and int(k3.get("unicode", -1)) == 66, "k3: %s" % str(k3))
 	_check(bool(k3_up.get("sent", false)), "k3_up failed")
-	_check(line.text == "a你B", "LineEdit.text after input_key unicode expected 'a你B', got '%s'" % line.text)
+	_check(line.text == "a你B", "LineEdit.text expected 'a你B', got '%s'" % line.text)
 
 	# 3. type_text into TextEdit with CRLF normalization + Tab + CJK
 	var editor := TextEdit.new()
 	editor.name = "ChatBox"
 	scene.add_child(editor)
 	editor.grab_focus()
-	var r2: Dictionary = helper._game_type_text({"text": "Line1\\r\\nLine2\\t中文", "submit": false})
+	var r2: Dictionary = helper._game_type_text(
+		{"text": "Line1\\r\\nLine2\\t中文", "submit": false}
+	)
 	_check(bool(r2.get("sent", false)), "TextEdit type_text failed: %s" % str(r2))
-	_check(str(r2.get("focus_owner", "")) == "/Main/ChatBox", "focus_owner should be /Main/ChatBox, got %s" % str(r2.get("focus_owner", "")))
-	_check(editor.text == "Line1\\nLine2\\t中文", "TextEdit.text expected 'Line1\\nLine2\\t中文', got '%s'" % editor.text)
+	_check(
+		str(r2.get("focus_owner", "")) == "/Main/ChatBox",
+		"focus_owner=/Main/ChatBox: %s" % str(r2.get("focus_owner", "")),
+	)
+	_check(
+		editor.text == "Line1\\nLine2\\t中文",
+		"TextEdit.text expected 'Line1\\nLine2\\t中文', got '%s'" % editor.text,
+	)
 
-	# 4. Event construction checks (keycodes, shift_pressed, error handling)
+	# 4. Event construction checks (keycodes, shift_pressed press+release pairing, error handling)
 	var built: Dictionary = helper._build_type_text_events({"text": "aA你"})
 	_check(built.has("events") and built.events.size() == 6, "expected 6 events for 3 chars")
 	if built.has("events") and built.events.size() == 6:
 		var ev_a: InputEventKey = built.events[0]
+		var ev_a_up: InputEventKey = built.events[1]
 		var ev_A: InputEventKey = built.events[2]
+		var ev_A_up: InputEventKey = built.events[3]
 		var ev_zh: InputEventKey = built.events[4]
-		_check(ev_a.keycode == KEY_A and ev_a.unicode == 97 and not ev_a.shift_pressed, "lowercase 'a' event mismatch")
-		_check(ev_A.keycode == KEY_A and ev_A.unicode == 65 and ev_A.shift_pressed, "uppercase 'A' event mismatch")
-		_check(ev_zh.keycode == KEY_NONE and ev_zh.unicode == 0x4F60 and not ev_zh.shift_pressed, "CJK '你' event mismatch")
+		var ev_zh_up: InputEventKey = built.events[5]
+		_check(
+			ev_a.keycode == KEY_A and ev_a.unicode == 97 and not ev_a.shift_pressed,
+			"lowercase 'a' press event mismatch",
+		)
+		_check(
+			not ev_a_up.pressed and ev_a_up.keycode == KEY_A
+			and ev_a_up.unicode == 0 and not ev_a_up.shift_pressed,
+			"lowercase 'a' release event mismatch",
+		)
+		_check(
+			ev_A.keycode == KEY_A and ev_A.unicode == 65 and ev_A.shift_pressed,
+			"uppercase 'A' press event mismatch",
+		)
+		_check(
+			not ev_A_up.pressed and ev_A_up.keycode == KEY_A
+			and ev_A_up.unicode == 0 and ev_A_up.shift_pressed,
+			"uppercase 'A' release event mismatch",
+		)
+		_check(
+			ev_zh.keycode == KEY_NONE and ev_zh.unicode == 0x4F60 and not ev_zh.shift_pressed,
+			"CJK '你' press event mismatch",
+		)
+		_check(
+			not ev_zh_up.pressed and ev_zh_up.keycode == KEY_NONE
+			and ev_zh_up.unicode == 0 and not ev_zh_up.shift_pressed,
+			"CJK '你' release event mismatch",
+		)
 
 	var bad_empty: Dictionary = helper._build_type_text_events({"text": ""})
 	_check(not bool(bad_empty.reply.get("sent", true)), "empty text must fail")
@@ -127,7 +176,7 @@ func _run_checks() -> void:
 
 
 def test_game_helper_text_input_in_headless_godot(tmp_path: Path) -> None:
-    """Verify GameHelper._game_type_text and _game_input_key unicode against real LineEdit/TextEdit."""
+    """Verify GameHelper._game_type_text and _game_input_key unicode against LineEdit/TextEdit."""
     godot = godot_bin_or_skip()
     project = tmp_path / "game-text-input-project"
     project.mkdir()

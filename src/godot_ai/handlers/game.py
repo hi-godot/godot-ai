@@ -27,7 +27,7 @@ MAX_SEQUENCE_FRAMES = 600
 
 ## Bounds on a single type_text payload, mirrored by the plugin
 ## (GameHelper.MAX_TYPE_TEXT_LENGTH) so one call cannot stall the main thread.
-MAX_TYPE_TEXT_LENGTH = 4096  # mirrored cap; plugin side at plugin/addons/godot_ai/runtime/game_helper.gd
+MAX_TYPE_TEXT_LENGTH = 4096  # mirrored at plugin/addons/godot_ai/runtime/game_helper.gd
 
 
 async def _game_command(runtime: DirectRuntime, op: str, params: dict[str, Any]) -> dict:
@@ -122,7 +122,8 @@ def _normalize_unicode(unicode: int | str) -> int:
         codepoint = unicode
     else:
         raise _invalid_params(
-            f"unicode must be an integer codepoint or single-character string (got {type(unicode).__name__})"
+            "unicode must be an integer codepoint or single-character string "
+            f"(got {type(unicode).__name__})"
         )
     if codepoint < 0 or codepoint > MAX_CODEPOINT or (SURROGATE_MIN <= codepoint <= SURROGATE_MAX):
         raise _invalid_params(f"unicode codepoint out of range: {codepoint}")
@@ -164,7 +165,10 @@ async def game_type_text(
         raise _invalid_params("submit must be a boolean")
     for ch in text:
         cp = ord(ch)
-        if (cp < ASCII_CONTROL_MAX and ch not in ("\n", "\r", "\t")) or cp == DEL_CODEPOINT or (SURROGATE_MIN <= cp <= SURROGATE_MAX):
+        is_bad_ctrl = (cp < ASCII_CONTROL_MAX and ch not in ("\n", "\r", "\t")) or (
+            cp == DEL_CODEPOINT
+        )
+        if is_bad_ctrl or (SURROGATE_MIN <= cp <= SURROGATE_MAX):
             raise _invalid_params(f"Unsupported control character U+{cp:04X} in text")
     return await _game_command(runtime, "type_text", {"text": text, "submit": submit})
 

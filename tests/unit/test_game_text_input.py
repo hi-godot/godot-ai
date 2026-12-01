@@ -81,8 +81,13 @@ async def test_input_key_with_int_unicode_forwards_codepoint():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("char,expected_cp", [("a", CP_LOWER_A), ("A", CP_UPPER_A), ("你", CP_CJK_YOU), ("😀", CP_EMOJI)])
-async def test_input_key_with_single_char_unicode_normalizes_to_codepoint(char: str, expected_cp: int):
+@pytest.mark.parametrize(
+    "char,expected_cp",
+    [("a", CP_LOWER_A), ("A", CP_UPPER_A), ("你", CP_CJK_YOU), ("😀", CP_EMOJI)],
+)
+async def test_input_key_with_single_char_unicode_normalizes_to_codepoint(
+    char: str, expected_cp: int
+):
     client = _StubClient()
     await game_handlers.game_input_key(_runtime(client), unicode=char)
     assert client.calls[-1]["params"] == {
