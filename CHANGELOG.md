@@ -28,6 +28,13 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   boot-time hello, which the game never sends twice, so `game_eval`, game logs
   and runtime input failed until the game was restarted. The helper's
   once-a-second activity beacon now stands in for it.
+- An open Script Editor tab now shows the new text after `script_create`,
+  `script_patch` or `filesystem_manage` `write_text` changes the script. Before,
+  the tab kept the old text until the editor window lost and regained focus,
+  and saving the stale tab could write it back over the change. A tab with
+  unsaved edits is left alone, so those edits are never discarded. Responses
+  report what happened in a new `script_editor` field
+  ([#1272](https://github.com/hi-godot/godot-ai/issues/1272)).
 
 ### Changed
 

@@ -1136,6 +1136,270 @@ func test_patch_script_refreshes_before_the_editor_reloads_on_register() -> void
 	_remove_reload_helper(path)
 
 
+# ----- #1272: an open Script Editor tab follows MCP writes -----
+
+## Stand-in for ScriptEditor with the four methods the tab refresh uses. Its
+## tabs hold real CodeEdits, so the buffer handling under test is the real one.
+class _FakeScriptEditor extends RefCounted:
+	var open_scripts: Array = []
+	var tabs: Array = []
+	var unsaved := PackedStringArray()
+	var reload_calls := 0
+	## Text reload_open_files() loads into each tab, by tab index. Leave it
+	## empty to act like Godot when its whole-second mtime check sees no change.
+	var reload_text_by_index: Dictionary = {}
+
+	func get_unsaved_files() -> PackedStringArray:
+		return unsaved
+
+	func get_open_scripts() -> Array:
+		return open_scripts
+
+	func get_open_script_editors() -> Array:
+		return tabs
+
+	func reload_open_files() -> void:
+		reload_calls += 1
+		for index in reload_text_by_index:
+			var code_edit: CodeEdit = tabs[index].get_base_editor()
+			code_edit.text = reload_text_by_index[index]
+			code_edit.tag_saved_version()
+
+
+class _FakeScriptTab extends RefCounted:
+	var code_edit: CodeEdit
+
+	func _init(edit: CodeEdit) -> void:
+		code_edit = edit
+
+	func get_base_editor() -> Control:
+		return code_edit
+
+
+const FAKE_TAB_PATH := "res://tests/_mcp_fake_open_tab.gd"
+const FAKE_TAB_OLD := "extends Node\n\nvar typed = []\n"
+const FAKE_TAB_NEW := "extends Node\n\nvar typed: Array[int] = []\n"
+
+
+## A stand-in editor with one clean tab showing FAKE_TAB_OLD for `path`.
+## The script only carries the path (set_path_cache keeps it out of the
+## resource cache), which is all the tab lookup reads.
+func _fake_editor_with_tab(path: String = FAKE_TAB_PATH) -> _FakeScriptEditor:
+	var code_edit := CodeEdit.new()
+	track(code_edit)
+	code_edit.text = FAKE_TAB_OLD
+	code_edit.clear_undo_history()
+	code_edit.tag_saved_version()
+	var script := GDScript.new()
+	script.set_path_cache(path)
+	var editor := _FakeScriptEditor.new()
+	editor.open_scripts = [script]
+	editor.tabs = [_FakeScriptTab.new(code_edit)]
+	return editor
+
+
+func _fake_tab_code_edit(editor: _FakeScriptEditor) -> CodeEdit:
+	return (editor.tabs[0] as _FakeScriptTab).code_edit
+
+
+func test_script_tab_refresh_reports_unavailable_without_script_editor() -> void:
+	assert_eq(
+		ScriptHandler._refresh_open_script_tab(null, FAKE_TAB_PATH, FAKE_TAB_NEW, true),
+		"unavailable")
+
+
+func test_script_tab_refresh_reports_not_open_for_other_files() -> void:
+	var editor := _fake_editor_with_tab("res://tests/_mcp_fake_other_tab.gd")
+	var outcome := ScriptHandler._refresh_open_script_tab(editor, FAKE_TAB_PATH, FAKE_TAB_NEW, true)
+	assert_eq(outcome, "not_open")
+	assert_eq(editor.reload_calls, 0, "no reload for a file that has no tab")
+	assert_eq(_fake_tab_code_edit(editor).text, FAKE_TAB_OLD, "other tabs are untouched")
+
+
+func test_script_tab_refresh_keeps_unsaved_edits() -> void:
+	var editor := _fake_editor_with_tab()
+	var code_edit := _fake_tab_code_edit(editor)
+	code_edit.set_caret_line(code_edit.get_line_count() - 1, false)
+	code_edit.insert_text_at_caret("# user edit\n")
+	var edited := code_edit.text
+	editor.unsaved = PackedStringArray([FAKE_TAB_PATH])
+	var outcome := ScriptHandler._refresh_open_script_tab(editor, FAKE_TAB_PATH, FAKE_TAB_NEW, true)
+	assert_eq(outcome, "unsaved_changes_kept")
+	assert_eq(editor.reload_calls, 0, "a dirty tab must not trigger reload_open_files")
+	assert_eq(code_edit.text, edited, "the user's unsaved buffer is kept as it was")
+	assert_ne(code_edit.get_version(), code_edit.get_saved_version(), "the tab stays dirty")
+
+
+func test_script_tab_refresh_respects_disabled_auto_reload() -> void:
+	var editor := _fake_editor_with_tab()
+	var outcome := ScriptHandler._refresh_open_script_tab(editor, FAKE_TAB_PATH, FAKE_TAB_NEW, false)
+	assert_eq(outcome, "auto_reload_disabled")
+	assert_eq(editor.reload_calls, 0, "Godot is left to ask on its own disk check")
+	assert_eq(_fake_tab_code_edit(editor).text, FAKE_TAB_OLD)
+
+
+func test_script_tab_refresh_uses_godot_reload_for_clean_tab() -> void:
+	var editor := _fake_editor_with_tab()
+	editor.reload_text_by_index = {0: FAKE_TAB_NEW}
+	var code_edit := _fake_tab_code_edit(editor)
+	var outcome := ScriptHandler._refresh_open_script_tab(editor, FAKE_TAB_PATH, FAKE_TAB_NEW, true)
+	assert_eq(outcome, "reloaded")
+	assert_eq(editor.reload_calls, 1)
+	assert_eq(code_edit.text, FAKE_TAB_NEW)
+	assert_eq(code_edit.get_version(), code_edit.get_saved_version(), "the reloaded tab is clean")
+
+
+func test_script_tab_refresh_replaces_text_godot_reload_skipped() -> void:
+	## Godot's mtime check works in whole seconds: a second write inside the
+	## same second leaves the tab alone. The helper finishes the reload itself.
+	var editor := _fake_editor_with_tab()
+	var code_edit := _fake_tab_code_edit(editor)
+	code_edit.set_caret_line(2, false)
+	code_edit.set_caret_column(4, false)
+	var outcome := ScriptHandler._refresh_open_script_tab(editor, FAKE_TAB_PATH, FAKE_TAB_NEW, true)
+	assert_eq(outcome, "reloaded")
+	assert_eq(editor.reload_calls, 1, "Godot's reload is still asked first")
+	assert_eq(code_edit.text, FAKE_TAB_NEW)
+	assert_eq(code_edit.get_version(), code_edit.get_saved_version(), "the replaced tab is clean")
+	assert_eq(code_edit.get_caret_line(), 2, "the caret line is kept")
+	assert_eq(code_edit.get_caret_column(), 4, "the caret column is kept")
+
+
+func test_script_tab_lookup_gives_up_when_tabs_do_not_line_up() -> void:
+	## A text-file tab (not in get_open_scripts) breaks the index match. The
+	## lookup then needs Godot's ScriptTextEditor class; plain stand-in tabs do
+	## not have it, so it returns null instead of guessing a tab.
+	var editor := _fake_editor_with_tab()
+	var extra := CodeEdit.new()
+	track(extra)
+	editor.tabs.push_front(_FakeScriptTab.new(extra))
+	assert_true(ScriptHandler._open_script_code_edit(editor, FAKE_TAB_PATH) == null)
+	editor.tabs.pop_front()
+	assert_true(
+		ScriptHandler._open_script_code_edit(editor, FAKE_TAB_PATH) == _fake_tab_code_edit(editor),
+		"with one tab per open script the index match is used")
+
+
+func test_script_writes_report_script_editor_not_open() -> void:
+	var expected := "unavailable" if EditorInterface.get_script_editor() == null else "not_open"
+	var path := _unique_reload_path("tab_not_open")
+	var created := _handler.create_script({"path": path, "content": _reload_helper_source("a")})
+	var patched := _handler.patch_script({"path": path, "old_text": "\"a\"", "new_text": "\"b\""})
+	var written := FilesystemHandler.new().write_file({"path": path, "content": _reload_helper_source("c")})
+	var text_path := "res://tests/_mcp_test_tab_not_open.txt"
+	var text_written := FilesystemHandler.new().write_file({"path": text_path, "content": "plain"})
+	_remove_reload_helper(path)
+	DirAccess.remove_absolute(text_path)
+	assert_eq(created.get("data", {}).get("script_editor", "missing"), expected)
+	assert_eq(patched.get("data", {}).get("script_editor", "missing"), expected)
+	assert_eq(written.get("data", {}).get("script_editor", "missing"), expected)
+	assert_has_key(text_written, "data")
+	assert_false(
+		text_written.data.has("script_editor"),
+		"write_text only reports Script Editor state for script files")
+
+
+## Open `path` in the real Script Editor without taking focus. Returns a skip
+## reason, or "" once a tab for it is open.
+func _open_real_script_tab(path: String) -> String:
+	var script_editor := EditorInterface.get_script_editor()
+	if script_editor == null:
+		return "this editor has no Script Editor"
+	var settings := EditorInterface.get_editor_settings()
+	var external := "text_editor/external/use_external_editor"
+	if settings != null and settings.has_setting(external) and bool(settings.get_setting(external)):
+		return "an external script editor is configured; edit_script would launch it"
+	EditorInterface.edit_script(_load_reload_helper(path), -1, 0, false)
+	if ScriptHandler._open_script_code_edit(script_editor, path) == null:
+		return "the Script Editor did not open a tab for the fixture"
+	return ""
+
+
+func _close_real_script_tab(path: String) -> void:
+	var script_editor := EditorInterface.get_script_editor()
+	if script_editor != null:
+		script_editor.close_file(path)
+
+
+func test_patch_script_refreshes_open_script_editor_tab() -> void:
+	if not ScriptHandler._script_auto_reload_enabled():
+		skip("auto_reload_scripts_on_external_change is off in this editor")
+		return
+	var path := _unique_reload_path("tab_patch")
+	_write_reload_helper("old", path)
+	var reason := _open_real_script_tab(path)
+	if not reason.is_empty():
+		_close_real_script_tab(path)
+		_remove_reload_helper(path)
+		skip(reason)
+		return
+	var script_editor := EditorInterface.get_script_editor()
+	var code_edit := ScriptHandler._open_script_code_edit(script_editor, path)
+	var first := _handler.patch_script({"path": path, "old_text": "\"old\"", "new_text": "\"mid\""})
+	# Usually inside the same second as the first write: Godot's own check
+	# skips it, so this covers the helper's fallback as well.
+	var second := _handler.patch_script({"path": path, "old_text": "\"mid\"", "new_text": "\"new\""})
+	var shown := code_edit.text
+	var dirty := script_editor.get_unsaved_files().has(path)
+	_close_real_script_tab(path)
+	_remove_reload_helper(path)
+	assert_eq(first.get("data", {}).get("script_editor", "missing"), "reloaded")
+	assert_eq(second.get("data", {}).get("script_editor", "missing"), "reloaded")
+	assert_eq(shown, _reload_helper_source("new"), "the open tab shows the latest write")
+	assert_false(dirty, "the refreshed tab has no unsaved changes")
+
+
+func test_write_text_refreshes_open_script_editor_tab() -> void:
+	if not ScriptHandler._script_auto_reload_enabled():
+		skip("auto_reload_scripts_on_external_change is off in this editor")
+		return
+	var path := _unique_reload_path("tab_write_text")
+	_write_reload_helper("old", path)
+	var reason := _open_real_script_tab(path)
+	if not reason.is_empty():
+		_close_real_script_tab(path)
+		_remove_reload_helper(path)
+		skip(reason)
+		return
+	var code_edit := ScriptHandler._open_script_code_edit(EditorInterface.get_script_editor(), path)
+	var result := FilesystemHandler.new().write_file({"path": path, "content": _reload_helper_source("new")})
+	var shown := code_edit.text
+	_close_real_script_tab(path)
+	_remove_reload_helper(path)
+	assert_eq(result.get("data", {}).get("script_editor", "missing"), "reloaded")
+	assert_eq(shown, _reload_helper_source("new"))
+
+
+func test_patch_script_keeps_unsaved_script_editor_tab() -> void:
+	var path := _unique_reload_path("tab_dirty")
+	_write_reload_helper("old", path)
+	var reason := _open_real_script_tab(path)
+	if not reason.is_empty():
+		_close_real_script_tab(path)
+		_remove_reload_helper(path)
+		skip(reason)
+		return
+	var script_editor := EditorInterface.get_script_editor()
+	var code_edit := ScriptHandler._open_script_code_edit(script_editor, path)
+	code_edit.set_caret_line(code_edit.get_line_count() - 1, false)
+	code_edit.insert_text_at_caret("# user edit\n")
+	var edited := code_edit.text
+	var dirty_before := script_editor.get_unsaved_files().has(path)
+	var result := _handler.patch_script({"path": path, "old_text": "\"old\"", "new_text": "\"new\""})
+	var shown := code_edit.text
+	var dirty_after := script_editor.get_unsaved_files().has(path)
+	# close_file drops the unsaved buffer without saving it, before any focus
+	# event can open Godot's "files changed on disk" dialog for it.
+	_close_real_script_tab(path)
+	var on_disk := FileAccess.get_file_as_string(path)
+	_remove_reload_helper(path)
+	assert_true(dirty_before, "fixture: the typed edit makes the tab dirty")
+	assert_eq(result.get("data", {}).get("script_editor", "missing"), "unsaved_changes_kept")
+	assert_eq(shown, edited, "the user's unsaved edit is not discarded")
+	assert_true(dirty_after, "the tab is still marked unsaved")
+	assert_eq(on_disk, _reload_helper_source("new"), "the MCP write is on disk")
+
+
 # ----- #908: C# authoring is text-only -----
 
 ## Every `.cs` write must say it was NOT validated. The GDScript shape
