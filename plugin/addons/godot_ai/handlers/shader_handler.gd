@@ -110,7 +110,7 @@ func create_shader(params: Dictionary) -> Dictionary:
 
 func get_shader(params: Dictionary) -> Dictionary:
 	var path: String = params.get("path", "")
-	var path_err = McpPathValidator.path_error(path, "path")
+	var path_err = McpPathValidator.read_error(path, "path")
 	if path_err != null:
 		return path_err
 	if not FileAccess.file_exists(path):
@@ -178,9 +178,11 @@ func validate_shader(params: Dictionary) -> Dictionary:
 		return type_err
 	## Standalone validation defaults to user:// scratch space. Pass base_dir to
 	## validate relative #include resolution against the directory the shader
-	## will live in.
+	## will live in. It is validated as a write target because validation writes
+	## scratch shader files there (#1305: a linked base_dir put them outside the
+	## project).
 	if not base_dir.is_empty():
-		var base_err = McpPathValidator.path_error(base_dir, "base_dir")
+		var base_err = McpPathValidator.path_error(base_dir, "base_dir", true)
 		if base_err != null:
 			return base_err
 		if not DirAccess.dir_exists_absolute(base_dir):
