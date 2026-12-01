@@ -306,14 +306,14 @@ Calls take the form:
 | `filesystem_manage` | `read_text`, `write_text`, `import_get`, `import_set`, `reimport`, `scan`, `search`, `move`, `rename`, `remove` |
 | `theme_manage` | `create`, `set_color`, `set_constant`, `set_font_size`, `set_stylebox_flat`, `set_stylebox_texture`, `set_font`, `set_icon`, `stylebox_override`, `apply` |
 | `ui_manage` | `set_anchor_preset`, `set_text`, `set_richtext`, `build_layout`, `draw_recipe` |
-| `resource_manage` | `search`, `load`, `inspect`, `assign`, `get_info`, `create`, `set_properties`, `sprite_frames_create`, `curve_set_points`, `environment_create`, `physics_shape_autofit`, `physics_shape_generate`, `gradient_texture_create`, `noise_texture_create` |
+| `resource_manage` | `search`, `load`, `inspect`, `mesh_surface_formats`, `assign`, `get_info`, `create`, `set_properties`, `sprite_frames_create`, `curve_set_points`, `environment_create`, `physics_shape_autofit`, `physics_shape_generate`, `gradient_texture_create`, `noise_texture_create` |
 | `api_manage` | `get_class` |
 | `client_manage` | `status`, `configure`, `remove` |
 | `tilemap_manage` | `tilemap_set_cell`, `tilemap_set_cells_rect`, `tilemap_clear`, `tilemap_get_cells` |
 | `tileset_manage` | `tileset_create_atlas`, `tileset_get_atlas_tiles`, `tileset_get_atlas_image` |
 | `gridmap_manage` | `gridmap_set_item`, `gridmap_fill`, `gridmap_clear`, `gridmap_get_used_cells`, `gridmap_list_library_items` |
 | `navigation_manage` | `bake`, `path_get` |
-| `csg_manage` | `csg_create`, `csg_set_operation` |
+| `csg_manage` | `csg_create`, `csg_set_operation`, `bake_mesh` |
 | `custom_manage` | `list`, `invoke` |
 
 `resource_manage(op="physics_shape_generate")` keeps `shape_type="box"` as its default.
@@ -585,6 +585,14 @@ are refused during validation. A post-save cache refresh failure explicitly repo
 
 ### Inspect a live native resource
 
+`resource_manage(op="mesh_surface_formats", params={"node_path":"/Main/Wall"})` reads
+one placed native ArrayMesh. Each row contains its surface index, Godot's numeric
+primitive type and format mask, and the names of the present array channels.
+Use `scene_file` to guard the edited scene. `offset` starts at zero, `limit`
+defaults to 16 (maximum 32), and `next_offset` is null on the last page.
+The operation reads cached surface metadata without extracting vertices or
+generating procedural meshes.
+
 `resource_manage(op="inspect", params={"node_path":"/Main/Collider","property":"shape","depth":2})`
 reads a Resource already assigned to a native node property. It does not load,
 save, duplicate, or mutate resources. Existing node reads and `load` keep their
@@ -611,6 +619,41 @@ construction budget can stop traversal sooner. The complete encoded operation
 result is capped at 64 KiB, including graph and truncation metadata. This is not
 a cap on the surrounding MCP wire frame. A result that cannot fit is refused
 with an explicit size error; reducing depth can make the request fit.
+
+### Bake a CSG doorway into a reusable mesh
+
+```python
+csg_manage(
+    op="bake_mesh",
+    params={
+        "path": "/Workshop/Doorway",
+        "resource_path": "res://meshes/doorway.res",
+        "scene_file": "res://levels/workshop.tscn",
+    },
+    session_id=workshop_editor,
+)
+```
+
+Choose the CSG root that owns the combined geometry. The bake uses the live
+editor geometry, including unsaved changes, and saves vertices in that root's
+local coordinates. Assign the resulting `ArrayMesh` to a `MeshInstance3D` in
+another scene. Moving the new instance places the entire doorway.
+
+By default the mesh keeps its surface materials. External material assets stay
+linked, and scene-local materials are embedded in the new file. Set `apply_material_override`
+to `True` to put the root's whole-node material override on every surface. When
+the root has no override, the original surfaces keep their materials. Collision
+and overlays belong to the source node. The source blockout stays editable,
+and subsequent geometry edits require another bake to a fresh path.
+
+The destination must be a fresh `res://` file ending in `.res` or `.tres`.
+The editor refuses linked paths and rechecks the destination after staging the
+mesh. On Unix, an independent writer that creates the file between this final
+check and the rename can have its file replaced.
+Call the operation directly so Godot can finish updating the CSG geometry.
+The response includes `resource_path`, `surface_count`, and
+`material_override_applied`. File creation returns `undoable: false`
+with a reason and a cleanup hint.
 
 ### Refresh generated physics shapes
 
