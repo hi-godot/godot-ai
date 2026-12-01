@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import signal
 import socket
 import time
+import weakref
 from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import fastmcp
 from fastmcp import FastMCP
 from fastmcp.tools import Tool
 from starlette.requests import Request
@@ -437,7 +440,53 @@ ACCEPT_FAILED_MESSAGE = "Accept failed on a socket"
 PROBE_FAILURE_THRESHOLD = 3  # threshold rationale: docs/server-lifecycle.md listener probe
 
 
-def listener_exit_request() -> Callable[[], None]:
+def _uvicorn_shutting_down() -> Callable[[], bool]:
+    """Return a predicate that becomes True once uvicorn starts shutting down."""
+    server_ref: weakref.ReferenceType[Any] | None = None
+
+    def check() -> bool:
+        nonlocal server_ref
+        for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)):
+            if sig is None:
+                continue
+            handler = signal.getsignal(sig)
+            owner = getattr(handler, "__self__", None)
+            if owner is not None and (
+                hasattr(owner, "should_exit") or hasattr(owner, "force_exit")
+            ):
+                server_ref = weakref.ref(owner)
+                if getattr(owner, "should_exit", False) or getattr(owner, "force_exit", False):
+                    return True
+        if server_ref is not None:
+            owner = server_ref()
+            if owner is not None and (
+                getattr(owner, "should_exit", False) or getattr(owner, "force_exit", False)
+            ):
+                return True
+        return False
+
+    return check
+
+
+def listener_probe_host(
+    allow_host_networks: Sequence[IPNetwork] | None = None,
+    *,
+    configured_host: str | None = None,
+) -> str:
+    """Return the local probe address matching the HTTP listener's family."""
+    if allow_host_networks:
+        if any(isinstance(net, ipaddress.IPv4Network) for net in allow_host_networks):
+            return "127.0.0.1"
+        return "::1"
+    host = (configured_host if configured_host is not None else fastmcp.settings.host).strip()
+    if ":" in host:
+        return "::1"
+    return "127.0.0.1"
+
+
+def listener_exit_request(
+    *, is_shutting_down: Callable[[], bool] | None = None
+) -> Callable[[], None]:
     """Build the shutdown request shared by both dead-listener triggers.
 
     It signals this process at most once, because a second SIGINT makes
@@ -452,10 +501,11 @@ def listener_exit_request() -> Callable[[], None]:
     arm the triggers (``create_server(exit_on_listener_loss=True)``).
     """
     signaled = False
+    shutting_down = _uvicorn_shutting_down() if is_shutting_down is None else is_shutting_down
 
     def request() -> None:
         nonlocal signaled
-        if not signaled:
+        if not signaled and not shutting_down():
             signaled = True
             signal.raise_signal(signal.SIGINT)
 
@@ -501,9 +551,11 @@ def exit_on_dead_listener(
 async def watch_http_listener(
     http_port: int,
     *,
+    host: str = "127.0.0.1",
     poll_seconds: float,
     shutdown: Callable[[], None],
     probe_timeout: float | None = None,
+    stop_when: Callable[[], bool] | None = None,
 ) -> None:
     """Exit once a local connect to the HTTP port stops succeeding.
 
@@ -518,18 +570,27 @@ async def watch_http_listener(
     strictly contained inside one poll interval at any poll cadence. The exit
     needs :data:`PROBE_FAILURE_THRESHOLD` consecutive failed polls so one slow
     poll under load cannot shut a healthy server down.
+
+    ``stop_when`` stops the probe once an ordinary server shutdown begins, so
+    closing listeners during graceful request draining cannot send a second
+    SIGINT that turns draining into ``force_exit``.
     """
     guarded = False
     failures = 0
     effective_timeout = poll_seconds / 2 if probe_timeout is None else probe_timeout
+    should_stop = _uvicorn_shutting_down() if stop_when is None else stop_when
     while True:
         await asyncio.sleep(poll_seconds)
+        if should_stop():
+            return
         try:
             _, writer = await asyncio.wait_for(
-                asyncio.open_connection("127.0.0.1", http_port),
+                asyncio.open_connection(host, http_port),
                 timeout=effective_timeout,
             )
         except (OSError, asyncio.TimeoutError):
+            if should_stop():
+                return
             if not guarded:
                 continue
             failures += 1
@@ -626,7 +687,8 @@ def create_server(
 
         ws_task = asyncio.create_task(ws_server.start())
         logger.info("WebSocket server starting on port %d", ws_server.port)
-        request_listener_exit = listener_exit_request()
+        shutting_down = _uvicorn_shutting_down()
+        request_listener_exit = listener_exit_request(is_shutting_down=shutting_down)
         restore_loop_handler: Callable[[], None] | None = None
         try:
             await ws_server.wait_until_ready()
@@ -716,8 +778,10 @@ def create_server(
             listener_probe_task = asyncio.create_task(
                 watch_http_listener(
                     http_port,
+                    host=listener_probe_host(allow_host_networks),
                     poll_seconds=poll_seconds_from_env(),
                     shutdown=request_listener_exit,
+                    stop_when=shutting_down,
                 )
             )
 

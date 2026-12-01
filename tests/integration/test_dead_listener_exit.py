@@ -14,15 +14,18 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import uvicorn
 
 from godot_ai import server as server_module
 from godot_ai.server import (
     ACCEPT_FAILED_MESSAGE,
     exit_on_dead_listener,
     listener_exit_request,
+    listener_probe_host,
     watch_http_listener,
 )
 from godot_ai.transport.capability import read_capabilities
+from godot_ai.transport.origin_guard import parse_allow_hosts
 from tests.conftest import create_test_server, isolate_capability_directory
 
 ## The lifecycle under test never binds these; they only feed the factory.
@@ -235,3 +238,261 @@ async def test_lifespan_arms_listener_triggers_only_on_request(monkeypatch, tmp_
         assert probed.is_set() is armed
         assert (loop.get_exception_handler() is not before) is armed
     assert loop.get_exception_handler() is before
+
+
+@pytest.mark.parametrize(
+    ("allow_hosts", "configured_host", "expected"),
+    [
+        (None, "127.0.0.1", "127.0.0.1"),
+        (None, "::", "::1"),
+        (None, "::1", "::1"),
+        (["::1/128"], "127.0.0.1", "::1"),
+        (["fd00::/8"], "127.0.0.1", "::1"),
+        (["203.0.113.0/24"], "::", "127.0.0.1"),
+        (["203.0.113.0/24", "::1/128"], "::", "127.0.0.1"),
+    ],
+)
+def test_listener_probe_host_matches_listener_family(allow_hosts, configured_host, expected):
+    networks = parse_allow_hosts(allow_hosts) if allow_hosts is not None else None
+    assert listener_probe_host(networks, configured_host=configured_host) == expected
+
+
+async def test_lifespan_passes_ipv6_probe_host_for_ipv6_listener(monkeypatch, tmp_path):
+    captured_hosts: list[str] = []
+
+    class FakeWebSocketServer:
+        def __init__(self, _registry, *, port: int, auth_token: str) -> None:
+            self.port = port
+
+        async def start(self) -> None:
+            await asyncio.Event().wait()
+
+        async def wait_until_ready(self) -> None:
+            return None
+
+    async def fake_watch_http_listener(_http_port, **kwargs) -> None:
+        captured_hosts.append(kwargs["host"])
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(server_module, "GodotWebSocketServer", FakeWebSocketServer)
+    monkeypatch.setattr(
+        server_module,
+        "GodotClient",
+        lambda *_args: SimpleNamespace(default_hint_policy="preserve"),
+    )
+    monkeypatch.setattr(server_module, "watch_http_listener", fake_watch_http_listener)
+    monkeypatch.setattr(server_module, "should_arm_reaper", lambda _owner_pid: False)
+    monkeypatch.setattr(server_module, "should_arm_idle_exit", lambda _owner_pid: False)
+    monkeypatch.setattr(server_module, "should_arm_attach_idle_exit", lambda: False)
+    monkeypatch.setattr(server_module, "shutdown_if_initialized", lambda: None)
+    isolate_capability_directory(monkeypatch, tmp_path)
+
+    server = create_test_server(
+        ws_port=FAKE_WS_PORT,
+        http_port=FAKE_HTTP_PORT,
+        allow_host_networks=parse_allow_hosts(["::1/128"]),
+        exit_on_listener_loss=True,
+    )
+    async with server._lifespan(server):
+        await asyncio.sleep(0)
+
+    assert captured_hosts == ["::1"]
+
+
+async def test_http_listener_probe_supports_ipv6_loopback():
+    calls: list[bool] = []
+    server_sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    task: asyncio.Task | None = None
+    try:
+        try:
+            server_sock.bind(("::1", 0))
+        except OSError as exc:
+            pytest.skip(f"IPv6 loopback unavailable: {exc}")
+        port = server_sock.getsockname()[1]
+        task = asyncio.create_task(
+            watch_http_listener(
+                port,
+                host="::1",
+                poll_seconds=0.02,
+                probe_timeout=0.05,
+                shutdown=lambda: calls.append(True),
+            )
+        )
+        server_sock.listen(5)
+        await asyncio.sleep(0.1)
+
+        server_sock.close()
+        await asyncio.wait_for(task, timeout=2.0)
+        assert calls == [True]
+    finally:
+        server_sock.close()
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+
+async def test_listener_exit_request_and_probe_suppress_signal_when_shutting_down(monkeypatch):
+    signals: list[int] = []
+    monkeypatch.setattr(signal, "raise_signal", signals.append)
+
+    request = listener_exit_request(is_shutting_down=lambda: True)
+    request()
+    assert signals == [], "already-shutting-down server must not receive a second SIGINT"
+
+    calls: list[bool] = []
+    shutting_down = False
+    server_sock = socket.socket()
+    task: asyncio.Task | None = None
+    try:
+        server_sock.bind(("127.0.0.1", 0))
+        server_sock.listen(5)
+        port = server_sock.getsockname()[1]
+        task = asyncio.create_task(
+            watch_http_listener(
+                port,
+                poll_seconds=0.02,
+                probe_timeout=0.05,
+                shutdown=lambda: calls.append(True),
+                stop_when=lambda: shutting_down,
+            )
+        )
+        await asyncio.sleep(0.08)
+
+        server_sock.close()
+        await asyncio.sleep(0.03)
+        shutting_down = True
+        await asyncio.wait_for(task, timeout=2.0)
+        assert calls == [], "ordinary shutdown must stop the probe before shutdown() fires"
+    finally:
+        server_sock.close()
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+
+async def test_probe_stops_on_ordinary_shutdown_without_cutting_drain_short(monkeypatch, tmp_path):
+    class FakeWebSocketServer:
+        def __init__(self, _registry, *, port: int, auth_token: str) -> None:
+            self.port = port
+
+        async def start(self) -> None:
+            await asyncio.Event().wait()
+
+        async def wait_until_ready(self) -> None:
+            return None
+
+    monkeypatch.setattr(server_module, "GodotWebSocketServer", FakeWebSocketServer)
+    monkeypatch.setattr(
+        server_module,
+        "GodotClient",
+        lambda *_args: SimpleNamespace(default_hint_policy="preserve"),
+    )
+    monkeypatch.setattr(server_module, "should_arm_reaper", lambda _owner_pid: False)
+    monkeypatch.setattr(server_module, "should_arm_idle_exit", lambda _owner_pid: False)
+    monkeypatch.setattr(server_module, "should_arm_attach_idle_exit", lambda: False)
+    monkeypatch.setattr(server_module, "shutdown_if_initialized", lambda: None)
+    monkeypatch.setenv("GODOT_AI_REAPER_POLL_SECONDS", "0.02")
+    isolate_capability_directory(monkeypatch, tmp_path)
+
+    with socket.socket() as ws_sock:
+        ws_sock.bind(("127.0.0.1", 0))
+        ws_port = ws_sock.getsockname()[1]
+
+    http_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    http_sock.bind(("127.0.0.1", 0))
+    http_sock.listen(socket.SOMAXCONN)
+    http_port = http_sock.getsockname()[1]
+
+    mcp_server = create_test_server(
+        ws_port=ws_port,
+        http_port=http_port,
+        exit_on_listener_loss=True,
+    )
+    inner_app = mcp_server.http_app(transport="streamable-http")
+
+    in_flight_started = asyncio.Event()
+    lifespan_shutdown_completed = False
+
+    async def app(scope, receive, send):
+        nonlocal lifespan_shutdown_completed
+        if scope["type"] == "lifespan":
+            async def tracked_send(message):
+                nonlocal lifespan_shutdown_completed
+                if message["type"] == "lifespan.shutdown.complete":
+                    lifespan_shutdown_completed = True
+                await send(message)
+
+            await inner_app(scope, receive, tracked_send)
+            return
+        if scope["type"] == "http" and scope.get("path") == "/slow-drain":
+            in_flight_started.set()
+            ## Hold longer than 3 * poll_seconds (0.06s) so an unguarded probe
+            ## would fire SIGINT during uvicorn's graceful drain.
+            await asyncio.sleep(0.25)
+            body = b"drained"
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 200,
+                    "headers": [(b"content-length", str(len(body)).encode("ascii"))],
+                }
+            )
+            await send({"type": "http.response.body", "body": body, "more_body": False})
+            return
+        await inner_app(scope, receive, send)
+
+    previous_sigterm = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, lambda *_args: None)
+    try:
+        async with mcp_server._lifespan_manager():
+            uvicorn_server = uvicorn.Server(
+                uvicorn.Config(
+                    app,
+                    host="127.0.0.1",
+                    port=http_port,
+                    timeout_graceful_shutdown=2,
+                    lifespan="on",
+                    log_level="warning",
+                )
+            )
+            serve_task = asyncio.create_task(uvicorn_server.serve(sockets=[http_sock]))
+            while not uvicorn_server.started:
+                await asyncio.sleep(0.01)
+            ## Let watch_http_listener complete its first healthy poll and arm.
+            await asyncio.sleep(0.08)
+
+            reader, writer = await asyncio.open_connection("127.0.0.1", http_port)
+            try:
+                request_bytes = (
+                    f"GET /slow-drain HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{http_port}\r\n"
+                    "Connection: close\r\n\r\n"
+                ).encode("ascii")
+                writer.write(request_bytes)
+                await writer.drain()
+                await asyncio.wait_for(in_flight_started.wait(), timeout=2.0)
+
+                signal.raise_signal(signal.SIGTERM)
+                response = await asyncio.wait_for(reader.read(), timeout=2.0)
+            finally:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except (ConnectionError, OSError):
+                    pass
+
+            await asyncio.wait_for(serve_task, timeout=2.0)
+    finally:
+        signal.signal(signal.SIGTERM, previous_sigterm)
+        http_sock.close()
+
+    assert b"200 OK" in response
+    assert response.endswith(b"drained")
+    assert uvicorn_server.force_exit is False
+    assert lifespan_shutdown_completed is True

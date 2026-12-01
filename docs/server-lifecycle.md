@@ -147,10 +147,13 @@ failure (Windows reports `WinError 64` and the proactor stops accepting)
 shuts itself down, releasing both ports and its capability record so the
 next editor or bridge can start a fresh one. Two independent triggers share
 one exit: the loop's exception handler for the accept-failure report, and a
-listener probe that connects to the HTTP port every poll interval. The probe
-arms after one successful connect, and `PROBE_FAILURE_THRESHOLD`
-consecutive failed polls request the shutdown, so a single slow poll under
-load cannot kill a healthy server. The process sends itself `SIGINT` once.
+listener probe that connects to the HTTP port on the listener's loopback
+address family (`::1` for IPv6-only binds, `127.0.0.1` otherwise) every poll
+interval. The probe arms after one successful connect, stops once an ordinary
+server shutdown begins so listener closure during request draining cannot force
+an early exit, and requires `PROBE_FAILURE_THRESHOLD` consecutive failed polls
+to request shutdown, so a single slow poll under load cannot kill a healthy
+server. The process sends itself `SIGINT` once.
 
 Only the CLI's non-reload HTTP transports arm these triggers
 (`create_server(exit_on_listener_loss=True)`), because the signal ends the
