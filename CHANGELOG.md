@@ -9,6 +9,19 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
 ### Fixed
 
+- On Windows, the dock now explains a `Port 8000 held by another process`
+  block caused by an AI client packaged as an MSIX app, such as the Claude
+  desktop app. The server that client starts can publish its private
+  capability record in the package's own
+  `%LOCALAPPDATA%\Packages\<package>\LocalCache\Local\godot-ai` folder, which
+  a normally started editor cannot see. When the port is held, no readable
+  record exists, and such a copy exists, the dock names the package and how
+  to fix it: quit the client, make sure `%LOCALAPPDATA%\godot-ai` exists,
+  delete the redirected folder, then restart. The plugin only checks that the
+  file exists and never reads it. Records are still read from and written to
+  the same place
+  ([#1279](https://github.com/hi-godot/godot-ai/issues/1279)).
+
 - Writes no longer follow a symlink or junction out of the project. A link
   inside the project that pointed elsewhere let `filesystem_manage`
   `write_text`, `script_create`, `script_patch`, scene create, save and save

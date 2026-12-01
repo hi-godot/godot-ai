@@ -2872,6 +2872,40 @@ func test_unknown_port_discovery_names_the_failure_in_status_and_panel() -> void
 	dock.free()
 
 
+func test_packaged_client_record_hint_names_the_hidden_record_in_status_and_panel() -> void:
+	## #1279: an MSIX-packaged AI client's private copy of the record.
+	var message := (
+		"Port 8000 is occupied by another process. A packaged (MSIX) AI client, "
+		+ "Claude_pzs8sxrjxfjjc, keeps a private copy of the Godot AI capability record in "
+		+ "C:\\Users\\u\\AppData\\Local\\Packages\\Claude_pzs8sxrjxfjjc\\LocalCache\\Local\\godot-ai, "
+		+ "which an editor started outside that package cannot see."
+	)
+	var dock := McpDockScript.new()
+	dock._build_ui()
+	dock.present_lifecycle_snapshot({
+		"state": McpServerState.FOREIGN_PORT,
+		"episode_reason": "occupied",
+		"conflict_port": 8000,
+		"blocked_hint": McpServerLifecycleManager.PACKAGED_CLIENT_RECORD_HINT,
+		"message": message,
+	})
+	dock._update_status()
+	assert_eq(dock._status_label.text, "Port 8000 held; a packaged AI client may hide its record")
+	assert_contains(dock._crash_output.get_parsed_text(), "Claude_pzs8sxrjxfjjc")
+	assert_true(dock._port_picker_panel.visible, "moving the port remains an option")
+	## Any other hint keeps the generic heading.
+	dock.present_lifecycle_snapshot({
+		"state": McpServerState.FOREIGN_PORT,
+		"episode_reason": "occupied",
+		"conflict_port": 8000,
+		"blocked_hint": McpServerLifecycleManager.STALE_PRE_V4_HINT,
+		"message": "",
+	})
+	dock._update_status()
+	assert_eq(dock._status_label.text, "Port 8000 held by another process")
+	dock.free()
+
+
 func test_post_update_worker_receives_its_own_previous_policy_snapshot() -> void:
 	var owner := _RepinRecordingOwner.new()
 	var previous := {"known": true, "cutoff": "2025-01-02T03:04:05Z"}
