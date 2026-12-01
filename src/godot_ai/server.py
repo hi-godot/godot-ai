@@ -299,8 +299,8 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
     (
         "resource",
         "  resource_manage  search, load, inspect, assign, get_info, create, set_properties,\n"
-        "                   sprite_frames_create, curve_set_points, environment_create,\n"
-        "                   physics_shape_autofit, physics_shape_generate,\n"
+        "                   mesh_surface_formats, sprite_frames_create, curve_set_points,\n"
+        "                   environment_create, physics_shape_autofit, physics_shape_generate,\n"
         "                   gradient_texture_create,\n"
         "                   noise_texture_create\n",
     ),
@@ -326,7 +326,7 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
         "navigation",
         "  navigation_manage bake, path_get\n",
     ),
-    ("csg", "  csg_manage       csg_create, csg_set_operation\n"),
+    ("csg", "  csg_manage       csg_create, csg_set_operation, bake_mesh\n"),
     ("custom", "  custom_manage    list, invoke\n"),
 )
 
