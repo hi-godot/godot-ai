@@ -394,7 +394,9 @@ static func build_url_entry(client: McpClient, server_url: String, existing: Var
 
 
 ## Default verifier for a stored entry. Command entries must match every
-## launch-affecting value exactly; legacy URL or env keys are migration drift.
+## launch-affecting value exactly, except that Windows treats the separators in
+## the launcher command as interchangeable; legacy URL or env keys are
+## migration drift.
 ## For URL clients, assert `entry[entry_url_field] == url` AND every
 ## key in `entry_extra_fields` matches verbatim. Type-pinning for Cline /
 ## Roo / Kilo (`type: "streamable-http"` etc.) falls out of this — pre-fix
@@ -427,7 +429,7 @@ static func verify_entry(
 			if entry.has("args"):
 				return false
 		else:
-			if _command_differs(entry.get("command"), launch.get("command")):
+			if not McpClient.commands_equal(entry.get("command"), launch.get("command")):
 				return false
 			if not _arrays_equal(entry.get("args", null), launch.get("args", null)):
 				return false
@@ -504,21 +506,12 @@ static func _arrays_equal(left: Variant, right: Variant) -> bool:
 	return true
 
 
-## Windows path separators are interchangeable to the OS, and every client
-## tooling in the wild normalizes them differently: official configurators may
-## write mixed separators (`Scripts/pythonw.exe`) while other tooling rewrites
-## the same entry with fully-normalized backslashes. Compare commands with
-## separators unified so equivalent Windows paths are not flagged as drift.
-static func _command_differs(stored: Variant, expected: Variant) -> bool:
-	if typeof(stored) != TYPE_STRING or typeof(expected) != TYPE_STRING:
-		return stored != expected
-	return stored.replace("\\", "/") != expected.replace("\\", "/")
-
-
 ## Array-shaped command entries compare the executable (first element) with the
-## same separator normalization as the flat shape; the remaining arguments must
-## match exactly so a changed argument still fails verification.
-static func _command_arrays_equal(stored: Variant, expected: Variant) -> bool:
+## same rule as the flat shape (`McpClient.commands_equal`); the remaining
+## arguments must match exactly so a changed argument still fails verification.
+static func _command_arrays_equal(
+	stored: Variant, expected: Variant, platform: String = OS.get_name()
+) -> bool:
 	if not (stored is Array or stored is PackedStringArray):
 		return false
 	if not (expected is Array or expected is PackedStringArray):
@@ -529,12 +522,9 @@ static func _command_arrays_equal(stored: Variant, expected: Variant) -> bool:
 		return false
 	if stored_items.is_empty():
 		return true
-	if _command_differs(stored_items[0], expected_items[0]):
+	if not McpClient.commands_equal(stored_items[0], expected_items[0], platform):
 		return false
-	for i in range(1, stored_items.size()):
-		if stored_items[i] != expected_items[i]:
-			return false
-	return true
+	return _arrays_equal(stored_items.slice(1), expected_items.slice(1))
 
 
 ## Read a config file once and parse the captured text. Returns

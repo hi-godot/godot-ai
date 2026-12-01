@@ -6958,6 +6958,142 @@ func test_path_template_expand_home_falls_back_to_userprofile() -> void:
 		"$HOME and ~ must resolve identically — both go through _home()")
 
 
+# ----- launcher path separators (#1293) -----
+## `_test_attach_launch()` supplies a forward-slash command. Stored entries below
+## use other spellings of it: equal on Windows, drift everywhere else.
+
+const _BACKSLASH_COMMAND := "C:\\Python313\\pythonw.exe"
+const _MIXED_COMMAND := "C:\\Python313/pythonw.exe"
+const _OTHER_COMMAND := "C:\\Python312\\pythonw.exe"
+
+
+func test_commands_equal_normalizes_separators_only_on_windows() -> void:
+	var forward := "C:/Python313/pythonw.exe"
+	for stored in [_BACKSLASH_COMMAND, _MIXED_COMMAND]:
+		assert_true(McpClient.commands_equal(stored, forward, "Windows"), stored)
+		assert_true(McpClient.commands_equal(forward, stored, "Windows"), stored)
+		for platform in ["Linux", "macOS"]:
+			assert_false(McpClient.commands_equal(stored, forward, platform), platform)
+	assert_true(McpClient.commands_equal(_BACKSLASH_COMMAND, _MIXED_COMMAND, "Windows"))
+	assert_true(McpClient.commands_equal(forward, forward, "Linux"))
+	assert_false(McpClient.commands_equal(_OTHER_COMMAND, forward, "Windows"))
+	assert_false(McpClient.commands_equal(null, forward, "Windows"))
+
+
+func test_command_array_normalizes_only_the_executable() -> void:
+	var expected := ["C:/Python313/pythonw.exe", "C:/Tools/uv/uvx.exe"]
+	var respelled := [_BACKSLASH_COMMAND, "C:/Tools/uv/uvx.exe"]
+	assert_true(McpJsonStrategy._command_arrays_equal(respelled, expected, "Windows"))
+	assert_false(McpJsonStrategy._command_arrays_equal(respelled, expected, "Linux"))
+	var changed_arg := [_BACKSLASH_COMMAND, "C:\\Tools\\uv\\uvx.exe"]
+	assert_false(McpJsonStrategy._command_arrays_equal(changed_arg, expected, "Windows"))
+	var other := [_OTHER_COMMAND, "C:/Tools/uv/uvx.exe"]
+	assert_false(McpJsonStrategy._command_arrays_equal(other, expected, "Windows"))
+
+
+func test_json_flat_verify_handles_command_separators() -> void:
+	var c := _make_claude_flat_client(_tmp_scratch_path("godot_ai_separators.json"))
+	var launch := _test_attach_launch()
+	var current := McpJsonStrategy.build_entry(c, "http://unused", null, launch)
+	var on_windows := OS.get_name() == "Windows"
+	for command in [_BACKSLASH_COMMAND, _MIXED_COMMAND]:
+		var respelled := current.duplicate(true)
+		respelled["command"] = command
+		assert_eq(McpJsonStrategy.verify_entry(c, respelled, "http://unused", launch), on_windows, command)
+	var other := current.duplicate(true)
+	other["command"] = _OTHER_COMMAND
+	assert_false(McpJsonStrategy.verify_entry(c, other, "http://unused", launch))
+	var changed_arg := current.duplicate(true)
+	changed_arg["args"][2] = "C:\\Tools\\uv\\uvx.exe"
+	assert_false(McpJsonStrategy.verify_entry(c, changed_arg, "http://unused", launch))
+
+
+func test_json_command_array_verify_handles_command_separators() -> void:
+	var c := McpClientRegistry.get_by_id("opencode")
+	assert_eq(c.command_shape, McpClient.CommandShape.COMMAND_ARRAY)
+	var launch := _test_attach_launch()
+	var current := McpJsonStrategy.build_entry(c, "http://unused", null, launch)
+	var on_windows := OS.get_name() == "Windows"
+	for command in [_BACKSLASH_COMMAND, _MIXED_COMMAND]:
+		var respelled := current.duplicate(true)
+		respelled["command"][0] = command
+		assert_eq(McpJsonStrategy.verify_entry(c, respelled, "http://unused", launch), on_windows, command)
+	var other := current.duplicate(true)
+	other["command"][0] = _OTHER_COMMAND
+	assert_false(McpJsonStrategy.verify_entry(c, other, "http://unused", launch))
+	## argv[3] is launch arg 2, the uvx path.
+	var changed_arg := current.duplicate(true)
+	changed_arg["command"][3] = "C:\\Tools\\uv\\uvx.exe"
+	assert_false(McpJsonStrategy.verify_entry(c, changed_arg, "http://unused", launch))
+
+
+func test_yaml_verify_handles_command_separators() -> void:
+	var c := McpClientRegistry.get_by_id("hermes")
+	var launch := _test_attach_launch()
+	var current := McpYamlStrategy.build_entry(c, "http://unused", null, launch)
+	var on_windows := OS.get_name() == "Windows"
+	for command in [_BACKSLASH_COMMAND, _MIXED_COMMAND]:
+		var respelled := current.duplicate(true)
+		respelled["command"] = command
+		assert_eq(McpYamlStrategy.verify_entry(c, respelled, "http://unused", launch), on_windows, command)
+	var other := current.duplicate(true)
+	other["command"] = _OTHER_COMMAND
+	assert_false(McpYamlStrategy.verify_entry(c, other, "http://unused", launch))
+	var changed_arg := current.duplicate(true)
+	changed_arg["args"][2] = "C:\\Tools\\uv\\uvx.exe"
+	assert_false(McpYamlStrategy.verify_entry(c, changed_arg, "http://unused", launch))
+
+
+func test_dsh_verify_handles_command_separators() -> void:
+	var c := _make_test_dsh_client(_tmp_scratch_path("godot_ai_separators.yaml"))
+	var launch := _test_attach_launch()
+	var current := McpDshStrategy.build_entry(c, "godot-ai", "http://unused", null, launch)
+	var on_windows := OS.get_name() == "Windows"
+	for command in [_BACKSLASH_COMMAND, _MIXED_COMMAND]:
+		var respelled := current.duplicate(true)
+		respelled["command"] = command
+		assert_eq(
+			McpDshStrategy.verify_entry(c, respelled, "godot-ai", "http://unused", launch),
+			on_windows,
+			command,
+		)
+	var other := current.duplicate(true)
+	other["command"] = _OTHER_COMMAND
+	assert_false(McpDshStrategy.verify_entry(c, other, "godot-ai", "http://unused", launch))
+	var changed_arg := current.duplicate(true)
+	changed_arg["args"][2] = "C:\\Tools\\uv\\uvx.exe"
+	assert_false(McpDshStrategy.verify_entry(c, changed_arg, "godot-ai", "http://unused", launch))
+
+
+func test_toml_status_handles_command_separators() -> void:
+	var path := _tmp_scratch_path("godot_ai_separators.toml")
+	var c := _make_test_toml_client(path)
+	c.command_shape = McpClient.CommandShape.COMMAND_ARRAY
+	c.command_legacy_keys = PackedStringArray(["url"])
+	var launch := _test_attach_launch()
+	var on_windows := OS.get_name() == "Windows"
+	var respelled_status: McpClient.Status = (
+		McpClient.Status.CONFIGURED if on_windows else McpClient.Status.CONFIGURED_MISMATCH
+	)
+	var changed_arg := launch.duplicate(true)
+	changed_arg["args"][2] = "C:\\Tools\\uv\\uvx.exe"
+	var cases := [
+		[_BACKSLASH_COMMAND, launch["args"], respelled_status],
+		[_MIXED_COMMAND, launch["args"], respelled_status],
+		[_OTHER_COMMAND, launch["args"], McpClient.Status.CONFIGURED_MISMATCH],
+		[launch["command"], changed_arg["args"], McpClient.Status.CONFIGURED_MISMATCH],
+	]
+	for row in cases:
+		_remove_if_exists(path)
+		var stored := launch.duplicate(true)
+		stored["command"] = row[0]
+		stored["args"] = row[1]
+		var written := McpTomlStrategy.configure(c, "godot-ai", "http://unused", stored)
+		assert_eq(written.get("status", ""), "ok", str(written.get("message", "")))
+		assert_eq(McpTomlStrategy.check_status(c, "godot-ai", "http://unused", launch), row[2], str(row[0]))
+	_remove_if_exists(path)
+
+
 # ----- helpers -----
 
 func _test_attach_launch() -> Dictionary:

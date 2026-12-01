@@ -285,9 +285,10 @@ static func build_url_entry(
 
 
 ## Verify a stored `config` dict matches the current launch. Command mode
-## checks every launch-affecting value exactly and requires legacy URL keys
-## gone; serverName must match the pinned namespace. URL mode checks the url
-## and the streamable-http pin.
+## checks every launch-affecting value exactly (the launcher command follows
+## `McpClient.commands_equal`) and requires legacy URL keys gone; serverName
+## must match the pinned namespace. URL mode checks the url and the
+## streamable-http pin.
 static func verify_entry(
 	client: McpClient,
 	config: Dictionary,
@@ -303,7 +304,7 @@ static func verify_entry(
 		for key in client.command_legacy_keys:
 			if config.has(String(key)):
 				return false
-		if config.get("command") != launch.get("command"):
+		if not McpClient.commands_equal(config.get("command"), launch.get("command")):
 			return false
 		if not _arrays_equal(config.get("args", null), launch.get("args", null)):
 			return false
