@@ -651,6 +651,9 @@ func test_resource_track_invalid_paths_and_values_are_atomic() -> void:
 		["Mesh:script", 1.0, "cannot be animated"],
 		["Mesh:material_override:script", 1.0, "cannot be animated"],
 		["Mesh:material_override:source_file", "res://other.png", "holds a file path"],
+		# Refused even when the target does not exist yet.
+		["LaterMesh:script", 1.0, "cannot be animated"],
+		["LaterMesh:material_override:resource_path", "res://other.tres", "cannot be animated"],
 		# Tracks resolve only inside the edited scene.
 		["/root:process_mode", 0, "not absolute"],
 		["../../..:process_mode", 0, "inside the edited scene"],
@@ -2468,6 +2471,25 @@ func test_preset_fade_missing_target() -> void:
 	assert_true(msg.contains("root_node"), "missing root_node hint: %s" % msg)
 	assert_true(msg.contains("scene-absolute") or msg.contains("/Main"),
 		"missing scene-absolute path hint: %s" % msg)
+	_remove_node(player_path)
+
+
+func test_preset_refuses_targets_outside_the_edited_scene() -> void:
+	## A preset would animate whatever it resolves, and both path spellings can
+	## reach editor nodes: `..` past the scene root, and an absolute SceneTree
+	## path through ScenePath's fallback.
+	var scene_root := EditorInterface.get_edited_scene_root()
+	var player_path := _add_player("TestPresetOutsideScene")
+	if scene_root == null or player_path.is_empty():
+		skip("Scene not ready")
+		return
+	var editor_control := EditorInterface.get_base_control()
+	for target_path: String in ["..", String(editor_control.get_path())]:
+		var result := _handler.preset_fade({"player_path": player_path, "target_path": target_path, "mode": "in"})
+		assert_is_error(result, ErrorCodes.NODE_NOT_FOUND)
+		if result.has("error"):
+			assert_contains(result.error.message, "inside the edited scene")
+	assert_eq(_fetch_anim(player_path, "fade_in"), null, "No animation is authored for a refused target")
 	_remove_node(player_path)
 
 

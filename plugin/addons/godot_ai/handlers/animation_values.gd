@@ -282,6 +282,12 @@ static func resolve_track_prop_context(track_path: String, player: AnimationPlay
 	# editor is the editor's own UI rather than the edited scene.
 	if NodePath(track_path).is_absolute():
 		return {"error": "Track path must be relative to AnimationPlayer.root_node, not absolute: '%s'" % track_path}
+	# Refuse protected names before the unresolved-target pass-through below,
+	# so a track to a node that does not exist yet cannot store them either.
+	for index in range(1, parts.size()):
+		var segment := StringName(parts[index])
+		if segment in _PROTECTED_TRACK_PROPERTIES or segment in _PROTECTED_RESOURCE_TRACK_PROPERTIES:
+			return {"error": "Property '%s' cannot be animated (track path: '%s')" % [segment, track_path]}
 
 	var root_node: Node = override_root_node
 	if root_node == null:

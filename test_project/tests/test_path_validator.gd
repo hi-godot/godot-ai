@@ -592,14 +592,18 @@ func test_project_run_autosave_refuses_an_unsaved_scene_behind_a_link() -> void:
 	var prior: Variant = settings.get_setting(key) if settings.has_setting(key) else null
 	settings.set_setting(key, true)
 	var linked_scene := _LINK_PATH + "/level.tscn"
-	var refused: Variant = handler._autosave_link_error(PackedStringArray(["res://main.tscn", linked_scene]))
+	var refused: Variant = handler._autosave_link_error(PackedStringArray(["res://main.tscn", linked_scene]), "res://main.tscn")
 	assert_true(refused is Dictionary, "an unsaved scene behind a link must refuse the autosave")
 	if refused is Dictionary:
 		assert_contains(refused.error.message, "filesystem link")
 		assert_contains(refused.error.message, "autosave=false")
-	assert_eq(handler._autosave_link_error(PackedStringArray(["res://main.tscn", ""])), null, "ordinary unsaved scenes still autosave")
+	## Unsaved global history makes the editor save the current scene even
+	## when get_unsaved_scenes() does not list it.
+	assert_true(handler._autosave_link_error(PackedStringArray(), linked_scene) is Dictionary, "the current scene behind a link must refuse the autosave")
+	assert_eq(handler._autosave_link_error(PackedStringArray(["res://main.tscn", ""]), "res://main.tscn"), null, "ordinary unsaved scenes still autosave")
+	assert_eq(handler._autosave_link_error(PackedStringArray(), ""), null, "a never-saved current scene is not a link")
 	settings.set_setting(key, false)
-	assert_eq(handler._autosave_link_error(PackedStringArray([linked_scene])), null, "nothing is saved when the editor does not save before running")
+	assert_eq(handler._autosave_link_error(PackedStringArray([linked_scene]), linked_scene), null, "nothing is saved when the editor does not save before running")
 	if prior == null:
 		settings.erase(key)
 	else:
