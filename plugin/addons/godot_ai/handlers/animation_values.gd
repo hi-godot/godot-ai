@@ -315,6 +315,13 @@ static func resolve_track_prop_context(track_path: String, player: AnimationPlay
 			if holder is Resource:
 				target = holder
 				continue
+			# Playback follows a Node-valued property too (get_indexed), so keep
+			# walking through it and check each later property on its real owner.
+			if holder is Node:
+				if McpScenePath.from_node(holder, scene_root).is_empty():
+					return {"error": "Track path '%s' reaches a node outside the edited scene through '%s'" % [track_path, name]}
+				target = holder
+				continue
 			if holder == null:
 				return {"error": "Resource property '%s' is null in track path '%s'; assign the resource first" % [name, track_path]}
 			if prop_type == TYPE_NIL:
@@ -325,9 +332,9 @@ static func resolve_track_prop_context(track_path: String, player: AnimationPlay
 			if component_type != TYPE_NIL:
 				return _track_property_context(target, property, component_type, track_path, prop_type)
 		if not target is Resource:
-			# Retain existing authoring support for uncommon node subpaths, but
-			# still refuse protected names among the segments left unwalked
-			# (for example `Mesh:owner:script`, which hops through a Node).
+			# Retain existing authoring support for uncommon node subpaths (such
+			# as a key inside a Dictionary property), but still refuse protected
+			# names among the segments left unwalked.
 			return _unresolved_track_context(parts.slice(index), track_path)
 		return {"error": "Expected a resource property or a known scalar component after '%s' in track path '%s'" % [name, track_path]}
 	return {"error": "Track path has no writable property: '%s'" % track_path}

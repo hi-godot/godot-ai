@@ -35,6 +35,7 @@ class ReadOnlyTrackMaterial extends StandardMaterial3D:
 ## property; only Resource owners refuse those names.
 class NodeWithResourceName extends Node3D:
 	var resource_name := 0.0
+	var linked: Node
 
 
 func suite_name() -> String:
@@ -694,6 +695,25 @@ func test_resource_track_invalid_paths_and_values_are_atomic() -> void:
 		"keyframes": [{"time": 0.0, "value": 0.5}],
 	})
 	assert_true(node_variable.has("data"), "A Node script variable named resource_name stays animatable: %s" % str(node_variable))
+	# Playback follows a Node-valued property, so every property after the hop
+	# is checked on its real owner: scalars stay animatable, file paths do not.
+	named.linked = mesh
+	var hop_scalar := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:linked:material_override:dynamic_weight",
+		"keyframes": [{"time": 0.0, "value": 0.5}],
+	})
+	assert_true(hop_scalar.has("data"), "A scalar after a Node hop stays animatable: %s" % str(hop_scalar))
+	var tracks_before_hop := clip.get_track_count()
+	var hop_file := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:linked:material_override:source_file",
+		"keyframes": [{"time": 0.0, "value": "res://other.png"}],
+	})
+	assert_is_error(hop_file, ErrorCodes.INVALID_PARAMS)
+	if hop_file.has("error"):
+		assert_contains(hop_file.error.message, "holds a file path")
+	assert_eq(clip.get_track_count(), tracks_before_hop)
 	for spec in [
 		["dynamic_weight", "0.75", 0.75],
 		["cell:x", 2147483647.0, 2147483647],
