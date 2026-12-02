@@ -148,11 +148,17 @@ async def _editor(client, godot: str, project: Path, log: Path):
             except (AssertionError, TimeoutError) as exc:
                 raise AssertionError(log.read_text(encoding="utf-8", errors="replace")) from exc
 
-            async def tool(name, /, **arguments):
+            async def tool(name, /, *, error=None, **arguments):
                 assert process.poll() is None and identity.is_running(), log
                 result = await client.call_tool(
-                    name, {**arguments, "session_id": session["session_id"]}
+                    name,
+                    {**arguments, "session_id": session["session_id"]},
+                    raise_on_error=error is None,
                 )
+                if error is not None:
+                    assert result.is_error, result
+                    assert result.structured_content["error"]["code"] == error, result
+                    return result.structured_content["error"]
                 return result.data
 
             yield tool, session

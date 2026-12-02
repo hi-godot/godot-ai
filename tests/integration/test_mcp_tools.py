@@ -5149,6 +5149,13 @@ class TestPerCallSessionRouting:
         ("tool", "params"),
         [
             ("node_create", {"type": "Node3D", "name": "Blocked"}),
+            (
+                "scene_manage",
+                {
+                    "op": "inherit",
+                    "params": {"base_path": "res://Door.tscn", "path": "res://D.tscn"},
+                },
+            ),
             ("scene_manage", {"op": "instantiate", "params": {"scene_path": "res://Door.tscn"}}),
         ],
     )

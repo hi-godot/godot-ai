@@ -334,6 +334,43 @@ func test_create_scene_embeds_and_preserves_uid() -> void:
 		"overwriting a scene at the same path must preserve its original uid")
 
 
+# ----- inherit_scene (validation only — the native success path runs in a separate editor) -----
+
+func test_inherit_scene_validates_paths() -> void:
+	var path := "res://tests/_mcp_inherited_scene.tscn"
+	assert_is_error(_handler.inherit_scene({"path": path}), ErrorCodes.MISSING_REQUIRED_PARAM)
+	assert_is_error(_handler.inherit_scene({"base_path": "res://main.tscn"}), ErrorCodes.MISSING_REQUIRED_PARAM)
+	assert_is_error(_handler.inherit_scene({"base_path": true, "path": path}), ErrorCodes.WRONG_TYPE)
+	assert_is_error(_handler.inherit_scene({"base_path": "user://base.tscn", "path": path}), ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(_handler.inherit_scene({"base_path": "res://main.tscn", "path": "res://../outside.tscn"}), ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(_handler.inherit_scene({"base_path": "res://main.tscn", "path": "res://tests/inheritance.scn"}), ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(_handler.inherit_scene({"base_path": "res://tests/_mcp_missing_base.tscn", "path": path}), ErrorCodes.RESOURCE_NOT_FOUND)
+
+
+func test_inherit_scene_refuses_dirty_base_tab() -> void:
+	var base := "res://main.tscn"
+	var tabs := FakeSceneTabs.new()
+	tabs.open = PackedStringArray([base, "res://other.tscn"])
+	tabs.unsaved = PackedStringArray([base])
+	tabs.current = "res://other.tscn"
+	_handler._scene_tabs = tabs
+	var refused := _handler.inherit_scene({"base_path": "res://./main.tscn", "path": "res://tests/_mcp_inherited_scene.tscn"})
+	_handler._scene_tabs = SceneHandler.SceneTabs.new()
+
+	assert_is_error(refused, ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_contains(refused.error.message, "Save the base scene first")
+	assert_eq(refused.error.data.reason, "base_unsaved")
+	assert_eq(tabs.current, "res://other.tscn")
+
+
+func test_inherit_scene_refuses_existing_destination() -> void:
+	_handler._scene_tabs = FakeSceneTabs.new()
+	var refused := _handler.inherit_scene({"base_path": "res://snowman.tscn", "path": "res://./main.tscn"})
+	_handler._scene_tabs = SceneHandler.SceneTabs.new()
+	assert_is_error(refused, ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_eq(refused.error.data.reason, "destination_exists")
+
+
 # ----- open_scene (validation only — opening scenes triggers UI that blocks test runner) -----
 
 func test_open_scene_missing_path() -> void:
