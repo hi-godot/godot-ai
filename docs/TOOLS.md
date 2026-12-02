@@ -518,7 +518,9 @@ lowercase `via` naming the same kind: `ext_resource` (`ext_resource` header
 without the target's UID), `resource_string` (other string in a
 `.tscn`/`.tres`), `script_literal`, `shader_literal`, `relative_literal`,
 `binary_resource` or `oversized_binary` (dependency records of a binary owner
-too large to read). The sub-code suffix is the same word in uppercase.
+too large to read). The sub-code suffix is the same word in uppercase. A
+reference whose kind is missing or unknown returns the defensive fallback
+`MUTATION_PATH_REWRITE_UNCLASSIFIED`.
 A mutation path that is itself linked is refused with `INVALID_PARAMS`
 (`MUTATION_LINKED_PATH`), including when `force=true`. Engine metadata, VCS
 internals and the loaded plugin implementation are excluded. Hidden folders and
