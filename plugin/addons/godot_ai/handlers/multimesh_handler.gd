@@ -248,8 +248,22 @@ static func _step(job: Dictionary, budget_usec: int) -> bool:
 		error = _stage_candidate(job)
 		if not error.is_empty():
 			return _finish(job, error)
-		job.phase = "commit"
+		job.phase = "validate_channels" if job.use_colors or job.use_custom_data else "commit"
+		job.index = 0
 		work += 1
+	while job.phase == "validate_channels" and int(job.index) < rows.size():
+		if _frame_spent(start, budget_usec, work):
+			return false
+		var index: int = job.index
+		var offset: int = index * job.stride
+		for component in range(_TRANSFORM_FLOATS, job.stride):
+			if not is_finite(job.buffer[offset + component]):
+				var field := "color" if job.use_colors and component < _TRANSFORM_FLOATS + _CHANNEL_FLOATS else "custom_data"
+				return _finish(job, _row_error(ErrorCodes.VALUE_OUT_OF_RANGE, index, field, "became non-finite in the native buffer"))
+		job.index = index + 1
+		work += 1
+	if job.phase == "validate_channels":
+		job.phase = "commit"
 	if _frame_spent(start, budget_usec, work):
 		return false
 	return _finish(job, _commit(job, Time.get_ticks_msec))
@@ -375,6 +389,7 @@ static func _stage_candidate(job: Dictionary) -> Dictionary:
 		candidate.buffer = job.buffer
 	# Compare native buffers when deciding whether a property swap is necessary.
 	var candidate_buffer := _read_buffer(candidate)
+	job.buffer = candidate_buffer
 	if candidate_buffer.size() != count * int(job.stride):
 		return ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Godot did not retain the full MultiMesh instance buffer")
 	var settings: Dictionary = job.previous_settings
