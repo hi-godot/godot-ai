@@ -27,9 +27,7 @@ class PlacementPathErrors extends Logger:
 var _undo: EditorUndoRedoManager
 var _handler: NodeHandler
 var _root: Node
-var _original_root: Node
-var _host_path := ""
-var _host_history_id: int
+var _history_id: int
 var _history: UndoRedo
 var _global_history: UndoRedo
 var _before_version: int
@@ -48,28 +46,24 @@ func suite_name() -> String:
 
 
 func suite_setup(ctx: Dictionary) -> void:
-	_original_root = EditorInterface.get_edited_scene_root()
-	if _original_root == null or _original_root.scene_file_path.is_empty():
-		skip_suite("Instance placement needs a saved scene tab to return to after testing")
+	_root = EditorInterface.get_edited_scene_root()
+	if _root == null:
+		skip_suite("Instance placement requires an edited scene")
+		return
+	_undo = ctx.undo_redo
+	_handler = NodeHandler.new(_undo)
+	_history_id = _undo.get_object_history_id(_root)
+	_history = _undo.get_history_undo_redo(_history_id)
+	_global_history = _undo.get_history_undo_redo(EditorUndoRedoManager.GLOBAL_HISTORY)
+	# Godot can clear only a whole history. Leave preexisting user actions
+	# and the dirty flag untouched. CI runs this suite on its fresh scene.
+	if _history.has_undo() or _history.has_redo() or _root.scene_file_path in EditorInterface.get_unsaved_scenes():
+		skip_suite("Instance placement needs a clean scene with an empty undo/redo history")
 		return
 	_directory = "res://tests/_mcp_test_placement_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()]
 	if DirAccess.make_dir_absolute(_directory) != OK:
 		fail_setup("Could not create temporary scene fixture directory")
 		return
-	_host_path = _save_fixture(Node3D.new(), "PlacementHost")
-	if _host_path.is_empty():
-		fail_setup("Could not save the test host scene")
-		return
-	EditorInterface.open_scene_from_path(_host_path)
-	_root = EditorInterface.get_edited_scene_root()
-	if _root == null or _root.scene_file_path != _host_path:
-		fail_setup("Could not select the placement fixture's scene tab")
-		return
-	_undo = ctx.undo_redo
-	_handler = NodeHandler.new(_undo)
-	_host_history_id = _undo.get_object_history_id(_root)
-	_history = _undo.get_history_undo_redo(_host_history_id)
-	_global_history = _undo.get_history_undo_redo(EditorUndoRedoManager.GLOBAL_HISTORY)
 	_source_2d = _save_2d("Saved2D", false)
 	_source_3d = _save_3d("Saved3D", false)
 	_top_2d = _save_2d("Top2D", true)
@@ -94,20 +88,13 @@ func teardown() -> void:
 		if not undone:
 			break
 
-	# The manager owns a second set of undo/redo stacks. Only the scratch
-	# tab's history may be cleared; the original tab keeps its prior actions.
-	_undo.clear_history(_host_history_id, false)
+	# The scene history was empty and clean on entry. Clear the fixture's
+	# redo entries from both the underlying UndoRedo and the editor manager.
+	_undo.clear_history(_history_id, false)
 	assert_false(_history.has_undo() or _history.has_redo(), "No fixture action may survive teardown")
 
 
 func suite_teardown() -> void:
-	var current := EditorInterface.get_edited_scene_root()
-	if current != null and not _host_path.is_empty() and current.scene_file_path == _host_path:
-		if EditorInterface.close_scene() != OK:
-			push_error("Could not close the temporary placement tab")
-			return
-		if EditorInterface.get_edited_scene_root() != _original_root and is_instance_valid(_original_root):
-			EditorInterface.open_scene_from_path(_original_root.scene_file_path)
 	for path in _files:
 		if FileAccess.file_exists(path):
 			DirAccess.remove_absolute(path)
@@ -334,27 +321,20 @@ func test_missing_dependency_is_reported_before_scene_load() -> void:
 	assert_contains(cached_result.get("error", {}).get("message", ""), missing)
 
 
-func test_refuses_oversized_cached_collection_before_placing() -> void:
-	var source := _save_resource_dependency("LargeCache", "[gd_resource type=\"Resource\" format=3]\n\n[resource]\n")
-	var cached := ResourceLoader.load(source.get_basename() + ".tres")
-	assert_true(cached != null)
-	if cached == null:
-		return
-	var entries: Array = []
-	entries.resize(NodeHandler.ScenePlacement.MAX_GRAPH_ENTRIES + 1)
-	cached.set_meta("links", entries)
-	var result := _assert_refused(_parent_3d(Vector3.ONE), source, {}, ErrorCodes.VALUE_OUT_OF_RANGE)
-	assert_contains(result.get("error", {}).get("message", ""), "graph entries")
-
-
-func test_refuses_oversized_resource_graph_before_loading() -> void:
+func test_places_scene_with_many_saved_dependencies() -> void:
 	var declarations := PackedStringArray(["[gd_scene format=3]", ""])
-	for index in NodeHandler.ScenePlacement.MAX_RESOURCE_PATHS:
-		declarations.append('[ext_resource type="Resource" path="%s/%d.tres" id="%d"]' % [_directory, index, index])
+	var references := PackedStringArray()
+	for index in 300:
+		var file := _write_fixture("asset_%d.tres" % index, "[gd_resource type=\"Resource\" format=3]\n\n[resource]\n")
+		declarations.append('[ext_resource type="Resource" path="%s" id="%d"]' % [file, index])
+		references.append('ExtResource("%d")' % index)
 	declarations.append('[node name="WideScene" type="Node"]')
+	declarations.append("metadata/assets = [%s]" % ", ".join(references))
 	var source := _write_fixture("WideScene.tscn", "\n".join(declarations) + "\n")
-	var result := _assert_refused(_parent_3d(Vector3.ONE), source, {}, ErrorCodes.VALUE_OUT_OF_RANGE)
-	assert_contains(result.get("error", {}).get("message", ""), "resource paths")
+	var placed := _instantiate(_parent_3d(Vector3.ONE), source)
+	assert_true(placed != null)
+	if placed != null:
+		assert_eq(placed.get_meta("assets").size(), 300)
 
 
 func test_world_3d_placement_applies_position_rotation_and_scale() -> void:
@@ -619,35 +599,3 @@ func test_refuses_cycles_through_resource_dependencies_and_scene_placeholders() 
 		assert_eq(placeholder_state.get_node_instance_placeholder(1), active)
 	var placeholder_cycle := _assert_refused(parent, placeholder, {}, ErrorCodes.VALUE_OUT_OF_RANGE)
 	assert_contains(placeholder_cycle.get("error", {}).get("message", ""), "cycle")
-
-
-func _save_resource_dependency(name: String, text: String) -> String:
-	var resource_path := _write_fixture(name + ".tres", text)
-	if resource_path.is_empty():
-		return ""
-	return _write_fixture(name + ".tscn", (
-		"[gd_scene format=3]\n\n[ext_resource type=\"Resource\" path=%s id=\"1\"]\n\n"
-		+ "[node name=\"Fixture\" type=\"Node\"]\nmetadata/link = ExtResource(\"1\")\n") % var_to_str(resource_path))
-
-
-func test_placement_refuses_loaded_cached_resource_cycle_with_safe_disk_dependencies() -> void:
-	var active := _root.scene_file_path
-	if active.is_empty() or not FileAccess.file_exists(active):
-		skip("Cycle refusal requires a saved edited scene")
-		return
-	var source := _save_resource_dependency("CachedConfig", "[gd_resource type=\"Resource\" format=3]\n\n[resource]\n")
-	if source.is_empty():
-		return
-	var dependency := source.get_basename() + ".tres"
-	var cached := ResourceLoader.load(dependency)
-	var active_scene := ResourceLoader.load(active, "PackedScene") as PackedScene
-	assert_true(cached != null and active_scene != null)
-	if cached == null or active_scene == null:
-		return
-	var entries: Array = []
-	entries.resize(300)
-	entries.push_back({"scene": active_scene})
-	cached.set_meta("dependencies", entries)
-	assert_eq(ResourceLoader.get_dependencies(dependency), PackedStringArray())
-	var refused := _assert_refused(_parent_3d(Vector3.ONE), source, {}, ErrorCodes.VALUE_OUT_OF_RANGE)
-	assert_contains(refused.get("error", {}).get("message", ""), "cycle")

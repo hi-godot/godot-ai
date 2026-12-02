@@ -86,23 +86,12 @@ static func _editable_children_has_edits(node: Node, root: Node) -> Dictionary:
 func create_node(params: Dictionary) -> Dictionary:
 	var node_type: String = params.get("type", "")
 	var node_name: String = params.get("name", "")
-	var parent_path: String = params.get("parent_path", "")
 	var scene_path: String = params.get("scene_path", "")
-
-	var scene_check := McpScenePath.require_edited_scene(params.get("scene_file", ""))
-	if scene_check.has("error"):
-		return scene_check
-	var scene_root: Node = scene_check.node
-
-	var parent: Node = scene_root
-	if not parent_path.is_empty():
-		parent = McpScenePath.resolve(parent_path, scene_root)
-		if parent == null:
-			return ErrorCodes.make(ErrorCodes.NODE_NOT_FOUND, McpScenePath.format_parent_error(parent_path, scene_root))
-
-	var write_error := McpNodeValidator.writable_error(parent, scene_root)
-	if not write_error.is_empty():
-		return write_error
+	var resolved := _resolve_creation_parent(params)
+	if resolved.has("error"):
+		return resolved
+	var scene_root: Node = resolved.root
+	var parent: Node = resolved.parent
 
 	var new_node: Node
 
@@ -179,8 +168,7 @@ func instantiate_scene(params: Dictionary) -> Dictionary:
 		return resolved
 	if not FileAccess.file_exists(scene_path):
 		return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Saved scene not found: %s" % scene_path)
-	var scan := ScenePlacement.new(scene_path, resolved.root.scene_file_path)
-	var loaded := scan.load_checked()
+	var loaded := ScenePlacement.load_checked(scene_path, resolved.root.scene_file_path)
 	if loaded.has("error"):
 		return loaded
 	return _place_instance(loaded.scene, scene_path, params, placement.fields, resolved)

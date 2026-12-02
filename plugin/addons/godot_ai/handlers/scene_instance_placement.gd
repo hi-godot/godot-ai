@@ -2,226 +2,63 @@
 extends RefCounted
 
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
-# Bound the extra metadata work before the atomic editor instantiation. Packed
-# arrays, textures, and other asset payloads are never walked or hashed.
-const MAX_RESOURCE_PATHS := 256
-const MAX_GRAPH_ENTRIES := 16384
-const _LINK_VALUE_TYPES := [TYPE_NIL, TYPE_OBJECT, TYPE_ARRAY, TYPE_DICTIONARY]
-
-var _source_path: String
-var _edited_path: String
-var _edited_uid := ResourceUID.INVALID_ID
-var _directory: DirAccess
-var _pending: Array[String] = []
-var _visited: Dictionary = {}
-var _load_queue: Array[String] = []
-var _states: Array[Dictionary] = []
-var _queued_scenes: Dictionary = {}
-var _scene_edges: Dictionary = {}
-var _remaining_entries := MAX_GRAPH_ENTRIES
-var _loaded_values: Array[Dictionary] = []
-var _seen_resources: Dictionary = {}
+enum ScanPhase { DEPENDENCIES, PLACEHOLDERS, DONE }
 
 
-func _init(path: String, edited_path: String) -> void:
-	_source_path = path
-	_edited_path = edited_path.replace("\\", "/").simplify_path()
-	if not _edited_path.is_empty():
-		_edited_uid = ResourceLoader.get_resource_uid(_edited_path)
-		_directory = DirAccess.open("res://")
-	_enqueue(path)
-	_load_queue.push_back(path)
+static func load_checked(source: String, edited: String) -> Dictionary:
+	var edited_uid := ResourceLoader.get_resource_uid(edited) if not edited.is_empty() else ResourceUID.INVALID_ID
+	var visited := {}
+	var active_scenes := {}
+	var pending := [{"path": source, "phase": ScanPhase.DEPENDENCIES}]
+	var scenes := {}  # Keep the native cache populated until the source has loaded.
+	while not pending.is_empty():
+		var entry: Dictionary = pending.pop_back()
+		var path: String = entry.path
+		if entry.phase == ScanPhase.DONE:
+			active_scenes.erase(path)
+			continue
+		if entry.phase == ScanPhase.PLACEHOLDERS:
+			# Native dependency metadata omits instance placeholders. Inspect
+			# only their saved paths, after the ordinary dependencies are known.
+			if edited_uid != ResourceUID.INVALID_ID and ResourceLoader.get_resource_uid(path) == edited_uid:
+				return _cycle_error(source, edited)
+			var scene := ResourceLoader.load(path, "PackedScene") as PackedScene
+			if scene == null:
+				return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "Resource at %s is not a PackedScene" % path)
+			scenes[path] = scene
+			var state := scene.get_state()
+			for index in state.get_node_count():
+				if state.is_node_instance_placeholder(index):
+					var reference := state.get_node_instance_placeholder(index)
+					var placeholder := _dependency_path(reference, "res://")
+					if placeholder.is_empty():
+						return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Unresolved scene placeholder: %s" % reference)
+					pending.append({"path": placeholder, "phase": ScanPhase.DEPENDENCIES})
+			continue
+		if path == edited or active_scenes.has(path):
+			return _cycle_error(source, path)
+		if visited.has(path):
+			continue
+		if path.is_empty() or not FileAccess.file_exists(path) or not ResourceLoader.exists(path):
+			return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Missing scene dependency: %s" % path)
+		visited[path] = true
+		if path.get_extension().to_lower() in ["tscn", "scn"]:
+			active_scenes[path] = true
+			pending.append({"path": path, "phase": ScanPhase.DONE})
+			pending.append({"path": path, "phase": ScanPhase.PLACEHOLDERS})
+		for dependency in ResourceLoader.get_dependencies(path):
+			var reference := dependency.get_slice("::", 0)
+			if reference.begins_with("uid://") and edited_uid != ResourceUID.INVALID_ID and ResourceUID.text_to_id(reference) == edited_uid:
+				return _cycle_error(source, edited)
+			var target := _dependency_path(dependency, path.get_base_dir())
+			if target.is_empty():
+				return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Unresolved scene dependency: %s" % dependency)
+			pending.append({"path": target, "phase": ScanPhase.DEPENDENCIES})
+	return {"scene": scenes[source]}
 
 
-func load_checked() -> Dictionary:
-	while not _pending.is_empty() or not _states.is_empty() or not _loaded_values.is_empty() or not _load_queue.is_empty():
-		var error := {}
-		if not _pending.is_empty():
-			error = _scan_dependencies(_pending.pop_back())
-		elif not _loaded_values.is_empty():
-			error = _scan_loaded_value()
-		elif not _states.is_empty():
-			var entry: Dictionary = _states.pop_back()
-			error = _scan_scene(entry.key, entry.state)
-		else:
-			var path: String = _load_queue.pop_back()
-			if not _queued_scenes.has(path):
-				var packed := ResourceLoader.load(path) as PackedScene
-				if packed == null:
-					return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "Resource at %s is not a PackedScene" % path)
-				_inspect_loaded_scene(path, packed)
-		if not error.is_empty():
-			return error
-	var link_error := _validate_scene_links()
-	if not link_error.is_empty():
-		return link_error
-	return {"scene": _queued_scenes[_source_path]}
-
-
-func _within_budget(entries: int) -> bool:
-	_remaining_entries -= entries
-	return _remaining_entries >= 0
-
-
-func _path_limit_error() -> Dictionary:
-	return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Scene dependency check exceeds %d resource paths" % MAX_RESOURCE_PATHS)
-
-
-func _graph_limit_error() -> Dictionary:
-	return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Scene dependency check exceeds %d graph entries" % MAX_GRAPH_ENTRIES)
-
-
-func _scan_dependencies(current: String) -> Dictionary:
-	if _is_edited_scene(current):
-		return _cycle_error()
-	if not FileAccess.file_exists(current) or not ResourceLoader.exists(current):
-		return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Missing scene dependency: %s" % current)
-	var dependencies := ResourceLoader.get_dependencies(current)
-	if not _within_budget(dependencies.size()):
-		return _graph_limit_error()
-	for dependency in dependencies:
-		var reference := dependency.get_slice("::", 0)
-		if _edited_uid != ResourceUID.INVALID_ID and reference.begins_with("uid://") and ResourceUID.text_to_id(reference) == _edited_uid:
-			return _cycle_error()
-		var path := _dependency_path(dependency, current.get_base_dir())
-		if path.is_empty():
-			return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Unresolved scene dependency: %s" % dependency)
-		if not _enqueue(path):
-			return _path_limit_error()
-	return {}
-
-
-func _inspect_loaded_scene(key: String, packed: PackedScene) -> void:
-	if not _queued_scenes.has(key):
-		_queued_scenes[key] = packed
-		_seen_resources[packed] = true
-		_scene_edges[key] = []
-		_states.push_back({"key": key, "state": packed.get_state()})
-
-
-func _scan_scene(key: String, state: SceneState) -> Dictionary:
-	# Native dependency metadata omits placeholders and cached property edits.
-	if not _within_budget(state.get_node_count() + state.get_connection_count()):
-		return _graph_limit_error()
-	for index in state.get_node_count():
-		var property_count := state.get_node_property_count(index)
-		if not _within_budget(property_count):
-			return _graph_limit_error()
-		for property in property_count:
-			_enqueue_loaded_value(state.get_node_property_value(index, property))
-		if state.is_node_instance_placeholder(index):
-			var placeholder := state.get_node_instance_placeholder(index)
-			# Godot loads a relative placeholder path from the project root.
-			var path := _dependency_path(placeholder, "res://")
-			if path.is_empty():
-				return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Unresolved scene placeholder: %s" % placeholder)
-			if not _enqueue(path):
-				return _path_limit_error()
-			_scene_edges[key].append(path)
-			_load_queue.push_back(path)
-		else:
-			var instance := state.get_node_instance(index)
-			if instance != null:
-				var target := "embedded:%d" % instance.get_instance_id() if instance.is_built_in() else _dependency_path(instance.resource_path, "res://")
-				if not instance.is_built_in() and not _enqueue(target):
-					return _path_limit_error()
-				_scene_edges[key].append(target)
-				_inspect_loaded_scene(target, instance)
-	for index in state.get_connection_count():
-		_enqueue_loaded_value(state.get_connection_binds(index))
-	return {}
-
-
-func _enqueue_loaded_value(value: Variant, ancestors: Array = []) -> void:
-	if value is Array and (value.is_empty() or value.get_typed_builtin() not in _LINK_VALUE_TYPES):
-		return
-	if value is Dictionary and (value.is_empty() or (value.get_typed_key_builtin() not in _LINK_VALUE_TYPES and value.get_typed_value_builtin() not in _LINK_VALUE_TYPES)):
-		return
-	if value is Resource or value is Array or value is Dictionary:
-		_loaded_values.append({"value": value, "ancestors": ancestors})
-
-
-func _scan_loaded_value() -> Dictionary:
-	var entry: Dictionary = _loaded_values.pop_back()
-	var value: Variant = entry.value
-	if value is Resource:
-		if _seen_resources.has(value):
-			return {}
-		var key := ""
-		if not value.is_built_in():
-			key = _dependency_path(value.resource_path, "res://")
-			if not _enqueue(key):
-				return _path_limit_error()
-		if value is PackedScene:
-			_inspect_loaded_scene(key if not key.is_empty() else "embedded:%d" % value.get_instance_id(), value)
-		else:
-			_seen_resources[value] = true
-			var properties: Array[Dictionary] = value.get_property_list()
-			if not _within_budget(properties.size()):
-				return _graph_limit_error()
-			for property: Dictionary in properties:
-				if property.usage & PROPERTY_USAGE_STORAGE and property.type in _LINK_VALUE_TYPES:
-					_enqueue_loaded_value(value.get(property.name))
-		return {}
-
-	# Check sizes before duplicating ancestry or enumerating container contents.
-	var size: int = value.size() * (2 if value is Dictionary else 1)
-	if not _within_budget(size + entry.ancestors.size()):
-		return _graph_limit_error()
-	for ancestor in entry.ancestors:
-		if is_same(value, ancestor):
-			return {}
-	var ancestors: Array = entry.ancestors.duplicate()
-	ancestors.append(value)
-	for child: Variant in value:
-		_enqueue_loaded_value(child, ancestors)
-		if value is Dictionary:
-			_enqueue_loaded_value(value[child], ancestors)
-	return {}
-
-
-func _validate_scene_links() -> Dictionary:
-	# A placeholder can materialize during editor instantiation. Reject any
-	# cycles among loaded instance, inherited, and placeholder edges first.
-	var incoming: Dictionary = {}
-	for links: Array in _scene_edges.values():
-		for target: String in links:
-			incoming[target] = int(incoming.get(target, 0)) + 1
-	var ready: Array[String] = []
-	for source: String in _scene_edges:
-		if not incoming.has(source):
-			ready.push_back(source)
-	var completed := 0
-	while not ready.is_empty():
-		var source: String = ready.pop_back()
-		completed += 1
-		for target: String in _scene_edges[source]:
-			incoming[target] -= 1
-			if incoming[target] == 0:
-				ready.push_back(target)
-	if completed != _scene_edges.size():
-		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Instancing %s would expand a cycle of linked scenes; check its instance placeholders" % _source_path)
-	return {}
-
-
-func _enqueue(path: String) -> bool:
-	if not path.is_absolute_path() or _visited.has(path):
-		return true
-	if _visited.size() == MAX_RESOURCE_PATHS:
-		return false
-	_visited[path] = true
-	_pending.append(path)
-	return true
-
-
-func _is_edited_scene(path: String) -> bool:
-	if _edited_path.is_empty():
-		return false
-	return path == _edited_path or (_directory != null and _directory.is_equivalent(path, _edited_path))
-
-
-func _cycle_error() -> Dictionary:
-	return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Instancing %s here would create a scene dependency cycle through %s" % [_source_path, _edited_path])
+static func _cycle_error(source: String, path: String) -> Dictionary:
+	return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Instancing %s would create a scene dependency cycle through %s" % [source, path])
 
 
 static func _dependency_path(dependency: String, base_dir: String) -> String:

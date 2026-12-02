@@ -404,12 +404,9 @@ parent transform when the instance inherits it. The operation rejects rotation
 or scale overrides that Godot cannot preserve on the saved instance. Call
 `scene_manage(op="instantiate")` directly to record the placement as one scene undo action.
 
-The cycle check uses Godot's saved dependency metadata and linked scene state.
-It examines up to 256 distinct resource paths and 16,384 graph entries
-(dependency references, nodes, properties, and container entries). Larger graphs
-return `VALUE_OUT_OF_RANGE` before placement. Texture pixels and packed data
-arrays do not count toward the limit. Godot loads and instantiates the scene
-synchronously, as it does for `node_create(scene_path=...)`.
+The cycle check follows saved resource dependencies by path and UID, including
+scene placeholders. It visits each resource once and uses Godot's native scene
+load, as `node_create(scene_path=...)` does.
 
 `resource_manage(op="physics_shape_generate")` keeps `shape_type="box"` as its default.
 Explicit `shape_type="auto"` chooses box, sphere, capsule or cylinder for the corresponding
