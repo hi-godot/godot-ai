@@ -82,6 +82,13 @@ def test_godot_owned_server_and_prewarm_spawns_strip_uv_environment() -> None:
     assert "UvResolution.isolate_environment() if isolate_uv_resolution else {}" in piped
     assert "UvResolution.is_production_command(command)" in prewarm
 
+    # The launcher re-check behind an instant launch death (#1165) re-runs the
+    # same uvx command, so it must strip the same uv environment.
+    recheck = get_func_block(lifecycle, "static func launcher_failure_suffix(")
+    assert "CliExec.run(" in recheck
+    assert "UvResolution.is_production_command(server_command)" in recheck
+    assert 'args.append("--version")' in recheck
+
 
 def test_qualification_authority_is_process_local_not_release_metadata() -> None:
     policy = _source("utils/uv_resolution_policy.gd")

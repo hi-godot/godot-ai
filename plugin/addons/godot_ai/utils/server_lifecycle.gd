@@ -10,6 +10,7 @@ signal effect_requested(episode_id: int, effect: String, payload: Dictionary)
 signal startup_finished(path: String)
 
 const Authority := preload("res://addons/godot_ai/utils/server_authority.gd")
+const CliExec := preload("res://addons/godot_ai/clients/_cli_exec.gd")
 const ClientConfigurator := preload("res://addons/godot_ai/client_configurator.gd")
 const PortResolver := preload("res://addons/godot_ai/utils/port_resolver.gd")
 const ServerState := preload("res://addons/godot_ai/utils/mcp_server_state.gd")
@@ -54,6 +55,21 @@ const STALE_PRE_V4_HINT := "stale_pre_v4_server"
 const PACKAGED_CLIENT_RECORD_HINT := "packaged_client_record"
 const DEFAULT_PROVE_TIMEOUT_MS := 180_000
 const LAUNCH_FINGERPRINT_TIMEOUT_MS := 15_000
+## A launcher that died before the server wrote a startup report is re-run
+## once with `--version` to recover what it printed (#1165). The launches it
+## explains died at once (an interpreter uv refuses, a missing wheel under
+## --no-build, a proxy or cache failure), so a re-check still running after
+## this long is killed and quoted as nothing.
+const LAUNCHER_RECHECK_TIMEOUT_MS := 10_000
+## The most of the launcher's output the dock and log ever quote.
+const LAUNCHER_LINE_MAX_CHARS := 300
+## uv status lines that say what it did, never why it failed.
+const _LAUNCHER_NOISE_PREFIXES: Array[String] = [
+	"Resolved ", "Prepared ", "Installed ", "Uninstalled ", "Audited ",
+	"Downloading ", "Downloaded ", "Building ", "Built ", "Updating ",
+	"Updated ", "Using ", "Installing ", "Checking ", "Fetching ",
+	"+ ", "- ", "~ ",
+]
 const REPLACEMENT_TTL_MS := 15_000
 const IDENTITY_CAPTURE_STAGES := ["launch", "first_server", "final_server"]
 ## An authenticated endpoint that drops (a late keepalive, a server restart)
@@ -953,13 +969,7 @@ func _effect_launch(payload: Dictionary) -> Dictionary:
 		environment["GODOT_AI_NO_IDLE_EXIT"] = "1"
 	if bool(payload.get("disable_telemetry", false)):
 		environment["GODOT_AI_DISABLE_TELEMETRY"] = "true"
-	var worktree_src := str(payload.get("worktree_src", ""))
-	if not worktree_src.is_empty():
-		var old_pythonpath := str(payload.get("ambient_pythonpath", ""))
-		var separator := ";" if OS.get_name() == "Windows" else ":"
-		environment["PYTHONPATH"] = (
-			worktree_src if old_pythonpath.is_empty() else worktree_src + separator + old_pythonpath
-		)
+	environment.merge(source_environment(payload), true)
 	var pid_file := str(payload.get("pid_file", ""))
 	if not pid_file.is_empty() and FileAccess.file_exists(pid_file):
 		DirAccess.remove_absolute(pid_file)
@@ -1002,6 +1012,7 @@ func _effect_launch(payload: Dictionary) -> Dictionary:
 			_launch_unproven_message(
 				pid, attempts, Time.get_ticks_msec() - capture_started, snapshot_diagnostics
 			)
+			+ launcher_failure_suffix(server_command, startup_report, pid, source_environment(payload))
 			if fingerprint.is_empty()
 			else ""
 		),
@@ -1278,23 +1289,29 @@ func _effect_prove(payload: Dictionary) -> Dictionary:
 		launch_fingerprint,
 	)
 	if launch_disposition != "owned":
+		## A launcher that ran for a while (uv downloading) and then died
+		## never wrote a startup report either; say why it failed (#1165).
+		var gone_message := (
+			"The launched server process exited or changed identity before publishing capabilities."
+			+ startup_report_summary(str(payload.get("startup_report", "")))
+			+ launcher_failure_suffix(
+				payload.get("server_command", []),
+				str(payload.get("startup_report", "")),
+				launch_pid,
+				source_environment(payload),
+			)
+		)
 		if launch_disposition == "gone":
 			return {
 				"ok": false,
 				"reason": "launch_gone",
-				"message": (
-					"The launched server process exited or changed identity before publishing capabilities."
-					+ startup_report_summary(str(payload.get("startup_report", "")))
-				),
+				"message": gone_message,
 				"proof_stage_attempts": stage_attempts.duplicate(true),
 			}
 		var mismatch := _identity_mismatch("launch_%s" % launch_disposition, stage_attempts, launch_capture)
 		mismatch.erase("pending")
 		mismatch["ok"] = false
-		mismatch["message"] = (
-			"The launched server process exited or changed identity before publishing capabilities."
-			+ startup_report_summary(str(payload.get("startup_report", "")))
-		)
+		mismatch["message"] = gone_message
 		return mismatch
 	var port := int(payload.http_port)
 	var capability := _read_capability(port)
@@ -1633,6 +1650,9 @@ func _prove_payload() -> Dictionary:
 		"timeout_ms": int(_plan.probe_timeout_ms),
 		"pid_file": str(_plan.get("pid_file", "")),
 		"startup_report": str(_plan.get("startup_report", "")),
+		"server_command": _plan.get("server_command", []),
+		"worktree_src": str(_plan.get("worktree_src", "")),
+		"ambient_pythonpath": str(_plan.get("ambient_pythonpath", "")),
 		"http_capability": str(launch.get("http_capability", "")),
 		"ws_capability": str(launch.get("ws_capability", "")),
 		"baseline_instance_id": str(launch.get("baseline_instance_id", "")),
@@ -1920,6 +1940,125 @@ static func startup_report_summary(path: String, max_chars := 600) -> String:
 	if text.length() > max_chars:
 		text = text.substr(0, max_chars - 1) + "…"
 	return text
+
+
+## " Launcher reported: <line>" for a launched command that died before the
+## server could write its startup report, or "" (#1165). Such a launch is
+## usually uvx refusing to start: an interpreter it will not use, a missing
+## wheel under --no-build, a proxy or cache failure. Its own stderr says
+## which, but the spawn deliberately keeps discarding output: piping the
+## long-lived server's stdio would tie every later log write to pipes this
+## editor must keep draining and that close when the editor exits, and the
+## server outlives the editor (keep-alive, attach leases, adoption by the
+## next editor). So the same command is re-run once with `--version`, which
+## repeats uv's interpreter, resolution, and download steps and the server's
+## dependency check, then exits without starting a server or touching a
+## port. The re-check runs bounded and killed on timeout through McpCliExec,
+## with the same uv environment isolation as the launch and no capability
+## in its environment; only its first meaningful line is quoted.
+## The source-selection environment a launch adds: a dev launch from a
+## worktree prepends its `src` to PYTHONPATH so `python -m godot_ai` imports
+## that tree. The launcher re-check needs the same, or it would import a
+## different install and could exit 0 where the launch failed. Never carries
+## capabilities.
+static func source_environment(payload: Dictionary) -> Dictionary:
+	var worktree_src := str(payload.get("worktree_src", ""))
+	if worktree_src.is_empty():
+		return {}
+	var old_pythonpath := str(payload.get("ambient_pythonpath", ""))
+	var separator := ";" if OS.get_name() == "Windows" else ":"
+	return {
+		"PYTHONPATH": worktree_src if old_pythonpath.is_empty() else worktree_src + separator + old_pythonpath
+	}
+
+
+static func launcher_failure_suffix(
+	server_command: Array,
+	startup_report: String,
+	pid: int,
+	environment: Dictionary = {},
+	timeout_ms := LAUNCHER_RECHECK_TIMEOUT_MS,
+) -> String:
+	if server_command.is_empty() or pid <= 1 or OS.is_process_running(pid):
+		return ""
+	## A report means the server itself started, so the launcher worked;
+	## startup_report_summary quotes whatever the server said.
+	if not startup_report.is_empty() and FileAccess.file_exists(startup_report):
+		return ""
+	var args: Array = server_command.slice(1)
+	args.append("--version")
+	var result := CliExec.run(
+		str(server_command[0]),
+		args,
+		timeout_ms,
+		true,
+		Callable(),
+		UvResolution.is_production_command(server_command),
+		environment,
+	)
+	if (
+		bool(result.get("spawn_failed", false))
+		or bool(result.get("timed_out", false))
+		or int(result.get("exit_code", 0)) == 0
+	):
+		return ""
+	var line := first_meaningful_launcher_line(str(result.get("stderr", "")))
+	if line.is_empty():
+		line = first_meaningful_launcher_line(str(result.get("stdout", "")))
+	return "" if line.is_empty() else " Launcher reported: " + line
+
+
+## The line of launcher output that says why it failed, single-line and
+## bounded, or "". Prefers uv's `error:` line, then the exception line that
+## ends a Python traceback, then the first line that is not uv progress, then
+## a `warning:`. A line ending in ":" (uv's "No solution found when
+## resolving tool dependencies:") carries the line after it, which names the
+## cause. The text is quoted, never interpreted.
+static func first_meaningful_launcher_line(text: String, max_chars := LAUNCHER_LINE_MAX_CHARS) -> String:
+	var ansi := RegEx.new()
+	ansi.compile("\\x1b\\[[0-9;?]*[ -/]*[@-~]")
+	var controls := RegEx.new()
+	controls.compile("[\\x00-\\x1f\\x7f]")
+	## uv's report glyphs and spinner frames lead its lines; they carry no text.
+	var decoration := RegEx.new()
+	decoration.compile("^[\\s×│├╰─▶⠀-⣿]+")
+	var lines: Array[String] = []
+	for raw in ansi.sub(text, "", true).replace("\r", "\n").split("\n", false):
+		var line := decoration.sub(controls.sub(raw, " ", true), "").strip_edges()
+		if not line.is_empty():
+			lines.append(line)
+	var chosen := -1
+	for index in lines.size():
+		if lines[index].to_lower().begins_with("error:"):
+			chosen = index
+			break
+	if chosen < 0 and text.contains("Traceback (most recent call last):"):
+		chosen = lines.size() - 1
+	if chosen < 0:
+		for index in lines.size():
+			if not _is_launcher_noise(lines[index]) and not lines[index].to_lower().begins_with("warning:"):
+				chosen = index
+				break
+	if chosen < 0:
+		for index in lines.size():
+			if lines[index].to_lower().begins_with("warning:"):
+				chosen = index
+				break
+	if chosen < 0:
+		return ""
+	var excerpt := lines[chosen]
+	if excerpt.ends_with(":") and chosen + 1 < lines.size():
+		excerpt += " " + lines[chosen + 1]
+	if excerpt.length() > max_chars:
+		excerpt = excerpt.substr(0, max_chars - 1) + "…"
+	return excerpt
+
+
+static func _is_launcher_noise(line: String) -> bool:
+	for prefix in _LAUNCHER_NOISE_PREFIXES:
+		if line.begins_with(prefix):
+			return true
+	return false
 ## Untrusted, bounded, tokenless read of `/godot-ai/status`, used ONLY to
 ## word the BLOCKED message when a pre-v4 godot-ai server holds the port. A
 ## v3 server never wrote a v4 capability record, so the authenticated probe
