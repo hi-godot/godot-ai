@@ -25,8 +25,6 @@ POSIX_ONLY_PID_ALIVE = pytest.mark.skipif(
     reason="pid_alive is POSIX-only; orphan reaper is disabled on Windows",
 )
 
-OWNER_PID = 4242  # 測試用例的擁有者 pid 樣本；具名以免散落的字面值成為魔術數字
-
 
 def test_should_arm_requires_valid_pid():
     assert should_arm_reaper(None) is False
@@ -253,10 +251,10 @@ def test_idle_exit_armed_on_windows(_clean_idle_env):
 def test_idle_exit_opt_out_disables(_clean_idle_env):
     _clean_idle_env.setenv(orphan_reaper.PLUGIN_SPAWNED_ENV, "1")
     _clean_idle_env.setenv(orphan_reaper.NO_IDLE_EXIT_ENV, "1")
-    assert should_arm_idle_exit(OWNER_PID) is False
+    assert should_arm_idle_exit(4242) is False
     ## Falsey opt-out value does not disable.
     _clean_idle_env.setenv(orphan_reaper.NO_IDLE_EXIT_ENV, "0")
-    assert should_arm_idle_exit(OWNER_PID) is True
+    assert should_arm_idle_exit(4242) is True
 
 
 def test_idle_exit_disabled_in_reload_mode(_clean_idle_env):
@@ -264,7 +262,7 @@ def test_idle_exit_disabled_in_reload_mode(_clean_idle_env):
     ## an idle reloading server is a dev convenience, not an orphan.
     _clean_idle_env.setenv(orphan_reaper.PLUGIN_SPAWNED_ENV, "1")
     _clean_idle_env.setenv("GODOT_AI_DEV_TRANSPORT", "streamable-http")
-    assert should_arm_idle_exit(OWNER_PID) is False
+    assert should_arm_idle_exit(4242) is False
 
 
 def test_idle_grace_env_defaults_and_fallbacks(_clean_idle_env):
