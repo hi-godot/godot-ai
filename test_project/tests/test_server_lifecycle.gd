@@ -774,6 +774,181 @@ func test_launch_failure_carries_the_startup_report() -> void:
 	DirAccess.remove_absolute(path)
 
 
+## A stand-in for a uvx launcher that refuses to start (#1165). Windows runs
+## the .cmd through McpCliExec's cmd.exe wrap; POSIX runs it with /bin/sh.
+## Returns the server command a launch plan would carry.
+func _fake_launcher(name: String, windows_body: String, posix_body: String) -> Array:
+	var windows := OS.get_name() == "Windows"
+	var path := OS.get_user_data_dir().path_join(name + (".cmd" if windows else ".sh"))
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string(("@echo off\r\n" + windows_body) if windows else posix_body)
+	file.close()
+	return [path] if windows else ["/bin/sh", path]
+
+
+func _remove_fake_launcher(command: Array) -> void:
+	DirAccess.remove_absolute(str(command[command.size() - 1]))
+
+
+## The PID of a child of this editor that has already exited, as the launch
+## sees a launcher that died at once.
+func _exited_child_pid() -> int:
+	var pid := OS.create_process(OS.get_executable_path(), ["--headless", "--version"])
+	var deadline := Time.get_ticks_msec() + 5000
+	while pid > 1 and OS.is_process_running(pid) and Time.get_ticks_msec() < deadline:
+		OS.delay_msec(50)
+	return pid
+
+
+func test_first_meaningful_launcher_line_prefers_uv_s_error() -> void:
+	var uv := (
+		"\n   \nUsing CPython 3.14.0 interpreter at: C:\\Python314\\python.exe\n"
+		+ "Resolved 41 packages in 812ms\r\n"
+		+ "warning: `VIRTUAL_ENV` does not match the project environment\n"
+		+ "\u001b[31merror\u001b[0m: Failed to build `pyyaml==6.0.3`\n"
+		+ "  Caused by: The build backend returned an error\n"
+	)
+	assert_eq(
+		Lifecycle.first_meaningful_launcher_line(uv),
+		"error: Failed to build `pyyaml==6.0.3`",
+	)
+	var bounded := Lifecycle.first_meaningful_launcher_line("error: " + "x".repeat(2000), 40)
+	assert_eq(bounded.length(), 40, bounded)
+	assert_true(bounded.ends_with("…"), bounded)
+	assert_eq(Lifecycle.first_meaningful_launcher_line(""), "")
+	assert_eq(
+		Lifecycle.first_meaningful_launcher_line("Resolved 3 packages in 1ms\n + pyyaml==6.0.3\n"),
+		"",
+		"progress alone explains nothing",
+	)
+
+
+func test_first_meaningful_launcher_line_carries_the_cause_of_a_resolution_failure() -> void:
+	var no_solution := (
+		"  × No solution found when resolving tool dependencies:\n"
+		+ "  ╰─▶ Because pyyaml==6.0.3 has no usable wheels and building from source is disabled, "
+		+ "we can conclude that pyyaml==6.0.3 cannot be used.\n"
+	)
+	var line := Lifecycle.first_meaningful_launcher_line(no_solution)
+	assert_true(line.begins_with("No solution found when resolving tool dependencies: Because pyyaml"), line)
+	assert_false(line.contains("\n"), "single line")
+	var traceback := (
+		"Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n"
+		+ "ModuleNotFoundError: No module named 'yaml'\n"
+	)
+	assert_eq(
+		Lifecycle.first_meaningful_launcher_line(traceback),
+		"ModuleNotFoundError: No module named 'yaml'",
+	)
+	assert_eq(
+		Lifecycle.first_meaningful_launcher_line("Resolved 3 packages\nwarning: cache is read-only\n"),
+		"warning: cache is read-only",
+		"a warning is quoted only when nothing better was written",
+	)
+
+
+func test_launcher_failure_suffix_quotes_a_launcher_that_refuses_to_start() -> void:
+	## The re-check passes `--version`, never the server's flags, so it can
+	## neither start a server nor take a port. The fake echoes its arguments
+	## into its error line to prove that.
+	var command := _fake_launcher(
+		"lifecycle_fake_launcher_refuses",
+		"echo Resolved 41 packages in 812ms 1>&2\r\necho error: no interpreter for args %* 1>&2\r\nexit /b 1\r\n",
+		"printf 'Resolved 41 packages in 812ms\\n' >&2\nprintf 'error: no interpreter for args %s\\n' \"$*\" >&2\nexit 1\n",
+	)
+	var pid := _exited_child_pid()
+	assert_false(OS.is_process_running(pid), "the launch being explained has exited")
+	var suffix := Lifecycle.launcher_failure_suffix(command, "", pid)
+	_remove_fake_launcher(command)
+	assert_eq(suffix, " Launcher reported: error: no interpreter for args --version")
+
+
+func test_launcher_recheck_uses_the_launch_source_environment() -> void:
+	## A dev launch from a worktree prepends its src to PYTHONPATH; the
+	## re-check must import the same tree, and the editor's own environment
+	## must be restored afterwards.
+	var payload := {"worktree_src": "C:/wt/src" if OS.get_name() == "Windows" else "/wt/src", "ambient_pythonpath": ""}
+	var environment := Lifecycle.source_environment(payload)
+	assert_eq(environment, {"PYTHONPATH": str(payload.worktree_src)})
+	payload["ambient_pythonpath"] = "old"
+	var separator := ";" if OS.get_name() == "Windows" else ":"
+	assert_eq(Lifecycle.source_environment(payload), {"PYTHONPATH": str(payload.worktree_src) + separator + "old"})
+	assert_eq(Lifecycle.source_environment({}), {}, "a production launch adds nothing")
+
+	var command := _fake_launcher(
+		"lifecycle_fake_launcher_pythonpath",
+		"echo error: path %PYTHONPATH% 1>&2\r\nexit /b 1\r\n",
+		"printf 'error: path %s\\n' \"$PYTHONPATH\" >&2\nexit 1\n",
+	)
+	var had_pythonpath := OS.has_environment("PYTHONPATH")
+	var before := OS.get_environment("PYTHONPATH")
+	var pid := _exited_child_pid()
+	var suffix := Lifecycle.launcher_failure_suffix(command, "", pid, {"PYTHONPATH": "mcp_recheck_src"})
+	_remove_fake_launcher(command)
+	assert_eq(suffix, " Launcher reported: error: path mcp_recheck_src")
+	assert_eq(OS.has_environment("PYTHONPATH"), had_pythonpath, "the editor environment is restored")
+	assert_eq(OS.get_environment("PYTHONPATH"), before, "the editor environment is restored")
+
+
+func test_launcher_failure_suffix_stays_silent_when_it_has_nothing_to_explain() -> void:
+	var healthy := _fake_launcher(
+		"lifecycle_fake_launcher_healthy",
+		"echo godot-ai 4.0.0\r\necho Installed 41 packages in 90ms 1>&2\r\nexit /b 0\r\n",
+		"printf 'godot-ai 4.0.0\\n'\nprintf 'Installed 41 packages in 90ms\\n' >&2\nexit 0\n",
+	)
+	var refusing := _fake_launcher(
+		"lifecycle_fake_launcher_refuses_again",
+		"echo error: refused 1>&2\r\nexit /b 1\r\n",
+		"printf 'error: refused\\n' >&2\nexit 1\n",
+	)
+	var pid := _exited_child_pid()
+	assert_eq(
+		Lifecycle.launcher_failure_suffix(healthy, "", pid),
+		"",
+		"a launcher that now works says nothing about why the launch died",
+	)
+	## The server wrote a startup report, so uv got it running and the
+	## report (quoted by startup_report_summary) is the explanation.
+	var report := OS.get_user_data_dir().path_join("lifecycle_launcher_report_test.json")
+	var file := FileAccess.open(report, FileAccess.WRITE)
+	file.store_string('{"pid": 1, "error": "OSError", "message": "port in use", "hint": ""}')
+	file.close()
+	assert_eq(Lifecycle.launcher_failure_suffix(refusing, report, pid), "")
+	DirAccess.remove_absolute(report)
+	assert_eq(Lifecycle.launcher_failure_suffix([], "", pid), "", "no command, nothing to re-run")
+	assert_eq(Lifecycle.launcher_failure_suffix(refusing, "", 0), "", "no launched process")
+	_remove_fake_launcher(healthy)
+	_remove_fake_launcher(refusing)
+
+
+func test_launch_unproven_block_carries_the_launcher_line_to_the_dock() -> void:
+	var manager := _manager({"startup_report": OS.get_user_data_dir().path_join("lifecycle_absent_report.json")})
+	manager.start_server()
+	var episode := manager.episode_snapshot()
+	assert_true(manager.complete_effect(episode.id, Lifecycle.PROBE, {"outcome": "free", "baseline_instance_id": ""}))
+	episode = manager.episode_snapshot()
+	assert_true(manager.complete_effect(episode.id, Lifecycle.LAUNCH, {
+		"ok": false, "reason": "launch_unproven",
+		"message": (
+			"The launched process identity could not be captured in 12 attempts over 15.8 s "
+			+ "(pid 3544, creation_identity=unavailable, now alive=no, refusals: not_alive×12)."
+			+ " Launcher reported: error: Failed to build `pyyaml==6.0.3`"
+		),
+	}))
+	var status := manager.get_status_dict()
+	assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED)
+	var message := str(status.message)
+	assert_true(message.contains("not_alive×12"), message)
+	assert_true(message.ends_with("Launcher reported: error: Failed to build `pyyaml==6.0.3`"), message)
+	assert_false(message.contains("Server reported"), "no report was written")
+
+
+func test_prove_payload_carries_the_server_command_for_the_launcher_re_check() -> void:
+	var command := ["uvx", "--from", "godot-ai==4.0.0", "godot-ai"]
+	var manager := _manager({"server_command": command})
+	assert_eq(manager._prove_payload().get("server_command", []), command)
+
+
 func test_windows_unbound_status_probe_retains_missing_capability_priority() -> void:
 	if OS.get_name() != "Windows":
 		skip("Windows positive-bind shortcut")

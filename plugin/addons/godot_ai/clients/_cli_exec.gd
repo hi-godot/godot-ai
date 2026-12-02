@@ -52,11 +52,12 @@ static func run(
 	capture_stderr: bool = true,
 	cancel_check: Callable = Callable(),
 	isolate_uv_resolution: bool = false,
+	extra_environment: Dictionary = {},
 ) -> Dictionary:
 	if exe.is_empty():
 		return _spawn_failed_result()
 	return _run_piped(
-		exe, args, timeout_ms, capture_stderr, cancel_check, isolate_uv_resolution
+		exe, args, timeout_ms, capture_stderr, cancel_check, isolate_uv_resolution, extra_environment
 	)
 
 
@@ -67,6 +68,7 @@ static func _run_piped(
 	capture_stderr: bool,
 	cancel_check: Callable,
 	isolate_uv_resolution: bool,
+	extra_environment: Dictionary = {},
 ) -> Dictionary:
 
 	var spawn_exe := exe
@@ -90,7 +92,18 @@ static func _run_piped(
 	var saved_uv_environment := (
 		UvResolution.isolate_environment() if isolate_uv_resolution else {}
 	)
+	## Extra variables are set only for this spawn, under the same spawn lock,
+	## and restored before any other process can start.
+	var previous_environment := {}
+	for key: String in extra_environment:
+		previous_environment[key] = OS.get_environment(key) if OS.has_environment(key) else null
+		OS.set_environment(key, str(extra_environment[key]))
 	var info := OS.execute_with_pipe(spawn_exe, spawn_args)
+	for key: String in previous_environment:
+		if previous_environment[key] == null:
+			OS.unset_environment(key)
+		else:
+			OS.set_environment(key, str(previous_environment[key]))
 	UvResolution.restore_environment(saved_uv_environment)
 	PortResolver.unlock_process_spawn()
 	if info.is_empty():
