@@ -59,6 +59,16 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
     (127.0.0.0/8, `::1` or IPv4-mapped loopback); other peers get 403.
     `--allow-host` remains the way to reach the server from the LAN
     ([#1316](https://github.com/hi-godot/godot-ai/issues/1316)).
+  - A client entry whose `env` sets variables that change which Python or
+    packages the launcher uses, or which certificates, package indexes or
+    proxies it trusts, no longer reads as plainly configured. The status
+    stays configured, because Configure keeps the user's `env`, but the dock
+    row lists the variables and `client_status` returns them in a new
+    `env_overrides` field. This covers `PYTHONPATH`, `PYTHONHOME`, `PATH`,
+    `VIRTUAL_ENV`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, the proxy
+    variables, and `UV_*` and `PIP_*` settings, in JSON, TOML (Codex, Grok),
+    YAML (Hermes) and DeepSeek Harness entries
+    ([#1321](https://github.com/hi-godot/godot-ai/issues/1321)).
 
 - Long-running `godot-ai attach` bridges no longer grow in memory while idle.
   On Windows they reached about 0.85 GiB each. The heartbeat, readiness probe

@@ -185,12 +185,31 @@ static func check_status_details(
 	if not launch_error.is_empty():
 		return {"status": McpClient.Status.ERROR, "error_msg": launch_error}
 	if verify_entry(client, config, server_name, server_url, launch):
-		return {"status": McpClient.Status.CONFIGURED, "error_msg": ""}
+		return McpClient.configured_details(_env_overrides(client, config))
 	return {
 		"status": McpClient.Status.CONFIGURED_MISMATCH,
 		"error_msg": "",
 		"owned": McpClient.launch_values_mention_godot_ai(McpClient.entry_launch_values(config)),
 	}
+
+
+## #1321: launch-affecting names in the `config.env` of a command entry. The
+## line parser yields a nested block as a Dictionary and a one-line flow map
+## as its text; any other non-empty value reports the env as unreadable.
+static func _env_overrides(client: McpClient, config: Dictionary) -> PackedStringArray:
+	if client.command_shape == McpClient.CommandShape.NONE or not config.has("env"):
+		return PackedStringArray()
+	var env: Variant = config["env"]
+	if env is Dictionary:
+		return McpClient.launch_env_overrides(env)
+	if env is String:
+		var text := String(env).strip_edges()
+		if text.is_empty() or text == "null" or text == "~":
+			return PackedStringArray()
+		var flow := McpClient.flow_mapping_keys(text, ":")
+		if bool(flow.get("ok", false)):
+			return McpClient.launch_env_overrides(flow["keys"])
+	return PackedStringArray([McpClient.UNREADABLE_ENV_OVERRIDE])
 
 
 static func remove(client: McpClient, server_name: String) -> Dictionary:

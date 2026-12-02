@@ -231,7 +231,8 @@ static func _check_status_merged(
 			mismatch["status"] = McpClient.Status.CONFIGURED_MISMATCH
 			mismatch["error_msg"] = _project_override_message([effective_tier], "update or remove", client.display_name, server_name)
 			return mismatch
-		return {"status": McpClient.Status.CONFIGURED, "error_msg": ""}
+		## Keep `env_overrides` from the effective entry (#1321).
+		return details
 	if effective == null:
 		return {"status": McpClient.Status.NOT_CONFIGURED, "error_msg": ""}
 	var disabled_error := _disabled_entry_error(client, loaded.get("tiers", []), server_name, effective, effective_path)
@@ -252,12 +253,24 @@ static func _entry_status_details(
 	if not launch_error.is_empty():
 		return {"status": McpClient.Status.ERROR, "error_msg": launch_error}
 	if verify_entry(client, entry, server_url, launch):
-		return {"status": McpClient.Status.CONFIGURED, "error_msg": ""}
+		return McpClient.configured_details(entry_env_overrides(client, entry))
 	return {
 		"status": McpClient.Status.CONFIGURED_MISMATCH,
 		"error_msg": "",
 		"owned": McpClient.launch_values_mention_godot_ai(McpClient.entry_launch_values(entry)),
 	}
+
+
+## #1321: launch-affecting names in a command entry's user-owned `env` object.
+## A URL entry launches nothing, and a missing or non-object `env` sets
+## nothing the client would apply.
+static func entry_env_overrides(client: McpClient, entry: Dictionary) -> PackedStringArray:
+	if client.command_shape == McpClient.CommandShape.NONE:
+		return PackedStringArray()
+	var env: Variant = entry.get("env", null)
+	if env is Dictionary:
+		return McpClient.launch_env_overrides(env)
+	return PackedStringArray()
 
 
 static func remove(
