@@ -18,6 +18,16 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
 ### Fixed
 
+- A backend whose HTTP listener stops accepting connections (for example after
+  a Windows Proactor accept failure) now shuts itself down cleanly and frees
+  its HTTP and WebSocket ports and capability record, instead of staying alive
+  in a half-dead state. On the editor side, a start probe whose port occupant
+  is unproven (a capability record exists but the status probe did not
+  complete, or Windows port discovery was unavailable) is now re-probed within
+  the five-attempt recovery budget before settling in `BLOCKED`, without
+  granting replacement authority
+  ([#1292](https://github.com/hi-godot/godot-ai/issues/1292),
+  [#1294](https://github.com/hi-godot/godot-ai/issues/1294)).
 - Hardening from the pre-release security audit:
   - Animation property tracks can no longer key `script`, a resource's
     `resource_path`, `resource_name`, `resource_local_to_scene` or
