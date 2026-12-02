@@ -538,15 +538,21 @@ static func linked_external_resource_error(scene_root: Node) -> Variant:
 		for prop: Dictionary in holder.get_property_list():
 			if not (int(prop.get("usage", 0)) & PROPERTY_USAGE_STORAGE):
 				continue
-			var value: Variant = holder.get(prop.name)
+			## Walk nested Arrays and Dictionary values too (metadata such as
+			## {"items": [material]}), each container once by identity.
 			var candidates: Array = []
-			match typeof(value):
-				TYPE_OBJECT:
-					candidates = [value]
-				TYPE_ARRAY:
-					candidates = value
-				TYPE_DICTIONARY:
-					candidates = value.values()
+			var containers: Array = [holder.get(prop.name)]
+			var seen_containers: Array = []
+			while not containers.is_empty():
+				var value: Variant = containers.pop_back()
+				match typeof(value):
+					TYPE_OBJECT:
+						candidates.append(value)
+					TYPE_ARRAY, TYPE_DICTIONARY:
+						if seen_containers.any(func(seen: Variant) -> bool: return is_same(seen, value)):
+							continue
+						seen_containers.append(value)
+						containers.append_array(value if value is Array else (value as Dictionary).values())
 			for candidate: Variant in candidates:
 				if typeof(candidate) != TYPE_OBJECT or not is_instance_valid(candidate) or not (candidate is Resource):
 					continue

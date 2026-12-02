@@ -523,12 +523,15 @@ static func _apply_resource_properties(res: Resource, properties: Dictionary, de
 				var vpath_err = McpPathValidator.loadable_error(v, "property '%s'" % key)
 				if vpath_err != null:
 					return vpath_err
-				var loaded := ResourceLoader.load(v)
+				var loaded := McpPathValidator.load_for_read(v)
 				if loaded == null:
 					return ErrorCodes.make(
 						ErrorCodes.RESOURCE_NOT_FOUND,
 						"Resource not found at path '%s' for property '%s'" % [v, key]
 					)
+				var json_link_err: Variant = McpPathValidator.linked_json_error(loaded, "property '%s'" % key)
+				if json_link_err != null:
+					return json_link_err
 				v = loaded
 		elif target_type == TYPE_OBJECT and v is Dictionary and v.has("__class__"):
 			# Nested shortcut: the same {"__class__": "X", ...} form that

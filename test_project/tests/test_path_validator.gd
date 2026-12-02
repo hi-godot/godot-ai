@@ -564,6 +564,14 @@ func test_resource_load_refuses_user_json_through_a_link() -> void:
 	assert_eq(str(error_info.get("code", "")), McpErrorCodes.VALUE_OUT_OF_RANGE)
 	assert_contains(str(error_info.get("message", "")), "filesystem link", "load must name the link refusal")
 	assert_false(JSON.stringify(result).contains("OUTSIDE_MARKER"), "load must not return the linked file")
+	## Assigning the same path to an Object-typed resource property takes the
+	## same check (#1317 review).
+	var assigned: Variant = ResourceHandler._apply_resource_properties(
+		StandardMaterial3D.new(), {"albedo_texture": _USER_LINK_PATH + "/secrets.json"}
+	)
+	assert_true(assigned is Dictionary and assigned.has("error"), "assigning user:// JSON through a link must fail")
+	if assigned is Dictionary and assigned.has("error"):
+		assert_contains(str(assigned.error.get("message", "")), "filesystem link")
 	var direct := JSON.new()
 	direct.resource_path = "user://_mcp_not_linked_probe.json"
 	assert_eq(McpPathValidator.linked_json_error(direct), null, "user:// JSON outside any link still loads")
@@ -753,6 +761,14 @@ func test_scene_save_refuses_an_external_resource_behind_a_link() -> void:
 	var direct: Variant = SceneHandler.linked_external_resource_error(root)
 	root.remove_child(holder)
 	var after_removal: Variant = SceneHandler.linked_external_resource_error(root)
+	## A linked resource nested in containers (node metadata) is found too.
+	var meta_holder := Node.new()
+	meta_holder.name = "_McpLinkedMetaHolder"
+	meta_holder.set_meta("mcp_nested", {"items": [linked_material]})
+	track(meta_holder)
+	root.add_child(meta_holder, true)
+	var nested: Variant = SceneHandler.linked_external_resource_error(root)
+	root.remove_child(meta_holder)
 	## A script from a linked addon folder is not refused: MCP never edits a
 	## Script in memory, so the scene save cannot write one back.
 	var script_file := FileAccess.open(_link_target.path_join("linked_script.gd"), FileAccess.WRITE)
@@ -779,6 +795,7 @@ func test_scene_save_refuses_an_external_resource_behind_a_link() -> void:
 	assert_true(direct is Dictionary, "a material nested in a node property is found")
 	assert_eq(after_removal, null, "the scene saves again once nothing behind the link is referenced")
 	assert_eq(with_script, null, "a script behind a link does not refuse the save")
+	assert_true(nested is Dictionary, "a linked material nested in node metadata is found")
 
 
 func test_mutation_callers_can_keep_their_own_link_contract() -> void:
