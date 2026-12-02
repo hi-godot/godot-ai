@@ -228,7 +228,27 @@ report wins and the record's publication disarms it. The dock appends that
 text to "exited before publishing capabilities", to the proof timeout, and to
 a launch whose process identity could not be captured (the process usually
 died refusing to start, and the report says why). The report is quoted,
-bounded and never interpreted. When the HTTP port is held and a capability
+bounded and never interpreted.
+
+A launch can die before Python runs at all: uvx refuses an interpreter, finds
+no wheel under `--no-build`, or hits a proxy or cache failure, and no report is
+written (#1165). The spawn still discards the child's output. Piping the
+server's stdio would tie every later log write to pipes the editor must keep
+draining, and those pipes close when the editor exits while the server keeps
+running for keep-alive, attach leases, or adoption by the next editor. Instead,
+when the launched process has exited, no startup report exists, and the launch
+is `launch_unproven` or the proof finds it `launch_gone`, the plugin re-runs the
+same command once with only `--version` appended. That re-run repeats uv's
+interpreter, resolution and download steps and the server's dependency check,
+then exits without binding a port. It goes through `McpCliExec` with a
+10-second bound, a kill on timeout, the same uv environment isolation and no
+capabilities. A non-zero exit appends ` Launcher reported: <line>` to the block
+message, which the dock shows and the editor log prints. The line is uv's
+`error:` line when there is one, otherwise the last line of a Python traceback,
+the first non-progress line, or a `warning:`, capped at 300 characters. A
+re-check that succeeds or times out adds nothing.
+
+When the HTTP port is held and a capability
 record exists for it but does not authenticate the occupant, the block names
 the reason (a probe timeout, a different instance, a non-godot-ai listener).
 When no readable record exists on Windows, the block checks whether an
