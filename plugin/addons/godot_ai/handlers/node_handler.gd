@@ -180,25 +180,10 @@ func instantiate_scene(params: Dictionary) -> Dictionary:
 	if not FileAccess.file_exists(scene_path):
 		return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Saved scene not found: %s" % scene_path)
 	var scan := ScenePlacement.new(scene_path, resolved.root.scene_file_path)
-	var packed_scene: PackedScene
-	while true:
-		while scan.has_dependencies():
-			var error := scan.scan_dependency()
-			if not error.is_empty():
-				return error
-		var path := scan.take_scene_to_load()
-		if path.is_empty():
-			break
-		var loaded := _load_packed_scene(path)
-		if loaded.has("error"):
-			return loaded
-		scan.inspect_loaded_scene(path, loaded.scene)
-		if path == scene_path:
-			packed_scene = loaded.scene
-	var link_error := scan.validate_scene_links()
-	if not link_error.is_empty():
-		return link_error
-	return _place_instance(packed_scene, scene_path, params, placement.fields, resolved)
+	var loaded := scan.load_checked()
+	if loaded.has("error"):
+		return loaded
+	return _place_instance(loaded.scene, scene_path, params, placement.fields, resolved)
 
 
 static func _resolve_instance_parent(params: Dictionary) -> Dictionary:
@@ -244,15 +229,6 @@ static func _resolve_creation_parent(params: Dictionary) -> Dictionary:
 	if not write_error.is_empty():
 		return write_error
 	return {"parent": parent, "root": scene_root}
-
-
-static func _load_packed_scene(scene_path: String) -> Dictionary:
-	if not ResourceLoader.exists(scene_path):
-		return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Scene not found: %s" % scene_path)
-	var packed_scene := ResourceLoader.load(scene_path) as PackedScene
-	if packed_scene == null:
-		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "Resource at %s is not a PackedScene" % scene_path)
-	return {"scene": packed_scene}
 
 
 static func _instantiate_packed_scene(packed_scene: PackedScene, scene_path: String) -> Dictionary:

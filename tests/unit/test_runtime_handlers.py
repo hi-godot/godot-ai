@@ -2598,6 +2598,19 @@ async def test_scene_instantiate_handler_forwards_explicit_values_and_omits_unsp
     }
 
 
+async def test_scene_instantiate_timeout_identifies_how_to_check_before_retry():
+    class TimeoutClient(StubClient):
+        async def send(self, command, **kwargs):
+            if command == "instantiate_scene":
+                assert kwargs["timeout"] == 30.0
+                raise TimeoutError("Timed out waiting for the editor")
+            return await super().send(command, **kwargs)
+
+    runtime = DirectRuntime(registry=SessionRegistry(), client=TimeoutClient())
+    with pytest.raises(TimeoutError, match="Check the parent for the new instance before retrying"):
+        await scene_handlers.scene_instantiate(runtime, scene_path="res://Door.tscn")
+
+
 # ---------------------------------------------------------------------------
 # Node handler tests
 # ---------------------------------------------------------------------------
