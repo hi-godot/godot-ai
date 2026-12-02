@@ -403,6 +403,9 @@ def _serve(
         owner_pid=owner_pid,
         allow_host_networks=allow_host_networks,
         ws_socket=held_ws,
+        ## This process exists to serve HTTP, so a dead listener ends it. Only
+        ## the HTTP transports get here: stdio and --reload returned above.
+        exit_on_listener_loss=True,
     )
 
     transport_kwargs = {}

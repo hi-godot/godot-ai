@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
+import signal
 import socket
 import time
-from collections.abc import AsyncIterator, Iterable, Sequence
+import weakref
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import fastmcp
+import uvicorn
 from fastmcp import FastMCP
 from fastmcp.tools import Tool
 from starlette.requests import Request
@@ -220,7 +225,7 @@ _NAMED_VERB_LINES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
 ## blank line before the tilemap/tileset pair (kept for byte-stability of
 ## the no-exclusion output).
 _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
-    ("scene", "  scene_manage     create, save_as, close, get_roots\n"),
+    ("scene", "  scene_manage     create, instantiate, save_as, close, get_roots\n"),
     (
         "node",
         "  node_manage      get_children, get_groups, delete, duplicate, rename,\n"
@@ -242,8 +247,9 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
     (
         "animation",
         "  animation_manage player_create, delete, validate, add_property_track,\n"
-        "                   add_method_track, add_audio_track, set_autoplay, play,\n"
-        "                   stop, list, get, create_simple, preset_fade/slide/shake/pulse,\n"
+        "                   add_bezier_track, add_method_track, add_audio_track, set_autoplay,\n"
+        "                   play, stop, list, get,\n"
+        "                   create_simple, preset_fade/slide/shake/pulse,\n"
         "                   library_add/remove/list, tree_create/get,\n"
         "                   tree_node_add/remove/set, tree_connect/disconnect,\n"
         "                   tree_point_add/set/remove, tree_transition_add/set/remove\n",
@@ -429,6 +435,189 @@ def _startup_record_data(
     }
 
 
+ACCEPT_FAILED_MESSAGE = "Accept failed on a socket"
+
+## Consecutive failed polls required before the listener probe requests a
+## shutdown; one slow poll under load must not kill a healthy server.
+PROBE_FAILURE_THRESHOLD = 3  # threshold rationale: docs/server-lifecycle.md listener probe
+
+
+def _uvicorn_shutting_down() -> Callable[[], bool]:
+    """Return a predicate that becomes True once uvicorn starts shutting down."""
+    server_ref: weakref.ReferenceType[uvicorn.Server] | None = None
+
+    def check() -> bool:
+        nonlocal server_ref
+        ## Uvicorn closes listeners and drains active requests before sending
+        ## ASGI lifespan.shutdown (and before FastMCP's outer lifespan exits),
+        ## so a lifespan-only flag fires too late to stop the probe during a
+        ## slow drain. Restrict inspection to real uvicorn.Server instances.
+        for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)):
+            if sig is None:
+                continue
+            handler = signal.getsignal(sig)
+            owner = getattr(handler, "__self__", None)
+            if isinstance(owner, uvicorn.Server):
+                server_ref = weakref.ref(owner)
+                if owner.should_exit or owner.force_exit:
+                    return True
+        if server_ref is not None:
+            owner = server_ref()
+            if owner is not None and (owner.should_exit or owner.force_exit):
+                return True
+        return False
+
+    return check
+
+
+def listener_probe_host(
+    allow_host_networks: Sequence[IPNetwork] | None = None,
+    *,
+    configured_host: str | None = None,
+) -> str:
+    """Return the local probe address matching the HTTP listener's family."""
+    if allow_host_networks:
+        if any(isinstance(net, ipaddress.IPv4Network) for net in allow_host_networks):
+            return "127.0.0.1"
+        return "::1"
+    host = (configured_host if configured_host is not None else fastmcp.settings.host).strip()
+    if ":" in host:
+        return "::1"
+    return "127.0.0.1"
+
+
+def listener_exit_request(
+    *, is_shutting_down: Callable[[], bool] | None = None
+) -> Callable[[], None]:
+    """Build the shutdown request shared by both dead-listener triggers.
+
+    It signals this process at most once, because a second SIGINT makes
+    uvicorn skip its graceful close.
+
+    SIGINT rather than SIGTERM: uvicorn replays the signal it captured before
+    FastMCP's outer lifespan has exited (see :mod:`godot_ai._signals`). A
+    replayed SIGINT unwinds that lifespan, which removes the capability record;
+    a replayed SIGTERM on Windows would take the default disposition instead.
+
+    It signals the whole process, so only a caller that owns the process may
+    arm the triggers (``create_server(exit_on_listener_loss=True)``).
+    """
+    signaled = False
+    shutting_down = _uvicorn_shutting_down() if is_shutting_down is None else is_shutting_down
+
+    def request() -> None:
+        nonlocal signaled
+        if not signaled and not shutting_down():
+            signaled = True
+            signal.raise_signal(signal.SIGINT)
+
+    return request
+
+
+def exit_on_dead_listener(
+    loop: asyncio.AbstractEventLoop, shutdown: Callable[[], None]
+) -> Callable[[], None]:
+    """Shut down once the event loop has closed one of our listeners.
+
+    On Windows the proactor's accept loop closes the listening socket for good
+    when AcceptEx fails (WinError 64 after a client resets mid-handshake) and
+    only reports it through the loop exception handler. The process would keep
+    the WebSocket port while serving nothing on HTTP, so no bridge could adopt
+    it and no new server could start.
+
+    This is one of two triggers for the same exit; :func:`watch_http_listener`
+    is the other and does not depend on the report reaching this handler.
+
+    Returns a callable that puts the previous loop exception handler back.
+    """
+    previous = loop.get_exception_handler()
+
+    def handler(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+        if previous is not None:
+            previous(loop, context)
+        else:
+            loop.default_exception_handler(context)
+        if context.get("message") == ACCEPT_FAILED_MESSAGE:
+            logger.error("A listener closed after an accept failure; shutting down.")
+            shutdown()
+
+    def restore() -> None:
+        ## Leave a handler someone installed on top of ours in place.
+        if loop.get_exception_handler() is handler:
+            loop.set_exception_handler(previous)
+
+    loop.set_exception_handler(handler)
+    return restore
+
+
+async def watch_http_listener(
+    http_port: int,
+    *,
+    host: str = "127.0.0.1",
+    poll_seconds: float,
+    shutdown: Callable[[], None],
+    probe_timeout: float | None = None,
+    stop_when: Callable[[], bool] | None = None,
+) -> None:
+    """Exit once a local connect to the HTTP port stops succeeding.
+
+    Backstop for :func:`exit_on_dead_listener`: an own connect to the port is
+    the authoritative check for a half-dead backend (WS port still held, HTTP
+    listener gone), because it exercises the same accept queue real clients
+    use. The probe only guards after it has seen one success, so a slow boot
+    that has not opened the listener yet cannot trip the exit.
+
+    ``probe_timeout`` defaults to half a poll period: a connect that outlives
+    the next poll tick is as good as failed, and deriving it keeps the probe
+    strictly contained inside one poll interval at any poll cadence. The exit
+    needs :data:`PROBE_FAILURE_THRESHOLD` consecutive failed polls so one slow
+    poll under load cannot shut a healthy server down.
+
+    ``stop_when`` stops the probe once an ordinary server shutdown begins, so
+    closing listeners during graceful request draining cannot send a second
+    SIGINT that turns draining into ``force_exit``.
+    """
+    guarded = False
+    failures = 0
+    effective_timeout = poll_seconds / 2 if probe_timeout is None else probe_timeout
+    should_stop = _uvicorn_shutting_down() if stop_when is None else stop_when
+    while True:
+        await asyncio.sleep(poll_seconds)
+        if should_stop():
+            return
+        try:
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(host, http_port),
+                timeout=effective_timeout,
+            )
+        except (OSError, asyncio.TimeoutError):
+            if should_stop():
+                return
+            if not guarded:
+                continue
+            failures += 1
+            if failures < PROBE_FAILURE_THRESHOLD:
+                logger.warning(
+                    "HTTP listener probe failed (%d/%d consecutive); will exit at %d.",
+                    failures,
+                    PROBE_FAILURE_THRESHOLD,
+                    PROBE_FAILURE_THRESHOLD,
+                )
+                continue
+            logger.error("HTTP listener stopped accepting connections; shutting down.")
+            shutdown()
+            return
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except (ConnectionError, OSError):
+            pass
+        failures = 0
+        if not guarded:
+            logger.info("HTTP listener probe healthy; guarding the port now.")
+            guarded = True
+
+
 def create_server(
     ws_port: int = 9500,
     *,
@@ -438,6 +627,7 @@ def create_server(
     owner_pid: int | None = None,
     allow_host_networks: Sequence[IPNetwork] | None = None,
     ws_socket: socket.socket | None = None,
+    exit_on_listener_loss: bool = False,
 ) -> FastMCP:
     logging.basicConfig(level=logging.INFO, format="%(name)s | %(message)s")
     capabilities = validate_launch_capabilities(capabilities.http, capabilities.websocket)
@@ -499,6 +689,13 @@ def create_server(
 
         ws_task = asyncio.create_task(ws_server.start())
         logger.info("WebSocket server starting on port %d", ws_server.port)
+        lifespan_exiting = False
+        uvicorn_shutting_down = _uvicorn_shutting_down()
+
+        def shutting_down() -> bool:
+            return lifespan_exiting or uvicorn_shutting_down()
+
+        request_listener_exit = listener_exit_request(is_shutting_down=shutting_down)
         try:
             await ws_server.wait_until_ready()
             write_capabilities(
@@ -576,6 +773,22 @@ def create_server(
             )
             logger.info("Lease-aware idle reaper armed for attach-owned server")
 
+        ## A half-dead backend (HTTP listener closed by an accept failure, WS
+        ## port still held) blocks every later attach with PORT_OCCUPIED. The
+        ## probe arms only when the caller serves HTTP from a process it owns;
+        ## in-process, embedding and --reload hosts leave it off.
+        listener_probe_task: asyncio.Task | None = None
+        if exit_on_listener_loss:
+            listener_probe_task = asyncio.create_task(
+                watch_http_listener(
+                    http_port,
+                    host=listener_probe_host(allow_host_networks),
+                    poll_seconds=poll_seconds_from_env(),
+                    shutdown=request_listener_exit,
+                    stop_when=shutting_down,
+                )
+            )
+
         ## Defer initial telemetry off the lifespan start tick — mirrors
         ## unity-mcp's 1s stdio-handshake guard so the first POST never
         ## races the MCP protocol's own startup chatter. Scheduled via
@@ -599,7 +812,10 @@ def create_server(
         loop = asyncio.get_running_loop()
         startup_handle = loop.call_later(1.0, _emit_startup)
 
+        restore_loop_handler: Callable[[], None] | None = None
         try:
+            if exit_on_listener_loss:
+                restore_loop_handler = exit_on_dead_listener(loop, request_listener_exit)
             yield AppContext(
                 registry=registry,
                 ws_server=ws_server,
@@ -607,6 +823,7 @@ def create_server(
                 leases=leases,
             )
         finally:
+            lifespan_exiting = True
             startup_handle.cancel()
             if reaper_task is not None:
                 reaper_task.cancel()
@@ -620,6 +837,14 @@ def create_server(
                     await idle_task
                 except (asyncio.CancelledError, OSError):
                     pass
+            if listener_probe_task is not None:
+                listener_probe_task.cancel()
+                try:
+                    await listener_probe_task
+                except (asyncio.CancelledError, OSError):
+                    pass
+            if restore_loop_handler is not None:
+                restore_loop_handler()
             ws_task.cancel()
             try:
                 await ws_task

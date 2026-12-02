@@ -4506,6 +4506,47 @@ class TestEditorScreenshotTool:
         assert not result.is_error
         assert result.data["view_target"] == "/Main/MyCube"
 
+    @pytest.mark.parametrize("include_image", [True, False])
+    async def test_screenshot_with_2d_target(self, mcp_stack, include_image):
+        client, plugin = mcp_stack
+        params = {"source": "viewport_2d", "view_target": "HUD/HealthBar", "max_resolution": 320}
+
+        async def respond():
+            cmd = await plugin.recv_command()
+            assert cmd["command"] == "take_screenshot"
+            assert cmd["params"] == params
+            await plugin.send_response(
+                cmd["request_id"],
+                {
+                    "source": "viewport_2d",
+                    "width": 320,
+                    "height": 180,
+                    "original_width": 1280,
+                    "original_height": 720,
+                    "format": "png",
+                    "image_base64": self._ONE_PX_PNG_B64,
+                    "view_target": "/Main/HUD/HealthBar",
+                    "view_target_count": 1,
+                },
+            )
+
+        task = asyncio.create_task(respond())
+        result = await client.call_tool(
+            "editor_screenshot", {**params, "include_image": include_image}
+        )
+        await task
+
+        assert not result.is_error
+        assert [block.type for block in result.content] == (
+            ["text", "image"] if include_image else ["text"]
+        )
+        metadata = json.loads(result.content[0].text)
+        assert metadata["source"] == "viewport_2d"
+        assert metadata["view_target"] == "/Main/HUD/HealthBar"
+        assert metadata["view_target_count"] == 1
+        assert (metadata["width"], metadata["height"]) == (320, 180)
+        assert (metadata["original_width"], metadata["original_height"]) == (1280, 720)
+
     async def test_screenshot_with_multi_view_target(self, mcp_stack):
         client, plugin = mcp_stack
 
@@ -5020,7 +5061,52 @@ class TestPerCallSessionRouting:
         finally:
             await plugin_b.close()
 
-    async def test_session_id_respects_target_readiness(self, mcp_stack, mcp_ws_port):
+    async def test_scene_instantiate_forwards_placement_to_pinned_session(
+        self, mcp_stack, mcp_ws_port
+    ):
+        client, _ = mcp_stack
+        plugin = await self._connect_second_plugin(mcp_ws_port, "level@0002")
+        params = {
+            "scene_path": "res://Door.tscn",
+            "parent_path": "/Level/Doors",
+            "name": "EastDoor",
+            "scene_file": "res://Level.tscn",
+            "space": "world",
+            "position": {"x": 12, "y": 0, "z": 4},
+            "rotation_degrees": {"x": 0, "y": 90, "z": 0},
+            "scale": {"x": 1, "y": 2, "z": 1},
+        }
+        try:
+
+            async def respond():
+                cmd = await plugin.recv_command()
+                await plugin.send_response(
+                    cmd["request_id"], {"path": "/Level/Doors/EastDoor", "undoable": True}
+                )
+                return cmd
+
+            result, command = await asyncio.gather(
+                client.call_tool(
+                    "scene_manage",
+                    {"op": "instantiate", "params": params, "session_id": "level@0002"},
+                ),
+                respond(),
+            )
+            assert command["command"] == "instantiate_scene"
+            assert command["params"] == params
+            assert result.data["path"] == "/Level/Doors/EastDoor"
+            assert result.data["undoable"] is True
+        finally:
+            await plugin.close()
+
+    @pytest.mark.parametrize(
+        ("tool", "params"),
+        [
+            ("node_create", {"type": "Node3D", "name": "Blocked"}),
+            ("scene_manage", {"op": "instantiate", "params": {"scene_path": "res://Door.tscn"}}),
+        ],
+    )
+    async def test_session_id_respects_target_readiness(self, mcp_stack, mcp_ws_port, tool, params):
         client, plugin_a = mcp_stack
         ## Active session (plugin_a/mcp-test) is ready; plugin_b is playing.
         plugin_b = await self._connect_second_plugin(
@@ -5029,8 +5115,8 @@ class TestPerCallSessionRouting:
         try:
             ## require_writable must see the bound session's readiness, not active.
             result = await client.call_tool(
-                "node_create",
-                {"type": "Node3D", "name": "Blocked", "session_id": "proj-b@0002"},
+                tool,
+                {**params, "session_id": "proj-b@0002"},
                 raise_on_error=False,
             )
             assert result.is_error
