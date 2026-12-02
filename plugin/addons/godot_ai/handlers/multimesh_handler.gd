@@ -251,6 +251,7 @@ static func _step(job: Dictionary, budget_usec: int) -> bool:
 		job.phase = "validate_channels" if job.use_colors or job.use_custom_data else "commit"
 		job.index = 0
 		work += 1
+	# Native storage can overflow even when every input component fits in float32.
 	while job.phase == "validate_channels" and int(job.index) < rows.size():
 		if _frame_spent(start, budget_usec, work):
 			return false
@@ -282,9 +283,11 @@ static func _pack_row(job: Dictionary, raw_row: Variant, index: int) -> Dictiona
 			return _row_error(ErrorCodes.INVALID_PARAMS, index, str(key), "is not a supported field")
 	if not row.has("transform"):
 		return _row_error(ErrorCodes.MISSING_REQUIRED_PARAM, index, "transform", "is required")
-	var parsed_transform: Variant = McpJsonValues.parse_transform3d(row.transform)
-	if parsed_transform == null or not (parsed_transform as Transform3D).is_finite():
+	var parsed_transform: Variant = McpJsonValues.parse_transform3d(row.transform, true)
+	if parsed_transform == null:
 		return _row_error(ErrorCodes.WRONG_TYPE, index, "transform", "must be a finite Transform3D")
+	if not parsed_transform is Transform3D:
+		return _row_error(ErrorCodes.VALUE_OUT_OF_RANGE, index, "transform", "does not fit the float32 buffer")
 	var transform: Transform3D = parsed_transform
 	var buffer: PackedFloat32Array = job.buffer
 	var offset := index * int(job.stride)
@@ -309,8 +312,10 @@ static func _pack_row(job: Dictionary, raw_row: Variant, index: int) -> Dictiona
 	if job.use_colors:
 		if row.has("color"):
 			var color: Variant = McpJsonValues.parse_color(row.color)
-			if color == null or not _finite_color(color):
+			if color == null:
 				return _row_error(ErrorCodes.WRONG_TYPE, index, "color", "must be a finite Color")
+			if not _finite_color(color):
+				return _row_error(ErrorCodes.VALUE_OUT_OF_RANGE, index, "color", "does not fit the float32 buffer")
 			_write_channel(buffer, offset, color)
 		else:
 			_write_channel(buffer, offset, Color.WHITE)
@@ -320,6 +325,8 @@ static func _pack_row(job: Dictionary, raw_row: Variant, index: int) -> Dictiona
 			var custom: Variant = _parse_custom_data(row.custom_data)
 			if custom == null:
 				return _row_error(ErrorCodes.WRONG_TYPE, index, "custom_data", "must be an array of four finite shader values")
+			if not _finite_color(custom):
+				return _row_error(ErrorCodes.VALUE_OUT_OF_RANGE, index, "custom_data", "does not fit the float32 buffer")
 			_write_channel(buffer, offset, custom)
 		else:
 			_write_channel(buffer, offset, _ZERO_CUSTOM_DATA)
@@ -330,12 +337,11 @@ static func _parse_custom_data(value: Variant) -> Variant:
 	if not value is Array or value.size() != _CHANNEL_FLOATS:
 		return null
 	for component in value:
-		if not (component is float or component is int) or not is_finite(float(component)):
+		if not (component is float or component is int):
 			return null
 	# Color is only the engine's four-float storage type here. Do not interpret
 	# custom data as a color or normalize the values to the unit interval.
-	var custom := Color(value[0], value[1], value[2], value[3])
-	return custom if _finite_color(custom) else null
+	return Color(value[0], value[1], value[2], value[3])
 
 
 static func _finite_color(value: Color) -> bool:
@@ -418,8 +424,6 @@ static func _stage_candidate(job: Dictionary) -> Dictionary:
 
 
 static func _abandoned(job: Dictionary) -> bool:
-	if str(job.request_id).is_empty():
-		return false
 	var connection = job.connection
 	if not is_instance_valid(connection) or not connection.is_inside_tree():
 		return true
@@ -428,7 +432,7 @@ static func _abandoned(job: Dictionary) -> bool:
 
 
 static func _deadline_error(job: Dictionary, now_ms: int) -> Dictionary:
-	if not str(job.request_id).is_empty() and now_ms - int(job.started_ms) >= _DEFERRED_TIMEOUT_MS:
+	if now_ms - int(job.started_ms) >= _DEFERRED_TIMEOUT_MS:
 		return ErrorCodes.make(ErrorCodes.DEFERRED_TIMEOUT, "multimesh_set_instances exceeded its %d ms budget" % _DEFERRED_TIMEOUT_MS)
 	return {}
 

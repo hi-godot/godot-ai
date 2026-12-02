@@ -9,6 +9,7 @@ const Fixture := preload("res://tests/fixtures/multimesh_instances.tscn")
 const BOUNDS := AABB(Vector3(-5, -6, -7), Vector3(10, 12, 14))
 const IDENTITY_ROW := [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
 const ORIGIN_ROW := {"transform": {"position": [0, 0, 0]}}
+const REQUEST_ID := "multimesh-test-request"
 
 var _undo: EditorUndoRedoManager
 var _handler: Handler
@@ -16,6 +17,7 @@ var _root: Node
 var _history: UndoRedo
 var _initial_action: int
 var _target: MultiMeshInstance3D
+var _connection: DeferredConnection
 var _fixture: Node
 var _files: Array[String] = []
 
@@ -46,6 +48,9 @@ func setup() -> void:
 	_history = _undo.get_history_undo_redo(_undo.get_object_history_id(_root))
 	_initial_action = _history.get_current_action()
 	_target = _add_target("_McpTestMultiMesh")
+	_connection = track(DeferredConnection.new()) as DeferredConnection
+	_root.add_child(_connection)
+	_connection.dispatcher._register_deferred(REQUEST_ID, "multimesh_set_instances")
 
 
 func teardown() -> void:
@@ -250,16 +255,21 @@ func test_invalid_late_rows_leave_slot_data_history_and_dirty_state_unchanged() 
 	var original := _seed([[0, 1, 0, 1, 7, 8, 9, 10]])
 	_target.multimesh = original
 	var before := _editor_state()
-	var bad_rows := [
-		{"transform": {"position": [0, 1e40, 2]}},
-		{"transform": {"position": [0, "1", 2]}},
-		{"transform": {"position": [0, 1, 2]}, "color": [1.0, 1.0, 1e40]},
-		{"transform": {"position": [0, 1, 2]}, "custom_data": [1, 2, 3]},
+	var cases := [
+		["transform", {"position": [0, 1e39, 2]}, McpErrorCodes.VALUE_OUT_OF_RANGE],
+		["transform", {"basis": [[1e39, 0, 0], [0, 1, 0], [0, 0, 1]], "origin": [0, 0, 0]}, McpErrorCodes.VALUE_OUT_OF_RANGE],
+		["color", [1.0, 1.0, 1e39], McpErrorCodes.VALUE_OUT_OF_RANGE],
+		["custom_data", [0, -1e39, 0, 1], McpErrorCodes.VALUE_OUT_OF_RANGE],
+		["transform", {"position": [0, "1", 2]}, McpErrorCodes.WRONG_TYPE],
+		["color", [1.0, "red", 0], McpErrorCodes.WRONG_TYPE],
+		["custom_data", [1, 2, 3], McpErrorCodes.WRONG_TYPE],
 	]
-	for bad_row: Dictionary in bad_rows:
+	for example: Array in cases:
+		var bad_row := ORIGIN_ROW.duplicate()
+		bad_row[example[0]] = example[1]
 		var result := _set_instances([{"transform": {"position": [8, 9, 10]}}, bad_row])
-		assert_is_error(result, McpErrorCodes.WRONG_TYPE, str(bad_row))
-		assert_eq(result.get("error", {}).get("data", {}).get("row", -1), 1)
+		assert_is_error(result, example[2], str(bad_row))
+		assert_eq(result.get("error", {}).get("data", {}), {"row": 1, "field": example[0]})
 		assert_true(_target.multimesh == original)
 		_assert_buffer(original, IDENTITY_ROW + [0, 1, 0, 1, 7, 8, 9, 10])
 		assert_eq(_editor_state(), before)
@@ -356,11 +366,7 @@ func test_staged_job_refuses_in_place_buffer_edit() -> void:
 func test_commit_rechecks_deadline_after_stale_state_validation() -> void:
 	var original := _seed([[0, 1, 0, 1, 7, 8, 9, 10]])
 	_target.multimesh = original
-	var connection := track(DeferredConnection.new()) as DeferredConnection
-	_root.add_child(connection)
-	var request_id := "multimesh-deadline-test"
-	connection.dispatcher._register_deferred(request_id, "multimesh_set_instances")
-	var job := _begin_job({}, connection, request_id)
+	var job := _begin_job()
 	if not _advance_to_commit(job):
 		return
 	var before := _editor_state()
@@ -398,23 +404,19 @@ func test_staged_job_refuses_changed_mesh_on_same_source_node() -> void:
 func test_cancelled_deferred_request_discards_staged_candidate_and_releases_work() -> void:
 	var original := _seed([])
 	_target.multimesh = original
-	var connection := track(DeferredConnection.new()) as DeferredConnection
-	_root.add_child(connection)
-	var request_id := "multimesh-test-request"
-	connection.dispatcher._register_deferred(request_id, "multimesh_set_instances")
-	assert_true(connection.dispatcher.has_pending_deferred_response(request_id))
-	var job := _begin_job({}, connection, request_id)
+	assert_true(_connection.dispatcher.has_pending_deferred_response(REQUEST_ID))
+	var job := _begin_job()
 	if not _advance_to_commit(job):
 		return
 	var before := _editor_state()
 	var work_before := ScriptWork.active_count("multimesh_set_instances")
-	Handler._drive_job(job, connection, connection.frame)
+	Handler._drive_job(job, _connection, _connection.frame)
 	assert_eq(ScriptWork.active_count("multimesh_set_instances"), work_before + 1)
-	connection.dispatcher.clear_deferred_responses()
-	connection.frame.emit()
+	_connection.dispatcher.clear_deferred_responses()
+	_connection.frame.emit()
 	assert_eq(job.phase, "done")
 	assert_eq(job.result, {})
-	assert_eq(connection.responses, [])
+	assert_eq(_connection.responses, [])
 	assert_eq(ScriptWork.active_count("multimesh_set_instances"), work_before)
 	assert_true(_target.multimesh == original)
 	assert_eq(_editor_state(), before)
@@ -472,7 +474,7 @@ func _set_instances(rows: Array, options := {}) -> Dictionary:
 
 
 func _complete_job(params: Dictionary) -> Dictionary:
-	var job := Handler._prepare_job(params, _undo, null, "")
+	var job := Handler._prepare_job(params, _undo, _connection, REQUEST_ID)
 	if job.has("error"):
 		return job
 	while not Handler._step(job, Handler._FRAME_BUDGET_USEC):
@@ -536,13 +538,13 @@ func _editor_state() -> Dictionary:
 	}
 
 
-func _begin_job(options := {}, connection: Node = null, request_id := "") -> Dictionary:
+func _begin_job(options := {}) -> Dictionary:
 	var params := {
 		"path": _path(_target),
 		"instances": [ORIGIN_ROW, {"transform": {"position": [2, 4, 6]}}],
 	}
 	params.merge(options)
-	var job := Handler._prepare_job(params, _undo, connection, request_id)
+	var job := Handler._prepare_job(params, _undo, _connection, REQUEST_ID)
 	assert_false(job.has("error"), str(job))
 	if not job.has("error"):
 		var original := _target.multimesh
