@@ -931,8 +931,13 @@ func _update_status() -> void:
 	_last_status_tooltip = status_tooltip
 	_status_icon.color = status_color
 	_status_label.text = status_text
-	_status_label.tooltip_text = status_text
-	_status_label.tooltip_text = status_tooltip
+	## The label clips, so its tooltip carries the full heading, followed by
+	## any transient transport reason. A live connection shows neither.
+	_status_label.tooltip_text = (
+		"" if connected
+		else status_text if status_tooltip.is_empty()
+		else "%s\n%s" % [status_text, status_tooltip]
+	)
 	if just_connected:
 		## #739: the server just came up. If the startup uv probe failed
 		## (the reporter's screenshot: green "Server connected" beside a

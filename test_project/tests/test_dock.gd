@@ -253,8 +253,8 @@ func test_update_status_renders_transport_phase_and_transient_reason() -> void:
 	assert_eq(_dock._status_label.text, "Connecting — attempt 2")
 	assert_eq(
 		_dock._status_label.tooltip_text,
-		"Server rejected the editor auth token.",
-		"the compact primary label should keep transient detail in its tooltip",
+		"Connecting — attempt 2\nServer rejected the editor auth token.",
+		"the clipped label's tooltip carries the full heading and the transient detail",
 	)
 
 
