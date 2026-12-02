@@ -352,6 +352,9 @@ func add_bezier_track(params: Dictionary) -> Dictionary:
 	if anim_resolved.has("error"):
 		return anim_resolved
 	var anim: Animation = anim_resolved.animation
+	var context := AnimationValues.resolve_track_prop_context(track_path, player)
+	if context.has("error"):
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, context.error)
 	var target_error := BezierTrack.target_error(player, track_path, EditorInterface.get_edited_scene_root())
 	if not target_error.is_empty():
 		return target_error
@@ -361,7 +364,7 @@ func add_bezier_track(params: Dictionary) -> Dictionary:
 	var track: Animation = staged.animation
 	var edit := BezierTrack.new(anim, track, player)
 	if edit.has_target_track():
-		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
+		return ErrorCodes.make(ErrorCodes.INVALID_PARAMS,
 			"A Bézier track already targets '%s'" % track_path)
 
 	_create_scene_pinned_action("MCP: Add Bézier track %s to %s" % [track_path, anim_name])

@@ -163,7 +163,7 @@ func test_refuses_read_only_writeback_and_indirect_offscene_nodes() -> void:
 	var read_only := _handler.add_bezier_track(_params(keys, "Door:metadata/links:timer:wait_time"))
 	assert_is_error(read_only, ErrorCodes.VALUE_OUT_OF_RANGE)
 	if read_only.has("error"):
-		assert_contains(read_only.error.message, "read-only dictionary")
+		assert_contains(read_only.error.message, "container entry")
 	assert_eq(timer.wait_time, 1.0)
 
 	var outside := Timer.new()
@@ -239,7 +239,7 @@ func test_duplicate_target_is_refused_for_a_distinct_curve_or_node_alias() -> vo
 	assert_has_key(_handler.add_bezier_track(params), "data")
 	params.track_path = "./" + DOOR_PATH
 	params.keyframes = [{"time": 0.0, "value": -5.0}]
-	assert_is_error(_handler.add_bezier_track(params), ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(_handler.add_bezier_track(params), ErrorCodes.INVALID_PARAMS)
 	assert_eq(_clip.get_track_count(), 1)
 	assert_eq(_clip.bezier_track_get_key_value(0, 0), 10.0)
 
