@@ -36,6 +36,7 @@ class ReadOnlyTrackMaterial extends StandardMaterial3D:
 class NodeWithResourceName extends Node3D:
 	var resource_name := 0.0
 	var linked: Node
+	var slots := {}
 
 
 func suite_name() -> String:
@@ -714,6 +715,25 @@ func test_resource_track_invalid_paths_and_values_are_atomic() -> void:
 	if hop_file.has("error"):
 		assert_contains(hop_file.error.message, "holds a file path")
 	assert_eq(clip.get_track_count(), tracks_before_hop)
+	# A Dictionary entry keeps scalar keys animatable, but playback's indexed
+	# access could reach an object through it, so that is refused.
+	named.slots = {"speed": 1.0, "mat": mesh.material_override}
+	var dict_scalar := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:slots:speed",
+		"keyframes": [{"time": 0.0, "value": 2.0}],
+	})
+	assert_true(dict_scalar.has("data"), "A scalar Dictionary entry stays animatable: %s" % str(dict_scalar))
+	var tracks_before_dict := clip.get_track_count()
+	var dict_object := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:slots:mat:source_file",
+		"keyframes": [{"time": 0.0, "value": "res://other.png"}],
+	})
+	assert_is_error(dict_object, ErrorCodes.INVALID_PARAMS)
+	if dict_object.has("error"):
+		assert_contains(dict_object.error.message, "container entry")
+	assert_eq(clip.get_track_count(), tracks_before_dict)
 	for spec in [
 		["dynamic_weight", "0.75", 0.75],
 		["cell:x", 2147483647.0, 2147483647],

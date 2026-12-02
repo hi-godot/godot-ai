@@ -333,8 +333,13 @@ static func resolve_track_prop_context(track_path: String, player: AnimationPlay
 				return _track_property_context(target, property, component_type, track_path, prop_type)
 		if not target is Resource:
 			# Retain existing authoring support for uncommon node subpaths (such
-			# as a key inside a Dictionary property), but still refuse protected
-			# names among the segments left unwalked.
+			# as a key inside a Dictionary property). Playback resolves the rest
+			# with indexed access, which can reach an object through a container
+			# entry; refuse that rather than check each container type.
+			for depth in range(index + 1, parts.size()):
+				var reached: Variant = target.get_indexed(NodePath(":".join(parts.slice(index, depth))))
+				if reached is Object:
+					return {"error": "Track path '%s' must not reach an object through a container entry" % track_path}
 			return _unresolved_track_context(parts.slice(index), track_path)
 		return {"error": "Expected a resource property or a known scalar component after '%s' in track path '%s'" % [name, track_path]}
 	return {"error": "Track path has no writable property: '%s'" % track_path}
