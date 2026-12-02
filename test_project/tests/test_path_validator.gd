@@ -381,6 +381,9 @@ const ResourceHandler := preload("res://addons/godot_ai/handlers/resource_handle
 const VisualShaderHandler := preload("res://addons/godot_ai/handlers/visual_shader_handler.gd")
 const _LINK_PATH := "res://_mcp_link_probe"
 const _FILE_LINK_PATH := "res://_mcp_link_probe_scene.tscn"
+## A link below `user://` (#1317). It points at the probe folder, which is
+## itself inside `user://`: the guard refuses any link, wherever it resolves.
+const _USER_LINK_PATH := "user://_mcp_user_link_probe"
 ## Links planted where the editor writes a sidecar beside a new file. A
 ## directory junction stands in for a file symlink on Windows: the guard only
 ## asks whether the path is a link.
@@ -391,6 +394,7 @@ var _link_target := ""
 func teardown() -> void:
 	_remove_link(_LINK_PATH)
 	_remove_link(_FILE_LINK_PATH)
+	_remove_link(_USER_LINK_PATH)
 	for sidecar: String in _SIDECAR_LINKS:
 		_remove_link(sidecar)
 	if not _link_target.is_empty():
@@ -540,6 +544,112 @@ func test_resource_load_refuses_json_through_a_link() -> void:
 	assert_eq(McpPathValidator.linked_json_error(inside), null, "JSON outside any link still loads")
 
 
+# ----- user:// is not a sandbox (#1317) -----
+
+func test_resource_load_refuses_user_json_through_a_link() -> void:
+	## The JSON guard used to return early for anything outside res://, so a
+	## link below user:// handed back whatever file it led to.
+	if McpPathValidator.user_dir_is_custom():
+		skip("the test project uses a custom user dir; user:// JSON is refused outright")
+		return
+	if not _make_dir_link(_USER_LINK_PATH):
+		skip("could not create a symlink or junction on this platform")
+		return
+	assert_eq(McpPathValidator.linked_segment(_USER_LINK_PATH + "/a/secrets.json"), _USER_LINK_PATH,
+		"linked_segment must walk user:// paths below the user:// root")
+	_plant_outside_file("secrets.json", "{\"api_key\": \"OUTSIDE_MARKER\"}")
+	var result := ResourceHandler.new(null).load_resource({"path": _USER_LINK_PATH + "/secrets.json"})
+	assert_true(result.has("error"), "loading user:// JSON through a link must fail")
+	var error_info: Dictionary = result.get("error", {})
+	assert_eq(str(error_info.get("code", "")), McpErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_contains(str(error_info.get("message", "")), "filesystem link", "load must name the link refusal")
+	assert_false(JSON.stringify(result).contains("OUTSIDE_MARKER"), "load must not return the linked file")
+	## Assigning the same path to an Object-typed resource property takes the
+	## same check (#1317 review).
+	var assigned: Variant = ResourceHandler._apply_resource_properties(
+		StandardMaterial3D.new(), {"albedo_texture": _USER_LINK_PATH + "/secrets.json"}
+	)
+	assert_true(assigned is Dictionary and assigned.has("error"), "assigning user:// JSON through a link must fail")
+	if assigned is Dictionary and assigned.has("error"):
+		assert_contains(str(assigned.error.get("message", "")), "filesystem link")
+	var direct := JSON.new()
+	direct.resource_path = "user://_mcp_not_linked_probe.json"
+	assert_eq(McpPathValidator.linked_json_error(direct), null, "user:// JSON outside any link still loads")
+
+
+func test_user_json_is_refused_while_the_project_uses_a_custom_user_dir() -> void:
+	## With use_custom_user_dir on, user:// is <OS data dir>/<custom name>,
+	## and the name may contain '/', so a project can aim it at another
+	## application's folder without any link. The setting is restored before
+	## asserting; OS.get_user_data_dir() reads it live.
+	var key := "application/config/use_custom_user_dir"
+	var prior: Variant = ProjectSettings.get_setting(key, false)
+	var user_json := JSON.new()
+	user_json.resource_path = "user://_mcp_custom_dir_probe.json"
+	var res_json := JSON.new()
+	res_json.resource_path = "res://tests/_mcp_custom_dir_probe.json"
+	ProjectSettings.set_setting(key, true)
+	var detected := McpPathValidator.user_dir_is_custom()
+	var refused: Variant = McpPathValidator.linked_json_error(user_json)
+	var res_result: Variant = McpPathValidator.linked_json_error(res_json)
+	ProjectSettings.set_setting(key, false)
+	var default_result: Variant = McpPathValidator.linked_json_error(user_json)
+	ProjectSettings.set_setting(key, prior)
+	assert_true(detected, "user_dir_is_custom must follow the project setting")
+	assert_true(refused is Dictionary, "user:// JSON must be refused under a custom user dir")
+	if refused is Dictionary:
+		assert_eq(refused.error.code, McpErrorCodes.VALUE_OUT_OF_RANGE)
+		assert_contains(refused.error.message, "use_custom_user_dir")
+	assert_eq(res_result, null, "res:// JSON is unaffected by the user dir setting")
+	assert_eq(default_result, null, "user:// JSON loads again under the default app_userdata dir")
+
+
+func test_custom_user_dir_follows_feature_overrides() -> void:
+	## #1317 review: the engine reads the setting with GLOBAL_GET, which applies
+	## feature overrides such as `.windows`, so the guard must too.
+	var base_key := "application/config/use_custom_user_dir"
+	var feature: String = OS.get_name().to_lower()
+	if not OS.has_feature(feature):
+		skip("no feature tag matches the OS name %s" % OS.get_name())
+		return
+	var override_key := "%s.%s" % [base_key, feature]
+	var prior_base: Variant = ProjectSettings.get_setting(base_key, false)
+	var had_override := ProjectSettings.has_setting(override_key)
+	var prior_override: Variant = ProjectSettings.get_setting(override_key, null)
+	ProjectSettings.set_setting(base_key, false)
+	ProjectSettings.set_setting(override_key, true)
+	var enabled_by_override := McpPathValidator.user_dir_is_custom()
+	ProjectSettings.set_setting(base_key, true)
+	ProjectSettings.set_setting(override_key, false)
+	var disabled_by_override := McpPathValidator.user_dir_is_custom()
+	ProjectSettings.set_setting(base_key, prior_base)
+	if had_override:
+		ProjectSettings.set_setting(override_key, prior_override)
+	else:
+		ProjectSettings.clear(override_key)
+	assert_true(enabled_by_override, "a feature override that enables the custom dir counts")
+	assert_false(disabled_by_override, "a feature override that disables the custom dir counts")
+
+
+func test_user_json_is_read_from_disk_not_the_cache() -> void:
+	## #1317 review: a cached JSON could hold data read while user:// pointed
+	## elsewhere, so MCP reads of user:// JSON bypass the resource cache.
+	var path := "user://_mcp_uncached_probe.json"
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string('{"value": 1}')
+	file.close()
+	var held := load(path) as JSON
+	file = FileAccess.open(path, FileAccess.WRITE)
+	file.store_string('{"value": 2}')
+	file.close()
+	var fresh := McpPathValidator.load_for_read(path) as JSON
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	assert_true(held != null and fresh != null, "both loads return JSON")
+	if held != null and fresh != null:
+		assert_false(is_same(held, fresh), "the MCP read must not reuse the cached instance")
+		assert_eq(int(fresh.data.get("value", 0)), 2, "the MCP read sees the current file")
+
+
 func test_resource_loader_reads_still_follow_links() -> void:
 	## Only reads that return file contents refuse links. The plain validator
 	## (used before ResourceLoader loads) is unchanged, as the editor itself
@@ -608,6 +718,84 @@ func test_project_run_autosave_refuses_an_unsaved_scene_behind_a_link() -> void:
 		settings.erase(key)
 	else:
 		settings.set_setting(key, prior)
+
+
+func test_scene_save_refuses_an_external_resource_behind_a_link() -> void:
+	## #1320: EditorNode::_save_scene also writes every modified external
+	## resource (_save_external_resources), so an Animation or Material loaded
+	## through a link and edited in memory would be written through it. The
+	## edited flag is not visible to scripts, so a writable external resource
+	## behind a link refuses scene_save and save_as.
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null or root.scene_file_path.is_empty():
+		skip("A saved edited scene is required")
+		return
+	if McpPathValidator.link_error(root.scene_file_path) != null:
+		skip("The edited scene itself is behind a link")
+		return
+	if not _make_dir_link():
+		skip("could not create a symlink or junction on this platform")
+		return
+	var material := StandardMaterial3D.new()
+	assert_eq(ResourceSaver.save(material, _link_target.path_join("linked_material.tres")), OK)
+	var linked_path := _LINK_PATH + "/linked_material.tres"
+	var linked_material := load(linked_path) as StandardMaterial3D
+	assert_true(linked_material != null, "the material loads through the link")
+	if linked_material == null:
+		return
+	var holder := MeshInstance3D.new()
+	holder.name = "_McpLinkedMaterialHolder"
+	holder.material_override = linked_material
+	track(holder)
+	root.add_child(holder, true)
+
+	var handler := SceneHandler.new()
+	var state := {"saved": false, "saved_as": false}
+	handler._save_scene_callable = func() -> int:
+		state.saved = true
+		return OK
+	handler._save_scene_as_callable = func(_path: String) -> void:
+		state.saved_as = true
+	var saved := handler.save_scene({})
+	var saved_as := handler.save_scene_as({"path": "res://tmp/_mcp_linked_resource_save_as.tscn"})
+	var direct: Variant = SceneHandler.linked_external_resource_error(root)
+	root.remove_child(holder)
+	var after_removal: Variant = SceneHandler.linked_external_resource_error(root)
+	## A linked resource nested in containers (node metadata) is found too.
+	var meta_holder := Node.new()
+	meta_holder.name = "_McpLinkedMetaHolder"
+	meta_holder.set_meta("mcp_nested", {"items": [linked_material]})
+	track(meta_holder)
+	root.add_child(meta_holder, true)
+	var nested: Variant = SceneHandler.linked_external_resource_error(root)
+	root.remove_child(meta_holder)
+	## A script from a linked addon folder is not refused: MCP never edits a
+	## Script in memory, so the scene save cannot write one back.
+	var script_file := FileAccess.open(_link_target.path_join("linked_script.gd"), FileAccess.WRITE)
+	script_file.store_string("extends Node\n")
+	script_file.close()
+	var linked_script := load(_LINK_PATH + "/linked_script.gd") as Script
+	var script_holder := Node.new()
+	script_holder.name = "_McpLinkedScriptHolder"
+	track(script_holder)
+	var with_script: Variant = "script did not load"
+	if linked_script != null:
+		script_holder.set_script(linked_script)
+		root.add_child(script_holder, true)
+		with_script = SceneHandler.linked_external_resource_error(root)
+		root.remove_child(script_holder)
+
+	for result: Dictionary in [saved, saved_as]:
+		assert_is_error(result, McpErrorCodes.VALUE_OUT_OF_RANGE)
+		var message := str(result.get("error", {}).get("message", ""))
+		assert_contains(message, linked_path, "the refusal must name the linked resource")
+		assert_contains(message, "filesystem link")
+	assert_false(state.saved, "scene_save must not reach the editor save")
+	assert_false(state.saved_as, "save_as must not reach the editor save")
+	assert_true(direct is Dictionary, "a material nested in a node property is found")
+	assert_eq(after_removal, null, "the scene saves again once nothing behind the link is referenced")
+	assert_eq(with_script, null, "a script behind a link does not refuse the save")
+	assert_true(nested is Dictionary, "a linked material nested in node metadata is found")
 
 
 func test_mutation_callers_can_keep_their_own_link_contract() -> void:

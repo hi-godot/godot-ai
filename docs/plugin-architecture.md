@@ -554,6 +554,25 @@ and rejects detectable reparse traversal, but does not claim secrecy or
 integrity against another local account or malicious code already running as
 the same user.
 
+### Project paths: links and `user://`
+
+Handler path checks are lexical, so `McpPathValidator` also refuses writes,
+and reads that return file contents, through a symlink, junction or reparse
+point inside `res://` (#1305). A scene save checks the scene's own path and
+every external resource it references that the editor could write back,
+because `EditorNode::_save_scene` also saves modified external resources
+(#1320).
+
+`user://` is not a sandbox against the project's own settings (#1317). By
+default it resolves to `<OS data dir>/godot/app_userdata/<project name>`, but
+with `application/config/use_custom_user_dir` on it resolves to
+`<OS data dir>/<custom_user_dir_name>`. Godot keeps `/` in that name and
+replaces only `..` and `:*?"<>|`, so a project can point `user://` at another
+application's data folder without any link. `user://` paths are only checked
+lexically for traversal. Reads that return file contents from `user://` (JSON
+loaded by `resource_manage`) refuse links below `user://`, and are refused
+outright while a custom user dir is set.
+
 ---
 
 ## WebSocket Protocol Summary

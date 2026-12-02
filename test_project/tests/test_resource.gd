@@ -69,6 +69,31 @@ func test_mesh_surface_formats_refuses_invalid_page_and_scene() -> void:
 	assert_is_error(_handler.mesh_surface_formats(params), ErrorCodes.EDITED_SCENE_MISMATCH)
 
 
+func test_mesh_surface_formats_refuses_nodes_outside_the_edited_scene() -> void:
+	## #1319: the node lookup falls back to get_node_or_null, which accepts
+	## `/root/...` and `..`, so editor-internal meshes outside the scene could
+	## be read. Like material_inspect_surfaces, refuse them as NODE_NOT_FOUND.
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		skip("No scene open")
+		return
+	var mesh := ArrayMesh.new()
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array([Vector3.ZERO, Vector3.RIGHT, Vector3.UP])
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var outside := track(MeshInstance3D.new()) as MeshInstance3D
+	outside.name = "_McpSurfaceFormatsOutside"
+	outside.mesh = mesh
+	root.get_tree().root.add_child(outside)
+	var outside_path := String(outside.get_path())
+	for path in [outside_path, String(root.get_path_to(outside))]:
+		assert_eq(root.get_node_or_null(path), outside, "Outside path resolves in the live tree: %s" % path)
+		var result := _handler.mesh_surface_formats({"node_path": path})
+		assert_is_error(result, ErrorCodes.NODE_NOT_FOUND)
+		assert_false(result.has("data"), "no surface formats may come back for %s" % path)
+
+
 # ----- search_resources -----
 
 func test_search_resources_missing_filters() -> void:
