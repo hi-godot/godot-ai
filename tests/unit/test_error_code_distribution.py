@@ -68,7 +68,8 @@ HANDLERS_DIR = Path(__file__).resolve().parents[2] / "plugin" / "addons" / "godo
 ## the same node and individually valid key times that Godot collapses.
 # A second Bezier track targeting the same property is also a semantic conflict.
 ## MultiMesh placement adds four semantic conflicts: mutually exclusive mesh
-## sources, an unowned target that cannot persist, a missing deferred context, and unsupported row fields.
+## sources, an unowned target that cannot persist, a missing deferred context,
+## and unsupported row fields.
 INVALID_PARAMS_CEILING = 143
 
 ## Each new code should be used at least somewhere; a regression where a
