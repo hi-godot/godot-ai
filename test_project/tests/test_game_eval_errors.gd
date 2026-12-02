@@ -363,7 +363,7 @@ func test_send_eval_without_active_session_replies_game_not_ready() -> void:
 	## if one were present _send_eval would take its live path (arm timers, send a
 	## real mcp:eval into the running game). Skip first so the test never has side
 	## effects in that case rather than bailing after the fact.
-	if plugin._first_active_session() != null:
+	if plugin._game_session() != null:
 		skip("an active debugger session is present; no-session branch not exercised")
 		return
 	var conn := track(_StubConnection.new()) as _StubConnection

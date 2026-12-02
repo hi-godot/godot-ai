@@ -18,9 +18,9 @@ const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 ##     plugin will read or (with `for_write`) write. This is the strict one.
 ##   * `validate_loadable_path` — for paths handed to `ResourceLoader`, which
 ##     also accepts `uid://` (an opaque resource-DB id that cannot express
-##     traversal) and `user://` (the per-project user data sandbox). Load
-##     handlers must use this so `uid://` references copied out of `.tscn`
-##     ExtResource / `.uid` sidecars and `user://` runtime assets keep loading.
+##     traversal) and `user://` (the project's user data dir). Load handlers
+##     must use this so `uid://` references copied out of `.tscn` ExtResource /
+##     `.uid` sidecars and `user://` runtime assets keep loading.
 ##
 ## Error wrapping: callers should use `path_error` / `loadable_error`, which
 ## return a ready `ErrorCodes.make(VALUE_OUT_OF_RANGE, …)` dict (or null). A
@@ -38,6 +38,17 @@ const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 ## as the editor itself does: the dev layout loads the plugin through the
 ## `test_project/addons/godot_ai` junction, and shared asset folders linked
 ## into a project keep working in the editor.
+##
+## `user://` is not a sandbox against the project's own settings (#1317). By
+## default it is `<OS data dir>/godot/app_userdata/<project name>`, but with
+## `application/config/use_custom_user_dir` on, Godot resolves it to
+## `<OS data dir>/<custom_user_dir_name>`, and `OS::get_safe_dir_name` keeps
+## `/` in that name, replacing only `..` and the characters `:*?"<>|`.
+## A crafted project can therefore point `user://` at another application's
+## folder (`Code/User` lands in `%APPDATA%/Code/User`) with no link involved.
+## The lexical `user://` confinement here only stops `user://../` spellings;
+## it says nothing about where the root itself is. Reads that hand file
+## contents back from `user://` must not rely on it: see `linked_json_error`.
 
 
 # Cached project / user roots. `globalize_path` is stable across the editor's
@@ -132,13 +143,17 @@ static func validate_resource_path(path: String, for_write: bool = false, refuse
 ## that do not exist yet cannot be links, so writes that create new folders
 ## still work. Returns "res://" when the project root cannot be opened, so
 ## callers fail closed.
+##
+## A `user://` path is walked the same way below the `user://` root (#1317);
+## any other path is taken as relative to `res://`.
 static func linked_segment(path: String) -> String:
-	var dir := DirAccess.open("res://")
+	var normalized := path.replace("\\", "/").simplify_path()
+	var root := "user://" if normalized.begins_with("user://") else "res://"
+	var dir := DirAccess.open(root)
 	if dir == null:
-		return "res://"
-	var current := "res://"
-	var relative := path.replace("\\", "/").simplify_path().trim_prefix("res://")
-	for segment in relative.split("/", false):
+		return root
+	var current := root
+	for segment in normalized.trim_prefix(root).split("/", false):
 		current = current.path_join(segment)
 		if dir.is_link(current):
 			return current
@@ -175,8 +190,11 @@ const SIDECAR_SUFFIXES: Array[String] = [".uid", ".import"]
 ##   * `uid://<id>` — an opaque 64-bit resource id; it cannot express a path
 ##     and the engine only ever resolves it to a resource already in the
 ##     project, so there is nothing to confine.
-##   * `user://…` — the per-project user data dir, confined under its root the
-##     same way `res://` is (so `user://../…` can't escape the sandbox).
+##   * `user://…` — the project's user data dir, confined lexically under its
+##     root the same way `res://` is (so `user://../…` is refused). The root
+##     itself is project-controlled and not a sandbox (#1317): resources load
+##     from it the way the editor loads them, and JSON is checked after the
+##     load by `linked_json_error`.
 static func validate_loadable_path(path: String) -> String:
 	if path.is_empty():
 		return "Missing required param: path"
@@ -319,11 +337,22 @@ static func read_error(path: String, param_name: String = "path") -> Variant:
 ## Checked after loading so `uid://` references are covered too. Other
 ## resource types still load through links: they parse Godot resource formats
 ## only, as the editor does.
+##
+## JSON from `user://` gets the same link check below the `user://` root, and
+## is refused outright while the project uses a custom user dir (#1317): that
+## root is wherever the project points it, so no link is needed to reach
+## another application's files.
 static func linked_json_error(resource: Resource, param_name: String = "path") -> Variant:
 	if not (resource is JSON):
 		return null
 	var resource_path := resource.resource_path
-	if not resource_path.begins_with("res://"):
+	if resource_path.begins_with("user://"):
+		if user_dir_is_custom():
+			return ErrorCodes.make(
+				ErrorCodes.VALUE_OUT_OF_RANGE,
+				"%s: Refusing to read JSON from user://: this project sets application/config/use_custom_user_dir, so user:// is %s, a folder the project chose rather than its own app_userdata folder" % [param_name, OS.get_user_data_dir()]
+			)
+	elif not resource_path.begins_with("res://"):
 		return null
 	var linked := linked_segment(resource_path)
 	if linked.is_empty():
@@ -332,6 +361,14 @@ static func linked_json_error(resource: Resource, param_name: String = "path") -
 		ErrorCodes.VALUE_OUT_OF_RANGE,
 		"%s: Refusing to read JSON through a filesystem link (symlink, junction or reparse point): %s" % [param_name, linked]
 	)
+
+
+## True when the project resolves `user://` to a folder named by its own
+## `application/config/custom_user_dir_name` instead of the default
+## `app_userdata/<project name>` (#1317). Read live, as `OS.get_user_data_dir`
+## does: the setting can change during the session.
+static func user_dir_is_custom() -> bool:
+	return bool(ProjectSettings.get_setting("application/config/use_custom_user_dir", false))
 
 
 ## Just the link refusal, as a ready error dict or null. For writes whose

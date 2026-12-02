@@ -154,10 +154,12 @@ static func save_to_disk(
 	var replacement_fields := {}
 	if staged_replace:
 		if authorize_commit.is_valid():
-			var commit_error: Dictionary = authorize_commit.call()
+			var commit_result: Variant = authorize_commit.call()
+			var commit_error := _commit_refusal(commit_result, label, resource_path)
 			if not commit_error.is_empty():
 				var cleanup_err := DirAccess.remove_absolute(ProjectSettings.globalize_path(save_path))
-				var details: Dictionary = commit_error.error.get("data", {})
+				var raw_details: Variant = commit_error.error.get("data", {})
+				var details: Dictionary = raw_details if raw_details is Dictionary else {}
 				details["disk_committed"] = false
 				if cleanup_err != OK:
 					details["staged_resource"] = save_path
@@ -198,6 +200,23 @@ static func save_to_disk(
 	data.merge(replacement_fields, true)
 	data.merge(extra_fields, true)
 	return {"data": data}
+
+
+## The error dict an `authorize_commit` result asks for, or {} to publish.
+## The contract is {} to allow or an `ErrorCodes.make` dict to refuse. Any
+## other shape (a non-Dictionary, or a non-empty Dictionary without an `error`
+## Dictionary) becomes an INTERNAL_ERROR, so the caller still removes the
+## stage file instead of failing at runtime and leaving it behind (#1319).
+static func _commit_refusal(result: Variant, label: String, resource_path: String) -> Dictionary:
+	if result is Dictionary:
+		if result.is_empty():
+			return {}
+		if result.get("error") is Dictionary:
+			return result
+	return ErrorCodes.make(
+		ErrorCodes.INTERNAL_ERROR,
+		"Commit authorization for %s at %s returned a malformed result (%s); the staged file was discarded and the destination was not changed" % [label, resource_path, type_string(typeof(result))]
+	)
 
 
 ## Windows rename deletes an existing destination first. Move only into absent

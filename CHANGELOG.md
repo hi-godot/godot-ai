@@ -48,6 +48,32 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   - `animation_manage(op="add_audio_track")` checks a stream's type from the
     editor's filesystem before loading it, so a resource that is not an
     `AudioStream` is refused without being loaded.
+  - `resource_manage` load or assign of a `.json` file under `user://` now
+    refuses a path through a link, as `res://` already did. It also refuses
+    any `user://` JSON while the project sets
+    `application/config/use_custom_user_dir`, because that setting can point
+    `user://` at another application's data folder. `user://` is not a
+    sandbox against project settings
+    ([#1317](https://github.com/hi-godot/godot-ai/issues/1317)).
+  - The game debugger channel only accepts log batches and eval, screenshot
+    and command replies from the debugger session of the game the run is
+    bound to, and sends requests only to that session rather than the first
+    active one. With several game instances running, one game could
+    previously settle another's request or write into its log
+    ([#1318](https://github.com/hi-godot/godot-ai/issues/1318)).
+  - `scene_save` and `save_as` refuse when the scene references an external
+    resource behind a link that the editor could write back, such as a
+    `.tres` material or an animation. Saving a scene also saves its modified
+    external resources, and that write would follow the link. The error
+    names the resource
+    ([#1320](https://github.com/hi-godot/godot-ai/issues/1320)).
+  - A coverage screenshot restores an orthographic or frustum 3D viewport to
+    its own projection instead of leaving it in perspective.
+    `resource_manage(op="mesh_surface_formats")` refuses nodes outside the
+    edited scene with `NODE_NOT_FOUND`. A staged resource save whose commit
+    check returns a malformed result now removes its stage file and reports
+    an internal error
+    ([#1319](https://github.com/hi-godot/godot-ai/issues/1319)).
 
 - Long-running `godot-ai attach` bridges no longer grow in memory while idle.
   On Windows they reached about 0.85 GiB each. The heartbeat, readiness probe

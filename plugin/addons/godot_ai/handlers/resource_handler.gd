@@ -37,6 +37,13 @@ func mesh_surface_formats(params: Dictionary) -> Dictionary:
 	var resolved := McpNodeValidator.resolve_or_error(params.get("node_path", ""), "node_path", params.get("scene_file", ""))
 	if resolved.has("error"):
 		return resolved
+	## resolve_or_error falls back to get_node_or_null, which accepts
+	## `/root/...` and `..`; only nodes inside the edited scene may be read
+	## (#1319), as material_inspect_surfaces and csg_bake_mesh already require.
+	var canonical_path := McpScenePath.from_node(resolved.node, resolved.scene_root)
+	if canonical_path.is_empty():
+		return ErrorCodes.make(ErrorCodes.NODE_NOT_FOUND,
+			McpScenePath.format_node_error(str(params.get("node_path", "")), resolved.scene_root))
 	var instance := resolved.node as MeshInstance3D
 	if instance == null or not instance.mesh is ArrayMesh:
 		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "Expected a MeshInstance3D with an ArrayMesh at %s" % params.node_path)
@@ -52,7 +59,7 @@ func mesh_surface_formats(params: Dictionary) -> Dictionary:
 			if format & (1 << slot):
 				channels.append(SURFACE_CHANNELS[slot])
 		rows.append({"index": index, "primitive": mesh.surface_get_primitive_type(index), "format": format, "channels": channels})
-	return {"data": {"node_path": McpScenePath.from_node(instance, resolved.scene_root),
+	return {"data": {"node_path": canonical_path,
 		"surface_count": total, "surfaces": rows, "next_offset": end if end < total else null}}
 
 

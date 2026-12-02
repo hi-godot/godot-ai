@@ -1079,7 +1079,7 @@ func test_eval_probe_without_active_debugger_session_fails_fast() -> void:
 		return
 	var plugin := _RecordingEvalPlugin.new()
 	_mark_game_live(plugin)
-	if plugin._first_active_session() != null:
+	if plugin._game_session() != null:
 		skip("an active debugger session is present; no-session branch not exercised")
 		return
 	var conn := _StubConnection.new()
@@ -1471,6 +1471,39 @@ func test_screenshot_coverage_with_view_target() -> void:
 		assert_has_key(result.data, "aabb_longest_ground_axis")
 	else:
 		skip("Viewport not available in headless mode")
+
+
+class CoverageRestoreStub extends EditorHandler:
+	var restored_projections: Array = []
+
+	func _restore_coverage_camera(cam: Camera3D, xform: Transform3D) -> void:
+		restored_projections.append(cam.projection)
+		super(cam, xform)
+
+
+func test_screenshot_coverage_restores_the_viewport_projection() -> void:
+	## #1319: the sweep always restored the camera RID to perspective, so an
+	## orthographic viewport rendered in perspective until the editor next
+	## pushed its camera. The restore now goes through the projection-aware
+	## helper, once, while the camera is still orthographic.
+	var viewport := EditorInterface.get_editor_viewport_3d()
+	var root := EditorInterface.get_edited_scene_root()
+	if viewport == null or viewport.get_camera_3d() == null or root == null:
+		skip("No edited scene or 3D viewport camera")
+		return
+	var target := Node3D.new()
+	track(target)
+	root.add_child(target, true)
+	var cam := viewport.get_camera_3d()
+	var original_projection := cam.projection
+	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+	var handler := CoverageRestoreStub.new(McpLogBuffer.new())
+	handler.take_screenshot({"source": "viewport", "view_target": McpScenePath.from_node(target, root), "coverage": true})
+	var restored: Array = handler.restored_projections.duplicate()
+	cam.projection = original_projection
+	RenderingServer.force_draw(false)
+	assert_eq(restored, [Camera3D.PROJECTION_ORTHOGONAL],
+		"the coverage sweep must restore the orthographic camera through _restore_viewport_projection")
 
 
 func test_screenshot_view_target_has_aabb_metadata() -> void:
@@ -3475,6 +3508,90 @@ func test_debugger_plugin_log_batch_preserves_details() -> void:
 	assert_eq(entries[0].details.frames[0].path, "res://game.gd")
 	assert_eq(entries[1].level, "warn")
 	assert_eq(entries[1].details.code, "WARN")
+
+
+# ----- McpDebuggerPlugin: the mcp channel follows the bound session (#1318) -----
+
+func test_debugger_plugin_drops_log_batch_from_a_foreign_session() -> void:
+	var game_buf := McpGameLogBuffer.new()
+	var plugin := McpDebuggerPlugin.new(null, game_buf)
+	plugin._game_session_id = 3
+	assert_true(plugin._capture("mcp:log_batch", [[["info", "from another game"]]], 4),
+		"a foreign log batch is still consumed off the debugger wire")
+	assert_eq(game_buf.total_count(), 0,
+		"a log batch from another debugger session must not reach the game log")
+	plugin._capture("mcp:log_batch", [[["info", "from the bound game"]]], 3)
+	assert_eq(game_buf.total_count(), 1, "the bound game's log batch is kept")
+	assert_eq(game_buf.get_range(0, 10)[0].text, "from the bound game")
+
+
+func test_debugger_plugin_foreign_session_cannot_settle_a_pending_reply() -> void:
+	var log_buf := McpLogBuffer.new()
+	var plugin := McpDebuggerPlugin.new(log_buf)
+	_mark_game_live(plugin)
+	plugin._game_session_id = 3
+	var conn := _StubConnection.new()
+	var replies := {
+		"rid-eval": ["mcp:eval_response", ["rid-eval", "42"]],
+		"rid-eval-err": ["mcp:eval_error", ["rid-eval-err", "boom"]],
+		"rid-shot": ["mcp:screenshot_response", ["rid-shot", "AAAA", 1, 1, 1, 1]],
+		"rid-shot-err": ["mcp:screenshot_error", ["rid-shot-err", "boom"]],
+	}
+	for rid: String in replies:
+		plugin._pending[rid] = {"kind": "eval" if rid.begins_with("rid-eval") else "", "connection": conn}
+	for rid: String in replies:
+		var reply: Array = replies[rid]
+		assert_true(plugin._capture(reply[0], reply[1], 4), "%s from a foreign session is consumed" % reply[0])
+		assert_true(plugin._pending.has(rid), "%s from a foreign session must not settle %s" % [reply[0], rid])
+	assert_eq(conn.captured.size(), 0, "no reply may reach the client from a foreign session")
+	assert_contains(str(log_buf.get_recent(10)), "ignored mcp:eval_response from debugger session 4 (bound 3)")
+
+	for rid: String in replies:
+		var reply: Array = replies[rid]
+		plugin._capture(reply[0], reply[1], 3)
+		assert_false(plugin._pending.has(rid), "%s from the bound session settles %s" % [reply[0], rid])
+	assert_eq(conn.captured.size(), replies.size(), "each request gets the bound game's reply")
+	assert_eq(conn.captured[0].payload.data.result, 42)
+	conn.free()
+
+
+func test_debugger_plugin_unbound_run_still_accepts_any_session() -> void:
+	## Before a game is bound there is nothing to compare against: the first
+	## attach and held beacons (#891) depend on accepting the first session.
+	var game_buf := McpGameLogBuffer.new()
+	var plugin := StubSessionPlugin.new(null, game_buf)
+	plugin.begin_game_run()
+	assert_eq(plugin._game_session_id, -1, "precondition: a spawned run starts unbound")
+	plugin._capture("mcp:log_batch", [[["info", "boot"]]], 2)
+	assert_eq(game_buf.total_count(), 1, "an unbound run keeps the first game's output")
+	plugin._capture("mcp:hello", [], 2)
+	assert_true(plugin.is_game_capture_ready(), "the first hello still binds and readies the run")
+	assert_eq(plugin._game_session_id, 2)
+
+
+func test_debugger_plugin_requests_target_only_the_bound_session() -> void:
+	## Requests go to get_session(_game_session_id), never to whichever
+	## session happens to be active first. With the bound session gone the
+	## request fails instead of reaching another game.
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree == null:
+		skip("No SceneTree available")
+		return
+	var plugin := McpDebuggerPlugin.new()
+	_mark_game_live(plugin)
+	assert_eq(plugin._game_session(), null, "an unbound plugin has no game session")
+	plugin._game_session_id = 4096
+	assert_eq(plugin._game_session(), null, "a bound id with no debugger session resolves to nothing")
+	var conn := _StubConnection.new()
+	plugin._send_eval(tree, "return 1", "rid-bound-gone", conn, 10.0)
+	assert_false(plugin._pending.has("rid-bound-gone"), "no request is armed without the bound session")
+	assert_eq(conn.captured.size(), 1, "exactly one deferred reply")
+	assert_eq(conn.captured[0].payload.error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	plugin._send_take_screenshot(tree, "rid-shot-gone", 640, conn, 8.0)
+	assert_false(plugin._pending.has("rid-shot-gone"), "no screenshot is armed without the bound session")
+	assert_eq(conn.captured.size(), 2)
+	assert_contains(conn.captured[1].payload.error.message, "No active debugger session")
+	conn.free()
 
 
 func test_debugger_plugin_begin_game_run_rotates_run_id() -> void:

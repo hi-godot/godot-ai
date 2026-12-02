@@ -737,9 +737,7 @@ func _take_screenshot_impl(params: Dictionary) -> Dictionary:
 					entry.data["ortho"] = preset.get("ortho", false)
 					images.append(entry.data)
 
-			## Restore camera state (back to perspective + original transform)
-			RenderingServer.camera_set_perspective(cam_rid, saved_fov, saved_near, saved_far)
-			RenderingServer.camera_set_transform(cam_rid, saved_xform)
+			_restore_coverage_camera(cam, saved_xform)
 
 			## Consistent with single-shot path: error if no frames rendered
 			## (e.g. headless mode where force_draw produces no output).
@@ -897,6 +895,15 @@ static func _is_viewport_camera_preview(viewport: SubViewport, camera: Camera3D)
 		if source.get_name() == &"property_list_changed" and source.get_object() is Camera3D and source.get_object() != camera:
 			return true
 	return false
+
+
+## Put the viewport camera back after a coverage sweep. The sweep switches the
+## camera RID between perspective and orthographic, and restoring perspective
+## unconditionally left an orthographic or frustum viewport in perspective
+## until the editor next pushed its camera (#1319).
+func _restore_coverage_camera(cam: Camera3D, xform: Transform3D) -> void:
+	_restore_viewport_projection(cam)
+	RenderingServer.camera_set_transform(cam.get_camera_rid(), xform)
 
 
 static func _restore_viewport_projection(cam: Camera3D) -> void:
