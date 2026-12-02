@@ -371,10 +371,11 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	_dispatcher.register_lazy_handler("particle", HANDLERS_DIR + "particle_handler.gd", [undo])
 	_dispatcher.register_lazy_handler("camera", HANDLERS_DIR + "camera_handler.gd", [undo])
 	_dispatcher.register_lazy_handler("audio_bus", HANDLERS_DIR + "audio_bus_handler.gd", [undo, _connection])
-	_dispatcher.register_lazy_handler("audio", HANDLERS_DIR + "audio_handler.gd", [undo])
+	_dispatcher.register_lazy_handler("audio", HANDLERS_DIR + "audio_handler.gd", [undo, _connection])
 	_dispatcher.register_lazy_handler(
 		"physics_shape", HANDLERS_DIR + "physics_shape_handler.gd", [undo, _connection]
 	)
+	_dispatcher.register_lazy_handler("multimesh", HANDLERS_DIR + "multimesh_handler.gd", [undo, _connection])
 	_dispatcher.register_lazy_handler("environment", HANDLERS_DIR + "environment_handler.gd", [undo, _connection])
 	_dispatcher.register_lazy_handler("texture", HANDLERS_DIR + "texture_handler.gd", [undo, _connection])
 	_dispatcher.register_lazy_handler("curve", HANDLERS_DIR + "curve_handler.gd", [undo, _connection])
@@ -396,6 +397,7 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	_dispatcher.register_lazy("close_scene", "scene", &"close_scene")
 	_dispatcher.register_lazy("get_selection", "editor", &"get_selection")
 	_dispatcher.register_lazy("create_node", "node", &"create_node")
+	_dispatcher.register_lazy("instantiate_scene", "node", &"instantiate_scene")
 	_dispatcher.register_lazy("delete_node", "node", &"delete_node")
 	_dispatcher.register_lazy("reparent_node", "node", &"reparent_node")
 	_dispatcher.register_lazy("set_property", "node", &"set_property")
@@ -501,6 +503,7 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	_dispatcher.register_lazy("animation_library_list", "animation", &"library_list")
 	_dispatcher.register_lazy("animation_create", "animation", &"create_animation")
 	_dispatcher.register_lazy("animation_add_property_track", "animation", &"add_property_track")
+	_dispatcher.register_lazy("animation_add_bezier_track", "animation", &"add_bezier_track")
 	_dispatcher.register_lazy("animation_add_method_track", "animation", &"add_method_track")
 	_dispatcher.register_lazy("animation_add_audio_track", "animation", &"add_audio_track")
 	_dispatcher.register_lazy("animation_set_autoplay", "animation", &"set_autoplay")
@@ -554,6 +557,9 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	_dispatcher.register_lazy("audio_play", "audio", &"play")
 	_dispatcher.register_lazy("audio_stop", "audio", &"stop")
 	_dispatcher.register_lazy("audio_list", "audio", &"list_streams")
+	_dispatcher.register_lazy("audio_interactive_create", "audio", &"interactive_create")
+	_dispatcher.register_lazy("audio_interactive_get", "audio", &"interactive_get")
+	_dispatcher.register_lazy("audio_interactive_switch", "audio", &"interactive_switch")
 	_dispatcher.register_lazy("audio_bus_list", "audio_bus", &"bus_list")
 	_dispatcher.register_lazy("audio_bus_add", "audio_bus", &"bus_add")
 	_dispatcher.register_lazy("audio_bus_remove", "audio_bus", &"bus_remove")
@@ -565,6 +571,7 @@ func _continue_enter_tree_after_update_barrier() -> void:
 
 	_dispatcher.register_lazy("physics_shape_autofit", "physics_shape", &"autofit")
 	_dispatcher.register_lazy("physics_shape_generate", "physics_shape", &"generate")
+	_dispatcher.register_lazy("multimesh_set_instances", "multimesh", &"set_instances")
 	_dispatcher.register_lazy("environment_create", "environment", &"create_environment")
 	_dispatcher.register_lazy("gradient_texture_create", "texture", &"create_gradient_texture")
 	_dispatcher.register_lazy("noise_texture_create", "texture", &"create_noise_texture")
@@ -590,6 +597,7 @@ func _continue_enter_tree_after_update_barrier() -> void:
 
 	_connection.dispatcher = _dispatcher
 	add_child(_connection)
+	_connection.start_scan_tracking()
 	_startup_trace_phase("handlers_registered")
 
 	# Custom tool registry

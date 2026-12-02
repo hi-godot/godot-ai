@@ -66,7 +66,11 @@ HANDLERS_DIR = Path(__file__).resolve().parents[2] / "plugin" / "addons" / "godo
 ## resolve to a camera and mesh in different World3D instances.
 ## Audio tracks add two conflicts: an existing native audio track targeting
 ## the same node and individually valid key times that Godot collapses.
-INVALID_PARAMS_CEILING = 138
+# A second Bezier track targeting the same property is also a semantic conflict.
+## MultiMesh placement adds four semantic conflicts: mutually exclusive mesh
+## sources, an unowned target that cannot persist, a missing deferred context,
+## and unsupported row fields.
+INVALID_PARAMS_CEILING = 143
 
 ## Each new code should be used at least somewhere; a regression where a
 ## refactor accidentally drops every use of a code is exactly the kind of

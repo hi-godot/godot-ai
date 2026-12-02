@@ -15,6 +15,24 @@ class _StaleCapabilityLifecycle extends Lifecycle:
 		return {"http": HTTP, "websocket": WS, "instance_nonce": INSTANCE}
 
 
+## #1279: points the packaged-client diagnostic at a fake `%LOCALAPPDATA%`
+## tree so it runs on every OS, and controls whether the shared record reads.
+class _PackagedClientLifecycle extends Lifecycle:
+	var local_app_data := ""
+	var record: Dictionary = {}
+
+	func _read_capability(_port: int) -> Dictionary:
+		return record
+
+	func _packaged_client_local_app_data() -> String:
+		return local_app_data
+
+
+class _NoRecordLifecycle extends Lifecycle:
+	func _read_capability(_port: int) -> Dictionary:
+		return {}
+
+
 class _PortWaitWarnings extends Logger:
 	var waits: Array[String] = []
 
@@ -273,6 +291,75 @@ func test_endpoint_reprobe_gives_up_after_its_budget() -> void:
 	assert_false(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)),
 		"no attempt is left; the dock's Restart is the route")
 	assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED)
+
+
+## #1294: after the budget, a read-only watch keeps looking for a provable
+## server to adopt, without launching or leaving BLOCKED.
+func _exhaust_reprobe_budget(manager: McpServerLifecycleManager) -> void:
+	manager._endpoint_recovery_attempts = Lifecycle.ENDPOINT_RECOVERY_DELAYS_SECONDS.size()
+	_complete_adoption(manager)
+	manager.transport_lost("endpoint vanished")
+
+
+func test_adoption_watch_adopts_a_server_that_comes_back() -> void:
+	var manager := _manager()
+	_exhaust_reprobe_budget(manager)
+	var status := manager.get_status_dict()
+	assert_true(bool(status.adoption_watch), "the watch is armed once the budget is spent")
+	assert_contains(str(status.message), "Still checking every 60s")
+	var effects: Array[String] = []
+	manager.effect_requested.connect(func(_id: int, kind: String, _payload: Dictionary):
+		effects.append(kind)
+	)
+	var episode_id := int(manager.episode_snapshot().id)
+	assert_true(manager.adoption_watch_tick(episode_id))
+	assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED, "a watch probe does not leave BLOCKED")
+	assert_true(manager.complete_effect(episode_id, Lifecycle.PROBE,
+		{"outcome": "compatible", "version": VERSION, "transport": _transport()}))
+	assert_eq(manager.episode_snapshot().state, Lifecycle.READY)
+	assert_eq(manager.episode_snapshot().ready_kind, "adopted")
+	assert_false(bool(manager.get_status_dict().adoption_watch))
+	assert_eq(effects, [Lifecycle.PROBE])
+
+
+func test_adoption_watch_never_launches_or_changes_the_block() -> void:
+	for result in [
+		{"outcome": "free", "baseline_instance_id": ""},
+		{"outcome": "blocked", "reason": "occupied", "message": "still nothing"},
+		{"outcome": "compatible", "version": VERSION, "transport": null},
+	]:
+		var manager := _manager()
+		_exhaust_reprobe_budget(manager)
+		var before := manager.episode_snapshot()
+		var effects: Array[String] = []
+		manager.effect_requested.connect(func(_id: int, kind: String, _payload: Dictionary):
+			effects.append(kind)
+		)
+		var episode_id := int(before.id)
+		assert_true(manager.adoption_watch_tick(episode_id))
+		assert_true(manager.complete_effect(episode_id, Lifecycle.PROBE, result))
+		var after := manager.episode_snapshot()
+		assert_eq(after.state, Lifecycle.BLOCKED, "%s keeps the block" % result.outcome)
+		assert_eq(after.reason, before.reason)
+		assert_eq(after.message, before.message)
+		assert_eq(effects, [Lifecycle.PROBE], "the watch never launches, stops or replaces")
+		assert_true(bool(manager.get_status_dict().adoption_watch), "the watch stays armed")
+		assert_true(manager.adoption_watch_tick(episode_id), "the next check still runs")
+
+
+func test_adoption_watch_is_superseded_and_limited_to_reprobe_blocks() -> void:
+	var manager := _manager()
+	_exhaust_reprobe_budget(manager)
+	var old_episode := int(manager.episode_snapshot().id)
+	manager.start_server()
+	assert_false(manager.adoption_watch_tick(old_episode), "a Restart supersedes the watch")
+	assert_false(bool(manager.get_status_dict().adoption_watch))
+
+	var other := _manager()
+	other.start_server()
+	other._block("incompatible", "Server version mismatch.")
+	assert_false(bool(other.get_status_dict().adoption_watch), "only spent re-probe budgets arm the watch")
+	assert_false(other.adoption_watch_tick(int(other.episode_snapshot().id)))
 
 
 func test_endpoint_reprobe_budget_resets_once_the_server_holds() -> void:
@@ -756,6 +843,181 @@ func test_launch_failure_carries_the_startup_report() -> void:
 	DirAccess.remove_absolute(path)
 
 
+## A stand-in for a uvx launcher that refuses to start (#1165). Windows runs
+## the .cmd through McpCliExec's cmd.exe wrap; POSIX runs it with /bin/sh.
+## Returns the server command a launch plan would carry.
+func _fake_launcher(name: String, windows_body: String, posix_body: String) -> Array:
+	var windows := OS.get_name() == "Windows"
+	var path := OS.get_user_data_dir().path_join(name + (".cmd" if windows else ".sh"))
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string(("@echo off\r\n" + windows_body) if windows else posix_body)
+	file.close()
+	return [path] if windows else ["/bin/sh", path]
+
+
+func _remove_fake_launcher(command: Array) -> void:
+	DirAccess.remove_absolute(str(command[command.size() - 1]))
+
+
+## The PID of a child of this editor that has already exited, as the launch
+## sees a launcher that died at once.
+func _exited_child_pid() -> int:
+	var pid := OS.create_process(OS.get_executable_path(), ["--headless", "--version"])
+	var deadline := Time.get_ticks_msec() + 5000
+	while pid > 1 and OS.is_process_running(pid) and Time.get_ticks_msec() < deadline:
+		OS.delay_msec(50)
+	return pid
+
+
+func test_first_meaningful_launcher_line_prefers_uv_s_error() -> void:
+	var uv := (
+		"\n   \nUsing CPython 3.14.0 interpreter at: C:\\Python314\\python.exe\n"
+		+ "Resolved 41 packages in 812ms\r\n"
+		+ "warning: `VIRTUAL_ENV` does not match the project environment\n"
+		+ "\u001b[31merror\u001b[0m: Failed to build `pyyaml==6.0.3`\n"
+		+ "  Caused by: The build backend returned an error\n"
+	)
+	assert_eq(
+		Lifecycle.first_meaningful_launcher_line(uv),
+		"error: Failed to build `pyyaml==6.0.3`",
+	)
+	var bounded := Lifecycle.first_meaningful_launcher_line("error: " + "x".repeat(2000), 40)
+	assert_eq(bounded.length(), 40, bounded)
+	assert_true(bounded.ends_with("…"), bounded)
+	assert_eq(Lifecycle.first_meaningful_launcher_line(""), "")
+	assert_eq(
+		Lifecycle.first_meaningful_launcher_line("Resolved 3 packages in 1ms\n + pyyaml==6.0.3\n"),
+		"",
+		"progress alone explains nothing",
+	)
+
+
+func test_first_meaningful_launcher_line_carries_the_cause_of_a_resolution_failure() -> void:
+	var no_solution := (
+		"  × No solution found when resolving tool dependencies:\n"
+		+ "  ╰─▶ Because pyyaml==6.0.3 has no usable wheels and building from source is disabled, "
+		+ "we can conclude that pyyaml==6.0.3 cannot be used.\n"
+	)
+	var line := Lifecycle.first_meaningful_launcher_line(no_solution)
+	assert_true(line.begins_with("No solution found when resolving tool dependencies: Because pyyaml"), line)
+	assert_false(line.contains("\n"), "single line")
+	var traceback := (
+		"Traceback (most recent call last):\n  File \"x.py\", line 1, in <module>\n"
+		+ "ModuleNotFoundError: No module named 'yaml'\n"
+	)
+	assert_eq(
+		Lifecycle.first_meaningful_launcher_line(traceback),
+		"ModuleNotFoundError: No module named 'yaml'",
+	)
+	assert_eq(
+		Lifecycle.first_meaningful_launcher_line("Resolved 3 packages\nwarning: cache is read-only\n"),
+		"warning: cache is read-only",
+		"a warning is quoted only when nothing better was written",
+	)
+
+
+func test_launcher_failure_suffix_quotes_a_launcher_that_refuses_to_start() -> void:
+	## The re-check passes `--version`, never the server's flags, so it can
+	## neither start a server nor take a port. The fake echoes its arguments
+	## into its error line to prove that.
+	var command := _fake_launcher(
+		"lifecycle_fake_launcher_refuses",
+		"echo Resolved 41 packages in 812ms 1>&2\r\necho error: no interpreter for args %* 1>&2\r\nexit /b 1\r\n",
+		"printf 'Resolved 41 packages in 812ms\\n' >&2\nprintf 'error: no interpreter for args %s\\n' \"$*\" >&2\nexit 1\n",
+	)
+	var pid := _exited_child_pid()
+	assert_false(OS.is_process_running(pid), "the launch being explained has exited")
+	var suffix := Lifecycle.launcher_failure_suffix(command, "", pid)
+	_remove_fake_launcher(command)
+	assert_eq(suffix, " Launcher reported: error: no interpreter for args --version")
+
+
+func test_launcher_recheck_uses_the_launch_source_environment() -> void:
+	## A dev launch from a worktree prepends its src to PYTHONPATH; the
+	## re-check must import the same tree, and the editor's own environment
+	## must be restored afterwards.
+	var payload := {"worktree_src": "C:/wt/src" if OS.get_name() == "Windows" else "/wt/src", "ambient_pythonpath": ""}
+	var environment := Lifecycle.source_environment(payload)
+	assert_eq(environment, {"PYTHONPATH": str(payload.worktree_src)})
+	payload["ambient_pythonpath"] = "old"
+	var separator := ";" if OS.get_name() == "Windows" else ":"
+	assert_eq(Lifecycle.source_environment(payload), {"PYTHONPATH": str(payload.worktree_src) + separator + "old"})
+	assert_eq(Lifecycle.source_environment({}), {}, "a production launch adds nothing")
+
+	var command := _fake_launcher(
+		"lifecycle_fake_launcher_pythonpath",
+		"echo error: path %PYTHONPATH% 1>&2\r\nexit /b 1\r\n",
+		"printf 'error: path %s\\n' \"$PYTHONPATH\" >&2\nexit 1\n",
+	)
+	var had_pythonpath := OS.has_environment("PYTHONPATH")
+	var before := OS.get_environment("PYTHONPATH")
+	var pid := _exited_child_pid()
+	var suffix := Lifecycle.launcher_failure_suffix(command, "", pid, {"PYTHONPATH": "mcp_recheck_src"})
+	_remove_fake_launcher(command)
+	assert_eq(suffix, " Launcher reported: error: path mcp_recheck_src")
+	assert_eq(OS.has_environment("PYTHONPATH"), had_pythonpath, "the editor environment is restored")
+	assert_eq(OS.get_environment("PYTHONPATH"), before, "the editor environment is restored")
+
+
+func test_launcher_failure_suffix_stays_silent_when_it_has_nothing_to_explain() -> void:
+	var healthy := _fake_launcher(
+		"lifecycle_fake_launcher_healthy",
+		"echo godot-ai 4.0.0\r\necho Installed 41 packages in 90ms 1>&2\r\nexit /b 0\r\n",
+		"printf 'godot-ai 4.0.0\\n'\nprintf 'Installed 41 packages in 90ms\\n' >&2\nexit 0\n",
+	)
+	var refusing := _fake_launcher(
+		"lifecycle_fake_launcher_refuses_again",
+		"echo error: refused 1>&2\r\nexit /b 1\r\n",
+		"printf 'error: refused\\n' >&2\nexit 1\n",
+	)
+	var pid := _exited_child_pid()
+	assert_eq(
+		Lifecycle.launcher_failure_suffix(healthy, "", pid),
+		"",
+		"a launcher that now works says nothing about why the launch died",
+	)
+	## The server wrote a startup report, so uv got it running and the
+	## report (quoted by startup_report_summary) is the explanation.
+	var report := OS.get_user_data_dir().path_join("lifecycle_launcher_report_test.json")
+	var file := FileAccess.open(report, FileAccess.WRITE)
+	file.store_string('{"pid": 1, "error": "OSError", "message": "port in use", "hint": ""}')
+	file.close()
+	assert_eq(Lifecycle.launcher_failure_suffix(refusing, report, pid), "")
+	DirAccess.remove_absolute(report)
+	assert_eq(Lifecycle.launcher_failure_suffix([], "", pid), "", "no command, nothing to re-run")
+	assert_eq(Lifecycle.launcher_failure_suffix(refusing, "", 0), "", "no launched process")
+	_remove_fake_launcher(healthy)
+	_remove_fake_launcher(refusing)
+
+
+func test_launch_unproven_block_carries_the_launcher_line_to_the_dock() -> void:
+	var manager := _manager({"startup_report": OS.get_user_data_dir().path_join("lifecycle_absent_report.json")})
+	manager.start_server()
+	var episode := manager.episode_snapshot()
+	assert_true(manager.complete_effect(episode.id, Lifecycle.PROBE, {"outcome": "free", "baseline_instance_id": ""}))
+	episode = manager.episode_snapshot()
+	assert_true(manager.complete_effect(episode.id, Lifecycle.LAUNCH, {
+		"ok": false, "reason": "launch_unproven",
+		"message": (
+			"The launched process identity could not be captured in 12 attempts over 15.8 s "
+			+ "(pid 3544, creation_identity=unavailable, now alive=no, refusals: not_alive×12)."
+			+ " Launcher reported: error: Failed to build `pyyaml==6.0.3`"
+		),
+	}))
+	var status := manager.get_status_dict()
+	assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED)
+	var message := str(status.message)
+	assert_true(message.contains("not_alive×12"), message)
+	assert_true(message.ends_with("Launcher reported: error: Failed to build `pyyaml==6.0.3`"), message)
+	assert_false(message.contains("Server reported"), "no report was written")
+
+
+func test_prove_payload_carries_the_server_command_for_the_launcher_re_check() -> void:
+	var command := ["uvx", "--from", "godot-ai==4.0.0", "godot-ai"]
+	var manager := _manager({"server_command": command})
+	assert_eq(manager._prove_payload().get("server_command", []), command)
+
+
 func test_windows_unbound_status_probe_retains_missing_capability_priority() -> void:
 	if OS.get_name() != "Windows":
 		skip("Windows positive-bind shortcut")
@@ -831,6 +1093,52 @@ func test_occupied_block_names_why_the_record_did_not_authenticate() -> void:
 	assert_false(bool(result.target.replaceable))
 	var plain := Lifecycle._blocked_probe_result("occupied", 8000, {})
 	assert_eq(str(plain.message), "Port 8000 is occupied by another process.")
+
+
+func test_unproven_occupant_is_a_record_plus_a_failed_probe() -> void:
+	## Only "a record names the port and the probe through it did not complete"
+	## leaves the occupant unproven. No record, or a listener that answered as
+	## something else, is a definitive answer.
+	var record := {"http": "token", "websocket": "ws", "instance_nonce": "abc"}
+	assert_true(Lifecycle._occupant_identity_unproven(record, {"reachable": false, "error": "response_timeout"}))
+	assert_false(Lifecycle._occupant_identity_unproven({}, {"reachable": false, "error": "connect_timeout"}))
+	assert_false(Lifecycle._occupant_identity_unproven(record, {"reachable": true, "name": "other", "instance_id": ""}))
+	assert_false(Lifecycle._occupant_identity_unproven(record, {"reachable": true, "name": "godot-ai", "instance_id": "other"}))
+
+
+func test_probe_marks_a_record_backed_silent_listener_unproven() -> void:
+	## A listener that accepts the connection but never answers is the
+	## half-dead shape: the record names the port, the probe through it fails.
+	## The probe says so and grants nothing.
+	var port := McpClientConfigurator.suggest_free_port(41000)
+	var listener := TCPServer.new()
+	assert_eq(listener.listen(port, "127.0.0.1"), OK)
+	var manager := _StaleCapabilityLifecycle.new()
+	manager.configure({"automatic_effects": false})
+	var result := manager._effect_probe({
+		"http_port": port, "expected_version": VERSION, "expected_ws_port": 9500, "timeout_ms": 200,
+	})
+	listener.stop()
+	assert_eq(str(result.outcome), "blocked")
+	assert_eq(str(result.reason), "occupied")
+	assert_true(bool(result.get("transient", false)), result.message)
+	assert_true(str(result.message).contains("its status probe failed"), result.message)
+	assert_false(bool(result.target.replaceable))
+	assert_eq(int(result.target.port), port)
+	## Without a record the same silence says nothing about who holds the
+	## port, so the block stays final.
+	var bare_port := McpClientConfigurator.suggest_free_port(port + 1)
+	listener = TCPServer.new()
+	assert_eq(listener.listen(bare_port, "127.0.0.1"), OK)
+	var bare := _NoRecordLifecycle.new()
+	bare.configure({"automatic_effects": false})
+	var unrecorded := bare._effect_probe({
+		"http_port": bare_port, "expected_version": VERSION, "expected_ws_port": 9500, "timeout_ms": 200,
+	})
+	listener.stop()
+	assert_eq(str(unrecorded.outcome), "blocked")
+	assert_false(bool(unrecorded.get("transient", false)), "no record, nothing to re-probe on")
+	assert_false(bool(unrecorded.target.replaceable))
 
 
 func test_startup_report_summary_quotes_the_server_failure() -> void:
@@ -1000,6 +1308,207 @@ func test_stale_pre_v4_block_is_worded_but_never_replaceable() -> void:
 	assert_eq(manager.get_status_dict().blocked_hint, Lifecycle.STALE_PRE_V4_HINT)
 
 
+const PACKAGE := "Claude_pzs8sxrjxfjjc"
+const PACKAGED_SUBPATH := "LocalCache/Local/godot-ai/capabilities"
+
+
+## A fresh fake `%LOCALAPPDATA%` with an empty `Packages` directory.
+func _packaged_root(label: String) -> String:
+	var root := OS.get_user_data_dir().path_join("lifecycle_packaged_client_%s" % label)
+	_remove_tree(root)
+	DirAccess.make_dir_recursive_absolute(root.path_join("Packages"))
+	return root
+
+
+## Creates `Packages/<package>/LocalCache/Local/godot-ai/capabilities`.
+func _redirected_capabilities(root: String, package_name: String) -> String:
+	var capabilities := root.path_join("Packages").path_join(package_name).path_join(PACKAGED_SUBPATH)
+	DirAccess.make_dir_recursive_absolute(capabilities)
+	return capabilities
+
+
+## Not a record: bytes no reader would accept (oversize, not JSON), so the
+## diagnostic can only report it by never reading it.
+func _write_unreadable_record(path: String) -> void:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string("not a capability record ".repeat(64))
+	file.close()
+	if OS.get_name() != "Windows":
+		FileAccess.set_unix_permissions(path, 0)
+
+
+## Removes a fixture tree without following any link inside it.
+func _remove_tree(path: String) -> void:
+	var dir := DirAccess.open(path)
+	if dir == null:
+		return
+	dir.include_hidden = true
+	for file_name in dir.get_files():
+		DirAccess.remove_absolute(path.path_join(file_name))
+	for dir_name in dir.get_directories():
+		var child := path.path_join(dir_name)
+		if dir.is_link(child):
+			if DirAccess.remove_absolute(child) != OK and OS.get_name() == "Windows":
+				OS.execute("cmd", ["/c", "rmdir", child.replace("/", "\\")])
+		else:
+			_remove_tree(child)
+	DirAccess.remove_absolute(path)
+
+
+func test_packaged_client_record_folder_finds_a_redirected_record_without_reading_it() -> void:
+	var root := _packaged_root("found")
+	## Decoys: a package with no godot-ai folder, and one whose redirected
+	## folder holds only another port's record.
+	DirAccess.make_dir_recursive_absolute(root.path_join("Packages/Microsoft.Decoy_8wekyb3d8bbwe/LocalCache/Local"))
+	var other := _redirected_capabilities(root, "Other.Client_abc123")
+	_write_unreadable_record(other.path_join("http-9000.json"))
+	var capabilities := _redirected_capabilities(root, PACKAGE)
+	var record := capabilities.path_join("http-8000.json")
+	_write_unreadable_record(record)
+	var expected := root.simplify_path().path_join("Packages").path_join(PACKAGE).path_join("LocalCache/Local/godot-ai")
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, root), expected)
+	assert_eq(
+		McpTransportCapability.packaged_client_record_folder(9000, root),
+		root.simplify_path().path_join("Packages/Other.Client_abc123/LocalCache/Local/godot-ai"),
+	)
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8001, root), "", "no record for this port")
+	assert_true(
+		DirAccess.get_files_at(capabilities).has(record.get_file()),
+		"the diagnostic never removes or moves the record",
+	)
+	_remove_tree(root)
+
+
+func test_packaged_client_record_folder_requires_the_exact_shape() -> void:
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, ""), "")
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, "relative/root"), "")
+	var root := _packaged_root("shape")
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, root), "", "empty Packages")
+	assert_eq(McpTransportCapability.packaged_client_record_folder(0, root), "")
+	assert_eq(McpTransportCapability.packaged_client_record_folder(65536, root), "")
+	## Roaming is not where %LOCALAPPDATA% writes are redirected.
+	var roaming := root.path_join("Packages/Roaming.Client_x/LocalCache/Roaming/godot-ai/capabilities")
+	DirAccess.make_dir_recursive_absolute(roaming)
+	_write_unreadable_record(roaming.path_join("http-8000.json"))
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, root), "")
+	## A directory named like the record is not a record.
+	DirAccess.make_dir_recursive_absolute(_redirected_capabilities(root, PACKAGE).path_join("http-8000.json"))
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, root), "")
+	_remove_tree(root)
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, root), "", "no LOCALAPPDATA tree")
+
+
+## A directory junction on Windows (no admin rights needed), `ln -s` elsewhere.
+## "Created" is decided without `is_link`, which the walk relies on, so a
+## broken `is_link` fails the test instead of skipping it.
+func _make_dir_link(target: String, link: String) -> bool:
+	var rc := -1
+	if OS.get_name() == "Windows":
+		rc = OS.execute("cmd", ["/c", "mklink", "/J", link.replace("/", "\\"), target.replace("/", "\\")])
+	else:
+		rc = OS.execute("ln", ["-s", target, link])
+	return rc == 0 and DirAccess.dir_exists_absolute(link)
+
+
+func test_packaged_client_record_folder_never_follows_a_link() -> void:
+	var root := _packaged_root("links")
+	var elsewhere := OS.get_user_data_dir().path_join("lifecycle_packaged_client_elsewhere")
+	_remove_tree(elsewhere)
+	var real_capabilities := elsewhere.path_join(PACKAGE).path_join(PACKAGED_SUBPATH)
+	DirAccess.make_dir_recursive_absolute(real_capabilities)
+	_write_unreadable_record(real_capabilities.path_join("http-8000.json"))
+	## A linked package folder, then a linked `godot-ai` below a real package.
+	if not _make_dir_link(elsewhere.path_join(PACKAGE), root.path_join("Packages/Linked.Package_x")):
+		_remove_tree(root)
+		_remove_tree(elsewhere)
+		skip("could not create a symlink or junction on this platform")
+		return
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, root), "", "linked package folder")
+	var local := root.path_join("Packages/Linked.GodotAi_y/LocalCache/Local")
+	DirAccess.make_dir_recursive_absolute(local)
+	assert_true(_make_dir_link(
+		elsewhere.path_join(PACKAGE).path_join("LocalCache/Local/godot-ai"), local.path_join("godot-ai")
+	), "second link fixture")
+	assert_eq(McpTransportCapability.packaged_client_record_folder(8000, root), "", "linked godot-ai folder")
+	_remove_tree(root)
+	_remove_tree(elsewhere)
+
+
+func test_occupied_probe_without_a_record_names_the_packaged_client_copy() -> void:
+	var http_port := McpClientConfigurator.suggest_free_port(41000)
+	var listener := TCPServer.new()
+	assert_eq(listener.listen(http_port, "127.0.0.1"), OK)
+	var root := _packaged_root("probe")
+	_write_unreadable_record(_redirected_capabilities(root, PACKAGE).path_join("http-%d.json" % http_port))
+	var manager := _PackagedClientLifecycle.new()
+	manager.configure({"automatic_effects": false})
+	manager.local_app_data = root
+	var payload := {
+		"http_port": http_port, "expected_version": VERSION,
+		"expected_ws_port": 0, "timeout_ms": 200,
+	}
+	var result := manager._effect_probe(payload)
+	assert_eq(str(result.outcome), "blocked")
+	assert_eq(str(result.reason), "occupied")
+	assert_eq(str(result.target.get("hint", "")), Lifecycle.PACKAGED_CLIENT_RECORD_HINT)
+	var message := str(result.message)
+	assert_true(message.begins_with("Port %d is occupied by another process." % http_port), message)
+	assert_true(message.contains(PACKAGE), message)
+	assert_true(message.contains("LocalCache"), message)
+	assert_true(message.contains("Reload Plugin"), message)
+	assert_true(message.contains("check which process holds the port"), "the copy is a clue, not proof")
+	assert_true(message.contains("wait until the port is free"), message)
+	assert_false(bool(result.target.replaceable), "a hidden record grants no replacement authority")
+	assert_false(result.has("transport"), "a hidden record grants no transport")
+	## A readable shared record means the record is not hidden: no hint.
+	manager.record = {"http": HTTP, "websocket": WS, "instance_nonce": INSTANCE}
+	var with_record := manager._effect_probe(payload)
+	assert_eq(str(with_record.outcome), "blocked")
+	assert_false(with_record.target.has("hint"), str(with_record.target))
+	## No redirected copy: the plain message, unchanged.
+	manager.record = {}
+	_remove_tree(root)
+	var plain := manager._effect_probe(payload)
+	listener.stop()
+	assert_eq(str(plain.outcome), "blocked")
+	assert_false(plain.target.has("hint"), str(plain.target))
+	assert_eq(str(plain.message), "Port %d is occupied by another process." % http_port)
+
+
+func test_packaged_client_hint_reaches_the_status_snapshot_without_authority() -> void:
+	var root := _packaged_root("status")
+	_write_unreadable_record(_redirected_capabilities(root, PACKAGE).path_join("http-8000.json"))
+	var blocked := Lifecycle._blocked_probe_result("occupied", 8000, {})
+	Lifecycle.apply_packaged_client_record_hint(blocked, 8000, root)
+	_remove_tree(root)
+	assert_eq(str(blocked.target.get("hint", "")), Lifecycle.PACKAGED_CLIENT_RECORD_HINT)
+	var manager := _manager()
+	manager.start_server()
+	var episode := manager.episode_snapshot()
+	assert_true(manager.complete_effect(episode.id, Lifecycle.PROBE, blocked))
+	var status := manager.get_status_dict()
+	assert_eq(status.state, McpServerState.FOREIGN_PORT)
+	assert_eq(status.blocked_hint, Lifecycle.PACKAGED_CLIENT_RECORD_HINT)
+	assert_true(str(status.message).contains(PACKAGE), status.message)
+	assert_false(bool(status.can_recover_incompatible))
+	assert_false(manager.request_replacement(), "an existence check must never mint replacement authority")
+
+
+func test_packaged_client_diagnostic_is_windows_only_in_production() -> void:
+	var manager := Lifecycle.new()
+	if OS.get_name() == "Windows":
+		assert_eq(
+			manager._packaged_client_local_app_data(),
+			OS.get_environment("LOCALAPPDATA").strip_edges(),
+		)
+	else:
+		assert_eq(manager._packaged_client_local_app_data(), "", "no packaged-client lookup off Windows")
+	var blocked := Lifecycle._blocked_probe_result("occupied", 8000, {})
+	var before := blocked.duplicate(true)
+	Lifecycle.apply_packaged_client_record_hint(blocked, 8000, "")
+	assert_eq(blocked, before, "an empty root leaves the block untouched")
+
+
 func test_launch_reached_port_wait_reads_only_this_launch_s_wait_phase() -> void:
 	var path := OS.get_user_data_dir().path_join("lifecycle_port_wait_phase_test.json")
 	assert_false(Lifecycle.launch_reached_port_wait(path, "launch-1"), "no report yet")
@@ -1104,3 +1613,133 @@ func test_superseded_endpoint_recovery_snapshot_is_not_pending() -> void:
 	assert_false(manager.get_status_dict().recovery_pending)
 	assert_false(manager.recover_lost_endpoint(old_episode))
 	assert_eq(manager.get_status_dict().episode_state, Lifecycle.DORMANT)
+
+
+func _unproven_occupant(message := "peer slow") -> Dictionary:
+	return {
+		"outcome": "blocked", "reason": "occupied", "message": message, "transient": true,
+		"target": {"instance_id": "", "version": "", "port": 8000, "replaceable": false},
+	}
+
+
+func test_unproven_occupant_is_reprobed_on_the_endpoint_budget_then_stays_blocked() -> void:
+	## A record plus a failed probe identifies nobody. The block is re-probed
+	## on the same five attempts as a lost endpoint (#962), never longer, and
+	## never grants replacement authority.
+	var manager := _manager()
+	manager.start_server()
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, _unproven_occupant()))
+	var snapshot := manager.get_status_dict()
+	assert_eq(snapshot.episode_state, Lifecycle.BLOCKED)
+	assert_eq(snapshot.reason, "occupied", "the block keeps the probed cause")
+	assert_eq(snapshot.state, McpServerState.FOREIGN_PORT)
+	assert_true(snapshot.recovery_pending, "an unproven occupant is re-probed")
+	assert_eq(int(snapshot.recovery_attempt), 1)
+	assert_contains(str(snapshot.message), "attempt 1 of 5")
+	assert_false(manager.authorize_replacement(100, 10))
+	assert_false(manager.can_recover_incompatible_server())
+	var limit := Lifecycle.ENDPOINT_RECOVERY_DELAYS_SECONDS.size()
+	## Attempts two to five each re-probe exactly as a start does.
+	for attempt in range(2, limit + 1):
+		assert_true(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)))
+		assert_eq(manager.episode_snapshot().phase, Lifecycle.PROBE)
+		assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, _unproven_occupant()))
+		assert_eq(int(manager.get_status_dict().recovery_attempt), attempt)
+		assert_true(manager.get_status_dict().recovery_pending)
+	## The next unproven result spends the budget: the block stays for the user.
+	assert_true(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)))
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, _unproven_occupant()))
+	snapshot = manager.get_status_dict()
+	assert_eq(snapshot.episode_state, Lifecycle.BLOCKED)
+	assert_eq(snapshot.reason, "occupied")
+	assert_false(snapshot.recovery_pending, "no attempt past the budget is scheduled")
+	assert_eq(int(snapshot.recovery_attempt), limit)
+	assert_contains(str(snapshot.message), "gave up after 5 attempts")
+	assert_contains(str(snapshot.message), "once the port is free or its server answers")
+	assert_false(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)))
+	assert_false(manager.authorize_replacement(100, 10), "an exhausted re-probe still mints no authority")
+	assert_false(manager.can_recover_incompatible_server())
+
+
+func test_unproven_occupant_reprobe_ends_once_the_occupant_answers() -> void:
+	var manager := _manager()
+	manager.start_server()
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, _unproven_occupant()))
+	assert_true(manager.get_status_dict().recovery_pending)
+	assert_true(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)))
+	## The next probe gets a definitive answer: a foreign process stays blocked.
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, {
+		"outcome": "blocked", "reason": "occupied", "message": "foreign process",
+		"target": {"instance_id": "", "version": "", "port": 8000, "replaceable": false},
+	}))
+	assert_false(manager.get_status_dict().recovery_pending, "a foreign occupant waits for Restart")
+	assert_eq(int(manager.get_status_dict().recovery_attempt), 1, "a definitive answer spends no attempt")
+	assert_eq(str(manager.get_status_dict().message), "foreign process")
+	assert_false(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)))
+	assert_false(manager.authorize_replacement(100, 10))
+	assert_false(manager.can_recover_incompatible_server())
+
+
+func test_transient_probe_result_never_carries_replacement_authority() -> void:
+	## Whatever a transient result claims about its occupant, an unproven
+	## identity grants nothing: the block records it as not replaceable.
+	var manager := _manager()
+	manager.start_server()
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, {
+		"outcome": "blocked", "reason": "occupied", "message": "record present, probe failed",
+		"transient": true,
+		"target": {"instance_id": INSTANCE, "version": "4.0.1", "port": 8000, "replaceable": true},
+	}))
+	assert_false(bool(manager.episode_snapshot().blocked_target.replaceable))
+	assert_false(manager.authorize_replacement(100, 10))
+	assert_false(manager.request_replacement())
+	assert_false(manager.can_recover_incompatible_server())
+
+
+func test_unproven_occupant_reprobe_keeps_the_owned_grant_and_its_identity_checks() -> void:
+	## An owned backend that lost its endpoint keeps its grant through the
+	## re-probe: an unproven occupant on the port does not stop the attempts,
+	## and the probe's own identity checks still gate every outcome.
+	var manager := _manager()
+	var effects: Array[Dictionary] = []
+	manager.effect_requested.connect(func(id: int, kind: String, payload: Dictionary):
+		effects.append({"id": id, "kind": kind, "payload": payload})
+	)
+	_complete_owned_start(manager)
+	var grant = manager._process_grant
+	var before_loss := effects.size()
+	manager.transport_lost("backend disappeared")
+	assert_true(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)))
+	assert_eq(effects.size(), before_loss + 1, "a re-probe is one probe: no stop and no launch")
+	assert_true(effects[before_loss].payload.grant == grant, "the first re-probe carries the grant")
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, _unproven_occupant()))
+	assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED)
+	assert_true(manager.get_status_dict().recovery_pending, "the owned endpoint keeps re-probing")
+	assert_true(manager._process_grant == grant, "the grant is retained, not spent")
+	assert_eq(effects.size(), before_loss + 1, "an unproven occupant neither stops nor launches anything")
+	assert_eq(int(manager.get_status_dict().recovery_attempt), 2, "endpoint loss and unproven occupant share one budget")
+	assert_true(manager.recover_lost_endpoint(int(manager.episode_snapshot().id)))
+	assert_eq(effects.size(), before_loss + 2)
+	assert_eq(effects[before_loss + 1].kind, Lifecycle.PROBE)
+	assert_true(effects[before_loss + 1].payload.grant == grant, "the next probe re-checks the same identity")
+	## A live owned process without a proven endpoint is not bypassed.
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, {
+		"outcome": "free", "owned_disposition": "owned",
+	}))
+	assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED)
+	assert_eq(manager.episode_snapshot().reason, "process_authority_mismatch")
+	assert_false(manager.get_status_dict().recovery_pending)
+	assert_eq(effects.size(), before_loss + 2, "nothing is launched or killed")
+
+
+func test_gave_up_next_step_names_what_the_user_can_do() -> void:
+	assert_eq(Lifecycle._gave_up_next_step("endpoint_lost"), "click Restart.")
+	assert_eq(
+		Lifecycle._gave_up_next_step("occupied"),
+		"click Restart once the port is free or its server answers.",
+	)
+	assert_eq(Lifecycle._is_reprobe_reason("endpoint_lost"), true)
+	assert_eq(Lifecycle._is_reprobe_reason("port_occupancy_unknown"), true)
+	## The budget never opens a block that is final on arrival.
+	for reason in ["incompatible", "process_authority_mismatch", "launch_gone", "ws_occupied"]:
+		assert_eq(Lifecycle._is_reprobe_reason(reason), false, reason)

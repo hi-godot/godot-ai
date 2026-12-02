@@ -63,6 +63,66 @@ const DISCOVERY_SUB_LINKED_ENTRY := "DISCOVERY_LINKED_ENTRY"
 const DISCOVERY_SUB_CHANGED := "DISCOVERY_CHANGED"
 ## An owner refers to a target by a UID the UID cache does not map to it.
 const DISCOVERY_SUB_UID_UNRESOLVED := "DISCOVERY_UID_UNRESOLVED"
+## #1120: why a filesystem mutation refused the request, in `error.data.sub_code`
+## of an INVALID_PARAMS error from handlers/filesystem_mutation.gd, never as the
+## top-level `error.code` (which stays INVALID_PARAMS so history compares).
+## Each names one refusal path and carries no path, name or size, so it is safe
+## to count in telemetry. Keep in sync with
+## protocol/errors.py::FilesystemMutationSubCode — enforced by
+## tests/unit/test_filesystem_mutation_sub_codes.py.
+## A move/rename/remove arrived without a deferred request id (batch_execute).
+const MUTATION_SUB_DIRECT_CALL_REQUIRED := "MUTATION_DIRECT_CALL_REQUIRED"
+## Another filesystem mutation still holds the single mutation slot.
+const MUTATION_SUB_BUSY := "MUTATION_BUSY"
+## Source or destination is the project root, engine/VCS metadata or the
+## loaded plugin tree.
+const MUTATION_SUB_PROTECTED_PATH := "MUTATION_PROTECTED_PATH"
+## Source is a .uid or .import sidecar rather than its resource.
+const MUTATION_SUB_SIDECAR_PATH := "MUTATION_SIDECAR_PATH"
+## rename's new_name is empty, `.`/`..` or contains a path separator.
+const MUTATION_SUB_INVALID_NEW_NAME := "MUTATION_INVALID_NEW_NAME"
+## Destination equals the source or lies inside the source directory.
+const MUTATION_SUB_SELF_OR_SUBTREE := "MUTATION_SELF_OR_SUBTREE"
+## Destination's parent directory does not exist.
+const MUTATION_SUB_DESTINATION_PARENT_MISSING := "MUTATION_DESTINATION_PARENT_MISSING"
+## remove(permanent=true) on a directory.
+const MUTATION_SUB_PERMANENT_DIRECTORY_UNSUPPORTED := "MUTATION_PERMANENT_DIRECTORY_UNSUPPORTED"
+## A mutation path (source, destination or sidecar) is itself a link.
+const MUTATION_SUB_LINKED_PATH := "MUTATION_LINKED_PATH"
+## Link inspection is unavailable on this platform, so no path is proven.
+const MUTATION_SUB_LINK_INSPECTION_UNAVAILABLE := "MUTATION_LINK_INSPECTION_UNAVAILABLE"
+## The source was left out of discovery (excluded folder or noncanonical case).
+const MUTATION_SUB_SOURCE_EXCLUDED := "MUTATION_SOURCE_EXCLUDED"
+## The resource group exceeds MAX_TARGETS.
+const MUTATION_SUB_TARGET_LIMIT := "MUTATION_TARGET_LIMIT"
+## remove without force on a resource another owner still references.
+const MUTATION_SUB_STILL_REFERENCED := "MUTATION_STILL_REFERENCED"
+## Move blocked by a literal-path reference; the suffix names the first
+## blocking reference's kind. A text-scene/resource ext_resource header whose
+## path attribute lacks the target's preserved UID:
+const MUTATION_SUB_PATH_REWRITE_EXT_RESOURCE := "MUTATION_PATH_REWRITE_EXT_RESOURCE"
+## Any other quoted target path in a .tscn/.tres (property value, single quote).
+const MUTATION_SUB_PATH_REWRITE_RESOURCE_STRING := "MUTATION_PATH_REWRITE_RESOURCE_STRING"
+## A quoted res:// target path in a .gd/.cs script (preload, load or string).
+const MUTATION_SUB_PATH_REWRITE_SCRIPT_LITERAL := "MUTATION_PATH_REWRITE_SCRIPT_LITERAL"
+## A quoted res:// target path in a .gdshader/.gdshaderinc (include or string).
+const MUTATION_SUB_PATH_REWRITE_SHADER_LITERAL := "MUTATION_PATH_REWRITE_SHADER_LITERAL"
+## A quoted relative path (no scheme) resolving to the target, in any text owner.
+const MUTATION_SUB_PATH_REWRITE_RELATIVE_LITERAL := "MUTATION_PATH_REWRITE_RELATIVE_LITERAL"
+## A binary .res/.scn owner (serialized path bytes or dependency records).
+const MUTATION_SUB_PATH_REWRITE_BINARY_RESOURCE := "MUTATION_PATH_REWRITE_BINARY_RESOURCE"
+## An oversized binary owner whose dependency records name the target.
+const MUTATION_SUB_PATH_REWRITE_OVERSIZED_BINARY := "MUTATION_PATH_REWRITE_OVERSIZED_BINARY"
+## Defensive fallback: a path reference with no recognized kind.
+const MUTATION_SUB_PATH_REWRITE_UNCLASSIFIED := "MUTATION_PATH_REWRITE_UNCLASSIFIED"
+## Destination exists, or a case-only rename's identity is ambiguous.
+const MUTATION_SUB_DESTINATION_EXISTS := "MUTATION_DESTINATION_EXISTS"
+## A project setting refers to an affected resource.
+const MUTATION_SUB_PROJECT_SETTING_REFERENCE := "MUTATION_PROJECT_SETTING_REFERENCE"
+## An affected scene is open in an editor tab.
+const MUTATION_SUB_SCENE_OPEN := "MUTATION_SCENE_OPEN"
+## An affected resource's UID no longer maps to it in the UID cache.
+const MUTATION_SUB_UID_NOT_AUTHORITATIVE := "MUTATION_UID_NOT_AUTHORITATIVE"
 ## Python-originated transport/attach bridge codes. GDScript has no emit path,
 ## but the public registry intentionally mirrors protocol/errors.py.
 const TRANSPORT_OUTCOME_UNKNOWN := "TRANSPORT_OUTCOME_UNKNOWN"

@@ -854,6 +854,19 @@ func _format_editor_error_summary(entry: Dictionary) -> String:
 
 func _capture(message: String, data: Array, session_id: int) -> bool:
 	## Godot passes the full "prefix:tail" string as `message`.
+	##
+	## #1318: once a run is bound to a game, only that game's debugger session
+	## speaks on the mcp channel. Log batches and eval / screenshot / command
+	## replies from any other session are dropped, so a second game instance
+	## (or a peer on an exposed debug port) cannot write into the game log or
+	## settle another game's request by guessing its request_id. `mcp:hello`
+	## keeps its own staleness branch below, which logs the drop. Nothing is
+	## dropped while no game is bound (`_game_session_id == -1`), so the first
+	## attach, held beacons (#891) and reload adoption work as before.
+	if message != "mcp:hello" and not _accepts_from_session(message, data, session_id):
+		if _log_buffer and message not in ["mcp:log_batch", "mcp:input_activity"]:
+			_log_buffer.log("[debug] ignored %s from debugger session %d (bound %d)" % [message, session_id, _game_session_id])
+		return true
 	match message:
 		"mcp:input_activity":
 			_readopt_from_beacon(session_id)
@@ -1035,7 +1048,7 @@ func _send_take_screenshot(
 	connection: McpConnection,
 	timeout_sec: float,
 ) -> void:
-	var session: EditorDebuggerSession = _first_active_session()
+	var session: EditorDebuggerSession = _game_session()
 	if session == null:
 		_send_error(connection, request_id, ErrorCodes.INTERNAL_ERROR,
 			"No active debugger session — is the game actually running and started from this editor?")
@@ -1045,6 +1058,7 @@ func _send_take_screenshot(
 	var timeout_callable := func() -> void: _on_timeout(request_id)
 	timer.timeout.connect(timeout_callable)
 	_pending[request_id] = {
+		"session_id": _game_session_id,
 		"connection": connection,
 		"timer": timer,
 		"timeout_callable": timeout_callable,
@@ -1055,10 +1069,37 @@ func _send_take_screenshot(
 		_log_buffer.log("[debug] -> mcp:take_screenshot (%s)" % request_id)
 
 
-func _first_active_session() -> EditorDebuggerSession:
-	for s in get_sessions():
-		if s is EditorDebuggerSession and s.is_active():
-			return s
+## Whether `_capture` takes `message` from `session_id` (#1318). A reply is
+## accepted from the session its request was sent to, recorded on the pending
+## entry, so a request in flight on one game still settles after a second
+## debugger session attaches and takes the binding. Game-wide traffic (log
+## batches, input activity) and replies with no recorded session follow the
+## bound session.
+func _accepts_from_session(message: String, data: Array, session_id: int) -> bool:
+	if message not in ["mcp:log_batch", "mcp:input_activity"] and not data.is_empty():
+		var pending: Variant = _pending.get(str(data[0]))
+		if pending is Dictionary and int(pending.get("session_id", -1)) >= 0:
+			return int(pending.session_id) == session_id
+	return not _is_foreign_session(session_id)
+
+
+## True when a game is bound and `session_id` is some other debugger session.
+func _is_foreign_session(session_id: int) -> bool:
+	return _game_session_id != -1 and session_id != _game_session_id
+
+
+## The bound game's debugger session while it is active, else null (#1318).
+## Every request to the game goes here rather than to the first active session,
+## which with several game instances attached may be a different game. Requests
+## are gated on `is_game_capture_ready()`, and accepting the hello binds the
+## session, so a ready run always has an id. Range-checked first because
+## `get_session` prints an engine error for an unknown index.
+func _game_session() -> EditorDebuggerSession:
+	if _game_session_id < 0 or _game_session_id >= get_sessions().size():
+		return null
+	var session = get_session(_game_session_id)
+	if session is EditorDebuggerSession and session.is_active():
+		return session
 	return null
 
 
@@ -1245,6 +1286,7 @@ func _settle_eval_ready(
 	## the not-ready path returns its actionable error before the 15s server-side
 	## command timeout fires an opaque TimeoutError. See EVAL_READY_WAIT_SEC.
 	_pending[request_id] = {
+		"session_id": _game_session_id,
 		"kind": "eval_ready_wait",
 		"connection": connection,
 		"run_token": run_token,
@@ -1304,7 +1346,7 @@ func _probe_then_eval(
 		_send_error(connection, request_id, ErrorCodes.EVAL_GAME_NOT_READY,
 			"The game run changed before game_eval could be checked — the game stopped or restarted. Retry against the current run.")
 		return
-	var session: EditorDebuggerSession = _first_active_session()
+	var session: EditorDebuggerSession = _game_session()
 	if session == null:
 		_send_error(connection, request_id, ErrorCodes.EVAL_GAME_NOT_READY,
 			"Game-side capture registered but its debugger session is no longer active — the game likely just stopped or is restarting. Confirm it is running and retry.")
@@ -1314,6 +1356,7 @@ func _probe_then_eval(
 	var timeout_callable := func() -> void: _on_eval_liveness_timeout(request_id)
 	timer.timeout.connect(timeout_callable)
 	_pending[request_id] = {
+		"session_id": _game_session_id,
 		"kind": "eval_liveness",
 		"connection": connection,
 		"timer": timer,
@@ -1379,7 +1422,7 @@ func _send_eval(
 	connection: McpConnection,
 	timeout_sec: float,
 ) -> void:
-	var session: EditorDebuggerSession = _first_active_session()
+	var session: EditorDebuggerSession = _game_session()
 	if session == null:
 		## #518: capture reported ready but the debugger session is no longer live
 		## (the game just stopped / is restarting) — a not-ready race, so the same
@@ -1401,6 +1444,7 @@ func _send_eval(
 	grace.timeout.connect(grace_callable)
 
 	_pending[request_id] = {
+		"session_id": _game_session_id,
 		"kind": "eval",
 		"connection": connection,
 		"run_token": _game_run_token,
@@ -1641,7 +1685,7 @@ func _arm_eval_probe(request_id: String) -> void:
 func _on_eval_probe_tick(request_id: String) -> void:
 	if not _pending.has(request_id):
 		return  ## resolved — stop probing
-	var session: EditorDebuggerSession = _first_active_session()
+	var session: EditorDebuggerSession = _game_session()
 	if session != null and session.is_active():
 		session.send_message("mcp:eval_check", [request_id])
 	_arm_eval_probe(request_id)
@@ -1730,7 +1774,7 @@ func _begin_game_debug_control(
 			}
 			_send_error_response(connection, request_id, busy)
 			return
-	var session := _first_active_session()
+	var session := _game_session()
 	if session == null:
 		_send_error(connection, request_id, ErrorCodes.INTERNAL_ERROR,
 			"No active debugger session — is the game actually running?")
@@ -1756,6 +1800,7 @@ func _begin_game_debug_control(
 			_send_error_response(conn, request_id, err)
 	timer.timeout.connect(timeout_callable)
 	_pending[request_id] = {
+		"session_id": _game_session_id,
 		"kind": "game_debug_control",
 		"phase": "before",
 		"action": action,
@@ -1863,7 +1908,7 @@ func _request_game_debug_verify(request_id: String) -> void:
 	var pending_entry: Dictionary = _pending.get(request_id, {})
 	if str(pending_entry.get("phase", "")) != "verify":
 		return
-	var session := _first_active_session()
+	var session := _game_session()
 	if session == null:
 		var connection: McpConnection = pending_entry.get("connection")
 		_clear_pending(request_id)
@@ -1956,7 +2001,11 @@ static func direct_game_debug_message(action: String, desired_suspended: bool) -
 func _emit_game_debug_runtime_action(action: String, desired_suspended: bool) -> Dictionary:
 	var embed_action := EMBED_NEXT_FRAME if action == "next_frame" else EMBED_SUSPEND_TOGGLE
 	var base := EditorInterface.get_base_control()
-	if base != null:
+	## The Game View shortcut acts on whichever game is embedded, which may not
+	## be the bound one when several games are attached (#1318 review). Use it
+	## only while the bound session is the sole active one; otherwise send the
+	## control straight to the bound session below.
+	if base != null and _bound_session_is_sole_active():
 		var debuggers: Array[Node] = []
 		_collect_nodes_of_class(base, "ScriptEditorDebugger", debuggers)
 		for debugger in debuggers:
@@ -1967,7 +2016,7 @@ func _emit_game_debug_runtime_action(action: String, desired_suspended: bool) ->
 			debugger.emit_signal("embed_shortcut_requested", embed_action)
 			return {"ok": true, "path": "embed_signal", "game_view_ui_synced": true}
 
-	var session := _first_active_session()
+	var session := _game_session()
 	if session == null or not session.is_active():
 		return {"ok": false, "reason": "no_active_debugger_session"}
 	var direct := direct_game_debug_message(action, desired_suspended)
@@ -1977,6 +2026,16 @@ func _emit_game_debug_runtime_action(action: String, desired_suspended: bool) ->
 	## The direct debugger-session path works without embedding, but bypasses
 	## Game View's suspend button, so its visual pressed state is not synchronized.
 	return {"ok": true, "path": "direct_session", "game_view_ui_synced": false}
+
+
+func _bound_session_is_sole_active() -> bool:
+	if _game_session() == null:
+		return false
+	var active := 0
+	for session in get_sessions():
+		if session is EditorDebuggerSession and session.is_active():
+			active += 1
+	return active == 1
 
 
 func _fail_pending_game_debug_controls_not_ready(message: String) -> void:
@@ -2058,7 +2117,7 @@ func _send_game_command(
 	connection: McpConnection,
 	timeout_sec: float,
 ) -> void:
-	var session: EditorDebuggerSession = _first_active_session()
+	var session: EditorDebuggerSession = _game_session()
 	if session == null:
 		_send_error(connection, request_id, ErrorCodes.INTERNAL_ERROR,
 			"No active debugger session — is the game actually running?")
@@ -2079,6 +2138,7 @@ func _send_game_command(
 			_log_buffer.log("[debug] !! game_command timeout (%s)" % request_id)
 	timer.timeout.connect(timeout_callable)
 	_pending[request_id] = {
+		"session_id": _game_session_id,
 		"connection": connection,
 		"timer": timer,
 		"timeout_callable": timeout_callable,

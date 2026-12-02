@@ -47,6 +47,10 @@ TEST_TRANSPORT_CAPABILITIES = LaunchCapabilities(
     websocket=TEST_WS_CAPABILITY,
 )
 TEST_HTTP_AUTH_HEADERS = {"Authorization": f"Bearer {TEST_HTTP_CAPABILITY}"}
+## Starlette's TestClient reports the peer as ``("testclient", 50000)`` by
+## default, which the HTTP peer gate refuses: with no ``--allow-host`` it
+## requires a loopback peer (#1316). Pass this as ``TestClient(client=...)``.
+LOOPBACK_TEST_CLIENT = ("127.0.0.1", 50000)
 
 
 def isolate_capability_directory(monkeypatch, root) -> Path:

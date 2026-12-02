@@ -37,6 +37,13 @@ func mesh_surface_formats(params: Dictionary) -> Dictionary:
 	var resolved := McpNodeValidator.resolve_or_error(params.get("node_path", ""), "node_path", params.get("scene_file", ""))
 	if resolved.has("error"):
 		return resolved
+	## resolve_or_error falls back to get_node_or_null, which accepts
+	## `/root/...` and `..`; only nodes inside the edited scene may be read
+	## (#1319), as material_inspect_surfaces and csg_bake_mesh already require.
+	var canonical_path := McpScenePath.from_node(resolved.node, resolved.scene_root)
+	if canonical_path.is_empty():
+		return ErrorCodes.make(ErrorCodes.NODE_NOT_FOUND,
+			McpScenePath.format_node_error(str(params.get("node_path", "")), resolved.scene_root))
 	var instance := resolved.node as MeshInstance3D
 	if instance == null or not instance.mesh is ArrayMesh:
 		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "Expected a MeshInstance3D with an ArrayMesh at %s" % params.node_path)
@@ -52,7 +59,7 @@ func mesh_surface_formats(params: Dictionary) -> Dictionary:
 			if format & (1 << slot):
 				channels.append(SURFACE_CHANNELS[slot])
 		rows.append({"index": index, "primitive": mesh.surface_get_primitive_type(index), "format": format, "channels": channels})
-	return {"data": {"node_path": McpScenePath.from_node(instance, resolved.scene_root),
+	return {"data": {"node_path": canonical_path,
 		"surface_count": total, "surfaces": rows, "next_offset": end if end < total else null}}
 
 
@@ -113,7 +120,7 @@ func load_resource(params: Dictionary) -> Dictionary:
 	if not ResourceLoader.exists(path):
 		return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Resource not found: %s" % path)
 
-	var res: Resource = load(path)
+	var res: Resource = McpPathValidator.load_for_read(path)
 	if res == null:
 		return ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Failed to load resource: %s" % path)
 	var json_link_err: Variant = McpPathValidator.linked_json_error(res, "path")
@@ -180,7 +187,7 @@ func assign_resource(params: Dictionary) -> Dictionary:
 	if not ResourceLoader.exists(resource_path):
 		return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Resource not found: %s" % resource_path)
 
-	var res: Resource = load(resource_path)
+	var res: Resource = McpPathValidator.load_for_read(resource_path)
 	if res == null:
 		return ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Failed to load resource: %s" % resource_path)
 	var json_link_err: Variant = McpPathValidator.linked_json_error(res, "resource_path")
@@ -516,12 +523,15 @@ static func _apply_resource_properties(res: Resource, properties: Dictionary, de
 				var vpath_err = McpPathValidator.loadable_error(v, "property '%s'" % key)
 				if vpath_err != null:
 					return vpath_err
-				var loaded := ResourceLoader.load(v)
+				var loaded := McpPathValidator.load_for_read(v)
 				if loaded == null:
 					return ErrorCodes.make(
 						ErrorCodes.RESOURCE_NOT_FOUND,
 						"Resource not found at path '%s' for property '%s'" % [v, key]
 					)
+				var json_link_err: Variant = McpPathValidator.linked_json_error(loaded, "property '%s'" % key)
+				if json_link_err != null:
+					return json_link_err
 				v = loaded
 		elif target_type == TYPE_OBJECT and v is Dictionary and v.has("__class__"):
 			# Nested shortcut: the same {"__class__": "X", ...} form that

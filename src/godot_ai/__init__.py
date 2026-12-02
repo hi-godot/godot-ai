@@ -341,24 +341,19 @@ def _serve(
     exclude_domains: Any,
     allow_host_networks: Any,
 ) -> None:
-    from godot_ai.transport.origin_guard import bind_host_for_networks
-
-    ## Widen the HTTP bind off loopback only when an allowlist is named. The
-    ## DNS-rebinding guard still gates every request by the CIDR(s); binding
-    ## off loopback without the guard would be the footgun this flag avoids.
-    if allow_host_networks and args.transport in ("sse", "streamable-http"):
-        import fastmcp
-
-        fastmcp.settings.host = bind_host_for_networks(allow_host_networks)
+    from godot_ai.transport.origin_guard import http_bind_host
 
     ## #647: fail fast — with a recognizable message and exit code — when a
     ## foreign process holds a port we need, instead of uvicorn's opaque bind
     ## error (HTTP) or a half-ready HTTP process without its editor bridge.
     held_http = held_ws = None
+    http_host = None
     if args.transport in ("sse", "streamable-http"):
-        http_host = (
-            bind_host_for_networks(allow_host_networks) if allow_host_networks else "127.0.0.1"
-        )
+        ## Widen the HTTP bind off loopback only when an allowlist is named.
+        ## The DNS-rebinding guard still gates every request by the CIDR(s).
+        ## The host is passed to uvicorn explicitly below, so FASTMCP_HOST in
+        ## the environment cannot move it (#1316).
+        http_host = http_bind_host(allow_host_networks)
         held_http = preflight_check_port(
             args.port, label="HTTP", setting="godot_ai/http_port", host=http_host
         )
@@ -403,6 +398,9 @@ def _serve(
         owner_pid=owner_pid,
         allow_host_networks=allow_host_networks,
         ws_socket=held_ws,
+        ## This process exists to serve HTTP, so a dead listener ends it. Only
+        ## the HTTP transports get here: stdio and --reload returned above.
+        exit_on_listener_loss=True,
     )
 
     transport_kwargs = {}
@@ -410,8 +408,13 @@ def _serve(
         transport_kwargs["sockets"] = [held_http]
     if args.transport in ("sse", "streamable-http"):
         from godot_ai.asgi import hardened_uvicorn_config, http_access_log_enabled
+        from godot_ai.server import pinned_http_transport_kwargs
 
+        transport_kwargs["host"] = http_host
         transport_kwargs["port"] = args.port
+        ## #1316: FastMCP resolves these from FASTMCP_* before building the
+        ## app, so they must be explicit here, not only in http_app().
+        transport_kwargs.update(pinned_http_transport_kwargs(args.transport))
         ## Per-request access-log lines are opt-in (GODOT_AI_HTTP_ACCESS_LOG);
         ## see the rationale on HTTP_ACCESS_LOG_ENV in asgi.py. FastMCP still
         ## sets uvicorn's log_level itself — this dict carries neither

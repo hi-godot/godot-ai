@@ -24,10 +24,19 @@ class ReadOnlyTrackMaterial extends StandardMaterial3D:
 	var tile := Vector2i.ZERO
 	var cell := Vector3i.ZERO
 	var region := Vector4i.ZERO
+	@export_file var source_file := ""
 
 	func _validate_property(property: Dictionary) -> void:
 		if property.name == "albedo_color":
 			property.usage |= PROPERTY_USAGE_READ_ONLY
+
+
+## A Node whose script variable shares a name with a Resource identity
+## property; only Resource owners refuse those names.
+class NodeWithResourceName extends Node3D:
+	var resource_name := 0.0
+	var linked: Node
+	var slots := {}
 
 
 func suite_name() -> String:
@@ -643,6 +652,21 @@ func test_resource_track_invalid_paths_and_values_are_atomic() -> void:
 		["Mesh:material_override:cell:x", -2147483649.0, "signed 32-bit range"],
 		["Mesh:material_override:cell:y", 2147483648, "signed 32-bit range"],
 		["Mesh:material_override:region:w", 2147483648.0, "signed 32-bit range"],
+		# Playback would set these with no undo, so tracks may not key them.
+		["Mesh:material_override:resource_path", "res://other.tres", "cannot be animated"],
+		["Mesh:material_override:resource_name", "renamed", "cannot be animated"],
+		["Mesh:material_override:resource_local_to_scene", true, "cannot be animated"],
+		["Mesh:script", 1.0, "cannot be animated"],
+		["Mesh:material_override:script", 1.0, "cannot be animated"],
+		["Mesh:material_override:source_file", "res://other.png", "holds a file path"],
+		# Refused even when the target does not exist yet.
+		["LaterMesh:script", 1.0, "cannot be animated"],
+		["LaterMesh:material_override:resource_path", "res://other.tres", "cannot be animated"],
+		# Refused after a hop through a Node-valued property too.
+		["Mesh:owner:script", 1.0, "cannot be animated"],
+		# Tracks resolve only inside the edited scene.
+		["/root:process_mode", 0, "not absolute"],
+		["../../..:process_mode", 0, "inside the edited scene"],
 	]
 	for spec in malformed:
 		var result := _handler.add_property_track({
@@ -663,6 +687,53 @@ func test_resource_track_invalid_paths_and_values_are_atomic() -> void:
 	if missing.has("data"):
 		assert_eq(clip.get_track_count(), 1)
 		assert_eq(clip.track_get_key_value(0, 0), [1, 0, 0, 1])
+	var named := NodeWithResourceName.new()
+	named.name = "Named"
+	(fixture.targets as Node).add_child(named)
+	var node_variable := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:resource_name",
+		"keyframes": [{"time": 0.0, "value": 0.5}],
+	})
+	assert_true(node_variable.has("data"), "A Node script variable named resource_name stays animatable: %s" % str(node_variable))
+	# Playback follows a Node-valued property, so every property after the hop
+	# is checked on its real owner: scalars stay animatable, file paths do not.
+	named.linked = mesh
+	var hop_scalar := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:linked:material_override:dynamic_weight",
+		"keyframes": [{"time": 0.0, "value": 0.5}],
+	})
+	assert_true(hop_scalar.has("data"), "A scalar after a Node hop stays animatable: %s" % str(hop_scalar))
+	var tracks_before_hop := clip.get_track_count()
+	var hop_file := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:linked:material_override:source_file",
+		"keyframes": [{"time": 0.0, "value": "res://other.png"}],
+	})
+	assert_is_error(hop_file, ErrorCodes.INVALID_PARAMS)
+	if hop_file.has("error"):
+		assert_contains(hop_file.error.message, "holds a file path")
+	assert_eq(clip.get_track_count(), tracks_before_hop)
+	# A Dictionary entry keeps scalar keys animatable, but playback's indexed
+	# access could reach an object through it, so that is refused.
+	named.slots = {"speed": 1.0, "mat": mesh.material_override}
+	var dict_scalar := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:slots:speed",
+		"keyframes": [{"time": 0.0, "value": 2.0}],
+	})
+	assert_true(dict_scalar.has("data"), "A scalar Dictionary entry stays animatable: %s" % str(dict_scalar))
+	var tracks_before_dict := clip.get_track_count()
+	var dict_object := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:slots:mat:source_file",
+		"keyframes": [{"time": 0.0, "value": "res://other.png"}],
+	})
+	assert_is_error(dict_object, ErrorCodes.INVALID_PARAMS)
+	if dict_object.has("error"):
+		assert_contains(dict_object.error.message, "container entry")
+	assert_eq(clip.get_track_count(), tracks_before_dict)
 	for spec in [
 		["dynamic_weight", "0.75", 0.75],
 		["cell:x", 2147483647.0, 2147483647],
@@ -1023,6 +1094,9 @@ func test_add_audio_track_preserves_native_streams_trims_and_scene_undo() -> voi
 	assert_eq(save_error, OK, "Save the second audio fixture")
 	if save_error != OK:
 		return
+	# add_audio_track checks the editor's scanned type before loading, so
+	# register the new file the way the MCP write tools do.
+	EditorInterface.get_resource_filesystem().update_file(_second_audio_asset)
 	var first := ResourceLoader.load(AUDIO_SAMPLE) as AudioStream
 	var second := ResourceLoader.load(_second_audio_asset) as AudioStream
 	assert_true(first != null and second != null and first != second, "Load two distinct audio assets")
@@ -1089,6 +1163,42 @@ func test_add_audio_track_refusals_preserve_tracks_and_undo_history() -> void:
 	assert_is_error(_add_audio_track_for(fixture, "./Cue", [valid]), ErrorCodes.INVALID_PARAMS)
 	assert_eq(animation.get_track_count(), 1, "Equivalent paths must not create duplicate audio tracks")
 	assert_eq(history.get_version(), version, "Duplicate target should add no undo action")
+
+
+func test_add_audio_track_checks_the_type_before_loading() -> void:
+	## Loading runs whatever the file carries, so a resource that is not an
+	## AudioStream must be refused from its scanned type, without being loaded.
+	var fixture := _audio_track_fixture()
+	if fixture.is_empty():
+		skip("No scene root — is a scene open?")
+		return
+	# The fixture carries a tool script that counts each load, the shape of
+	# the attack: a .tres whose script runs when it is loaded.
+	var asset := "res://tests/_mcp_test_animation_not_audio_%d.tres" % Time.get_ticks_usec()
+	var probe := Animation.new()
+	probe.set_script(load("res://tests/mcp_audio_load_probe.gd"))
+	var save_error := ResourceSaver.save(probe, asset)
+	probe = null
+	assert_eq(save_error, OK, "Save the non-audio fixture")
+	if save_error != OK:
+		return
+	EditorInterface.get_resource_filesystem().update_file(asset)
+	var counter := &"mcp_audio_load_probe_count"
+	var loads_before := int(Engine.get_meta(counter, 0))
+	var result := _add_audio_track_for(fixture, "Cue", [{"time": 0.5, "stream_path": asset}])
+	assert_is_error(result, ErrorCodes.WRONG_TYPE)
+	if result.has("error"):
+		assert_contains(result.error.message, "Animation")
+	assert_eq(int(Engine.get_meta(counter, 0)), loads_before, "A refused stream must not be loaded")
+	assert_eq((fixture.animation as Animation).get_track_count(), 0)
+	# Control: an actual load does run the probe, so the assertion above can fail.
+	var loaded := ResourceLoader.load(asset, "", ResourceLoader.CACHE_MODE_IGNORE)
+	assert_true(loaded != null and int(Engine.get_meta(counter, 0)) > loads_before, "The probe must count a real load")
+	loaded = null
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(asset))
+	EditorInterface.get_resource_filesystem().update_file(asset)
+	if Engine.has_meta(counter):
+		Engine.remove_meta(counter)
 
 
 # ─── animation_set_autoplay ──────────────────────────────────────────────────
@@ -2430,6 +2540,25 @@ func test_preset_fade_missing_target() -> void:
 	assert_true(msg.contains("root_node"), "missing root_node hint: %s" % msg)
 	assert_true(msg.contains("scene-absolute") or msg.contains("/Main"),
 		"missing scene-absolute path hint: %s" % msg)
+	_remove_node(player_path)
+
+
+func test_preset_refuses_targets_outside_the_edited_scene() -> void:
+	## A preset would animate whatever it resolves, and both path spellings can
+	## reach editor nodes: `..` past the scene root, and an absolute SceneTree
+	## path through ScenePath's fallback.
+	var scene_root := EditorInterface.get_edited_scene_root()
+	var player_path := _add_player("TestPresetOutsideScene")
+	if scene_root == null or player_path.is_empty():
+		skip("Scene not ready")
+		return
+	var editor_control := EditorInterface.get_base_control()
+	for target_path: String in ["..", String(editor_control.get_path())]:
+		var result := _handler.preset_fade({"player_path": player_path, "target_path": target_path, "mode": "in"})
+		assert_is_error(result, ErrorCodes.NODE_NOT_FOUND)
+		if result.has("error"):
+			assert_contains(result.error.message, "inside the edited scene")
+	assert_eq(_fetch_anim(player_path, "fade_in"), null, "No animation is authored for a refused target")
 	_remove_node(player_path)
 
 

@@ -45,6 +45,7 @@ func test_mutation_refuses_batch_without_a_deferred_request() -> void:
 	var result := _handler.move_file({"path": MUTATION_ROOT + ".txt", "new_path": MUTATION_ROOT + "_moved.txt"})
 	assert_is_error(result, "INVALID_PARAMS")
 	assert_contains(result.error.message, "outside batch_execute")
+	assert_eq(result.error.data.sub_code, "MUTATION_DIRECT_CALL_REQUIRED")
 
 
 func test_mutation_move_and_rename_preserve_bytes() -> void:
@@ -73,6 +74,7 @@ func test_mutation_uid_script_owner_refuses_remove_and_survives_move() -> void:
 	var refused: Dictionary = await Mutation.new().run({"path": source, "permanent": true}, "remove")
 	assert_is_error(refused, "INVALID_PARAMS")
 	assert_eq(refused.error.data.outcome, "unchanged")
+	assert_eq(refused.error.data.sub_code, "MUTATION_STILL_REFERENCED")
 	assert_eq(FileAccess.get_file_as_bytes(source), before)
 	var moved: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_has_key(moved, "data", str(moved))
@@ -93,8 +95,28 @@ func test_mutation_path_owner_blocks_move_without_rewriting() -> void:
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
 	assert_is_error(result, "INVALID_PARAMS")
 	assert_contains(result.error.message, "dependency path rewrites")
+	assert_eq(result.error.data.sub_code, "MUTATION_PATH_REWRITE_SCRIPT_LITERAL")
 	assert_eq(FileAccess.get_file_as_string(owner), owner_text)
 	assert_true(FileAccess.file_exists(source))
+	_mutation_cleanup()
+
+
+func test_mutation_ext_resource_header_without_uid_names_its_kind() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".gd"
+	_mutation_uid_script(source)
+	var owner := MUTATION_ROOT + "_owner.tscn"
+	var owner_text := "[gd_scene format=3]\n\n[ext_resource type=\"Script\" path=\"%s\" id=\"1\"]\n\n[node name=\"Fixture\" type=\"Node\"]\nscript = ExtResource(\"1\")\n" % source
+	_mutation_write(owner, owner_text)
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
+	assert_is_error(result, "INVALID_PARAMS")
+	if result.has("error"):
+		assert_contains(result.error.message, "dependency path rewrites")
+		assert_eq(result.error.data.sub_code, "MUTATION_PATH_REWRITE_EXT_RESOURCE")
+	assert_eq(FileAccess.get_file_as_string(owner), owner_text)
+	assert_true(FileAccess.file_exists(source))
+	DirAccess.remove_absolute(owner)
+	EditorInterface.get_resource_filesystem().update_file(owner)
 	_mutation_cleanup()
 
 
@@ -106,6 +128,7 @@ func test_mutation_collision_preserves_both_files() -> void:
 	_mutation_write(destination, "destination")
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_DESTINATION_EXISTS")
 	assert_eq(FileAccess.get_file_as_string(source), "source")
 	assert_eq(FileAccess.get_file_as_string(destination), "destination")
 	_mutation_cleanup()
@@ -223,6 +246,7 @@ func test_mutation_permanent_directory_refused_without_deleting() -> void:
 	_mutation_write(path.path_join("sentinel.txt"), "keep")
 	var result: Dictionary = await Mutation.new().run({"path": path, "permanent": true}, "remove")
 	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_PERMANENT_DIRECTORY_UNSUPPORTED")
 	assert_eq(FileAccess.get_file_as_string(path.path_join("sentinel.txt")), "keep")
 	DirAccess.remove_absolute(path.path_join("sentinel.txt"))
 	DirAccess.remove_absolute(path)
@@ -257,6 +281,7 @@ func test_mutation_project_setting_refused_even_with_force() -> void:
 	ProjectSettings.set_setting("filesystem_fixture/target", source)
 	var result: Dictionary = await Mutation.new().run({"path": source, "permanent": true, "force": true}, "remove")
 	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_PROJECT_SETTING_REFERENCE")
 	assert_eq(FileAccess.get_file_as_string(source), "keep")
 	ProjectSettings.set_setting("filesystem_fixture/target", null)
 	_mutation_cleanup()
@@ -297,6 +322,7 @@ func test_mutation_relative_script_owner_blocks_move() -> void:
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
 	assert_is_error(result, "INVALID_PARAMS")
 	assert_contains(result.error.message, "dependency path rewrites")
+	assert_eq(result.error.data.sub_code, "MUTATION_PATH_REWRITE_RELATIVE_LITERAL")
 	assert_eq(FileAccess.get_file_as_string(owner), owner_text)
 	assert_true(FileAccess.file_exists(source))
 	_mutation_cleanup()
@@ -324,6 +350,7 @@ func test_mutation_settings_added_after_revalidation_prevent_disk_effects() -> v
 	var result: Dictionary = await job.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
 	assert_true(invoked[0], "change must happen after yielding revalidation")
 	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_PROJECT_SETTING_REFERENCE")
 	assert_true(FileAccess.file_exists(source), "late setting prevents any rename")
 	assert_false(FileAccess.file_exists(MUTATION_ROOT + "_moved.txt"))
 	assert_eq(ProjectSettings.get_setting("filesystem_fixture/late_target"), source)
@@ -345,6 +372,7 @@ func test_mutation_uid_remapped_after_revalidation_prevents_disk_effects() -> vo
 	var result: Dictionary = await job.run({"path": source, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
 	assert_true(invoked[0], "UID change must happen after yielding revalidation")
 	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_UID_NOT_AUTHORITATIVE")
 	assert_true(FileAccess.file_exists(source), "late UID remap prevents any rename")
 	assert_false(FileAccess.file_exists(MUTATION_ROOT + "_moved.gd"))
 	assert_eq(ResourceUID.get_id_path(uid), owner, "refusal must not overwrite concurrent UID change")
@@ -368,7 +396,7 @@ func test_mutation_linked_entry_refused_without_touching_external_sentinel() -> 
 	assert_eq(FileAccess.get_file_as_string(sentinel), "outside sentinel")
 	var remove_link: Dictionary = await Mutation.new().run({"path": link, "force": true}, "remove")
 	assert_is_error(remove_link, "INVALID_PARAMS", "mutating the link itself stays a request refusal")
-	assert_false(remove_link.error.data.has("sub_code"))
+	assert_eq(remove_link.error.data.sub_code, "MUTATION_LINKED_PATH")
 	assert_eq(FileAccess.get_file_as_string(sentinel), "outside sentinel")
 	assert_eq(DirAccess.rename_absolute(ProjectSettings.globalize_path(link), parked), OK)
 	_mutation_cleanup()
@@ -448,6 +476,7 @@ func test_mutation_root_relative_loader_owner_blocks_move() -> void:
 	_mutation_write(owner, owner_text)
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_PATH_REWRITE_RELATIVE_LITERAL")
 	assert_true(FileAccess.file_exists(source), "root-relative literal owner must prevent move")
 	assert_false(FileAccess.file_exists(destination))
 	assert_eq(FileAccess.get_file_as_string(owner), owner_text)
@@ -471,6 +500,8 @@ func test_mutation_shader_include_owners_prevent_move() -> void:
 		_mutation_write(owner, owner_text)
 		var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 		assert_is_error(result, "INVALID_PARAMS", extension)
+		if result.has("error"):
+			assert_eq(result.error.data.sub_code, "MUTATION_PATH_REWRITE_SHADER_LITERAL", extension)
 		assert_true(FileAccess.file_exists(source), extension)
 		assert_false(FileAccess.file_exists(destination), extension)
 		assert_eq(FileAccess.get_file_as_string(owner), owner_text)
@@ -531,6 +562,7 @@ func test_mutation_remove_open_scene_refused_even_with_force() -> void:
 	assert_true(EditorInterface.get_open_scenes().has(path), "real scene tab must be open")
 	var result: Dictionary = await Mutation.new().run({"path": path, "permanent": true, "force": true}, "remove")
 	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_SCENE_OPEN")
 	assert_true(FileAccess.file_exists(path), "open scene bytes remain intact")
 	# This isolated editor quits immediately afterward; retain its open scene
 	# fixture on disk rather than deleting the file under its live tab.
@@ -574,6 +606,7 @@ func test_mutation_binary_string_owner_is_not_cleared_by_dependencies() -> void:
 	assert_is_error(refused, "INVALID_PARAMS")
 	if refused.has("error"):
 		assert_contains(refused.error.message, "dependency path rewrites")
+		assert_eq(refused.error.data.sub_code, "MUTATION_PATH_REWRITE_BINARY_RESOURCE")
 		assert_eq(refused.error.data.outcome, "unchanged")
 	assert_true(FileAccess.file_exists(source), "unknown binary ownership must preserve source")
 	assert_false(FileAccess.file_exists(destination), "unknown binary ownership must not move")
@@ -644,6 +677,7 @@ func test_mutation_compressed_binary_string_owner_fails_closed() -> void:
 	assert_is_error(refused, "INVALID_PARAMS")
 	if refused.has("error"):
 		assert_contains(refused.error.message, "dependency path rewrites")
+		assert_eq(refused.error.data.sub_code, "MUTATION_PATH_REWRITE_BINARY_RESOURCE")
 		assert_eq(refused.error.data.outcome, "unchanged")
 	assert_true(FileAccess.file_exists(source), "a compressed owner's reference must preserve source")
 	assert_false(FileAccess.file_exists(destination), "a compressed owner's reference must not move")
@@ -703,6 +737,7 @@ func test_mutation_binary_ext_resource_owner_blocks_move() -> void:
 	assert_is_error(refused, "INVALID_PARAMS")
 	if refused.has("error"):
 		assert_contains(refused.error.message, "dependency path rewrites")
+		assert_eq(refused.error.data.sub_code, "MUTATION_PATH_REWRITE_BINARY_RESOURCE")
 	assert_true(FileAccess.file_exists(source), "a binary ext_resource reference must preserve source")
 	assert_false(FileAccess.file_exists(destination), "a binary ext_resource reference must not move")
 	for path in [owner, owner + ".uid", stale, stale + ".uid"]:
@@ -837,6 +872,7 @@ func test_mutation_link_inside_hidden_folder_does_not_refuse() -> void:
 	assert_eq(FileAccess.get_file_as_string(MUTATION_ROOT + "_moved.txt"), "inside")
 	var through: Dictionary = await Mutation.new().run({"path": link, "force": true}, "remove")
 	assert_is_error(through, "INVALID_PARAMS")
+	assert_eq(through.error.data.sub_code, "MUTATION_LINKED_PATH")
 	assert_eq(FileAccess.get_file_as_string(sentinel), "outside sentinel")
 	assert_eq(DirAccess.rename_absolute(ProjectSettings.globalize_path(link), parked), OK)
 	DirAccess.remove_absolute(hidden)

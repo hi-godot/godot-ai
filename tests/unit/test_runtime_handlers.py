@@ -2583,6 +2583,34 @@ async def test_scene_close_handler_forwards_discard_changes():
     assert client.calls[-1]["params"] == {"path": "res://scratch.tscn", "discard_changes": True}
 
 
+@pytest.mark.parametrize("rotation", [0, None])
+async def test_scene_instantiate_handler_forwards_explicit_values_and_omits_unspecified(rotation):
+    client = StubClient()
+    runtime = DirectRuntime(registry=SessionRegistry(), client=client)
+    await scene_handlers.scene_instantiate(
+        runtime, scene_path="res://Door.tscn", rotation_degrees=rotation
+    )
+    assert client.calls[-1]["command"] == "instantiate_scene"
+    assert client.calls[-1]["params"] == {
+        "scene_path": "res://Door.tscn",
+        "space": "local",
+        "rotation_degrees": rotation,
+    }
+
+
+async def test_scene_instantiate_timeout_identifies_how_to_check_before_retry():
+    class TimeoutClient(StubClient):
+        async def send(self, command, **kwargs):
+            if command == "instantiate_scene":
+                assert kwargs["timeout"] == 30.0
+                raise TimeoutError("Timed out waiting for the editor")
+            return await super().send(command, **kwargs)
+
+    runtime = DirectRuntime(registry=SessionRegistry(), client=TimeoutClient())
+    with pytest.raises(TimeoutError, match="Check the parent for the new instance before retrying"):
+        await scene_handlers.scene_instantiate(runtime, scene_path="res://Door.tscn")
+
+
 # ---------------------------------------------------------------------------
 # Node handler tests
 # ---------------------------------------------------------------------------
@@ -3641,6 +3669,47 @@ async def test_physics_shape_autofit_requires_writable():
     runtime = DirectRuntime(registry=registry, client=client)
     with pytest.raises(GodotCommandError):
         await physics_shape_handlers.physics_shape_autofit(runtime, path="/Main/Body/Collision")
+
+
+async def test_multimesh_set_instances_clear_and_saved_mesh():
+    client = StubClient()
+    runtime = DirectRuntime(registry=SessionRegistry(), client=client)
+    await resource_handlers.multimesh_set_instances(runtime, "/Fence", [])
+    assert client.calls[-1]["command"] == "multimesh_set_instances"
+    assert client.calls[-1]["params"] == {"path": "/Fence", "instances": []}
+    assert client.calls[-1]["timeout"] == resource_handlers.MULTIMESH_TIMEOUT_SEC
+
+    rows = [{"transform": {"position": [2, 0, 0]}}]
+    await resource_handlers.multimesh_set_instances(
+        runtime, "/Fence", rows, mesh_path="res://post.tres"
+    )
+    assert client.calls[-1]["params"] == {
+        "path": "/Fence",
+        "instances": rows,
+        "mesh_path": "res://post.tres",
+    }
+
+
+def test_multimesh_timeout_covers_native_deferred_budget():
+    source = (
+        Path(__file__).resolve().parents[2] / "plugin/addons/godot_ai/handlers/multimesh_handler.gd"
+    ).read_text(encoding="utf-8")
+    budget = re.search(r"^const _DEFERRED_TIMEOUT_MS := (\d+)$", source, re.M)
+    assert budget and int(budget.group(1)) == resource_handlers.MULTIMESH_PLUGIN_TIMEOUT_MS
+    assert resource_handlers.MULTIMESH_TIMEOUT_SEC == int(budget.group(1)) / 1000 + 2
+
+
+@pytest.mark.parametrize("readiness", ["importing", "playing"])
+async def test_multimesh_set_instances_requires_writable(readiness):
+    client = StubClient()
+    client.live_readiness = readiness
+    registry = SessionRegistry()
+    registry.register(_make_session(readiness=readiness))
+    runtime = DirectRuntime(registry=registry, client=client)
+    with pytest.raises(GodotCommandError) as error:
+        await resource_handlers.multimesh_set_instances(runtime, "/Fence", [])
+    assert error.value.code == "EDITOR_NOT_READY"
+    assert all(call["command"] != "multimesh_set_instances" for call in client.calls)
 
 
 async def test_physics_shape_generate_handler():

@@ -15,8 +15,150 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   `res://tests/`, and a second suite reusing a `suite_name()` is refused with
   both paths in `load_errors`
   ([#1233](https://github.com/hi-godot/godot-ai/issues/1233)).
+- `game_manage(op="type_text")` types a string into the running game's
+  focused control (LineEdit, TextEdit, chat boxes) as paired key events
+  carrying Unicode codepoints, including non-ASCII text, newlines and tabs,
+  with an optional Enter afterwards. It caps text at 4,096 characters and
+  refuses control characters. `input_key` also takes a `unicode` value
+  ([#1295](https://github.com/hi-godot/godot-ai/issues/1295)).
 
 ### Fixed
+
+- After the editor's automatic re-probing gives up, it keeps checking every
+  60 seconds, read-only, for a godot-ai server it can prove, and adopts it.
+  A server that comes back later (`godot-ai attach`, a restart after a crash)
+  no longer leaves the session dead until Restart. The check never launches,
+  stops or replaces a process; the dock shows "watching..." while it runs
+  ([#1294](https://github.com/hi-godot/godot-ai/issues/1294)).
+- When the editor-launched `uvx` launcher dies before the server starts (an
+  interpreter uv will not use, a dependency with no wheel under `--no-build`,
+  a proxy or cache failure), the dock and editor log can now show its first
+  meaningful line, for example
+  `Launcher reported: error: Failed to build pyyaml==6.0.3`, instead of only
+  `not_alive` capture attempts. The plugin finds it by re-running the same
+  launcher once with `--version`, bounded to 10 seconds; the line appears
+  only when that re-run also fails and prints something. The server's own
+  spawn, output and lifetime are unchanged
+  ([#1165](https://github.com/hi-godot/godot-ai/issues/1165)).
+- `filesystem_manage` move, rename and remove refusals now say which check
+  refused. They still return `INVALID_PARAMS`, and `error.data.sub_code` now
+  names the refusal, for example `MUTATION_DESTINATION_EXISTS`,
+  `MUTATION_SCENE_OPEN` or `MUTATION_PROJECT_SETTING_REFERENCE`. A move
+  blocked by a literal-path reference also names that reference's kind, such
+  as `MUTATION_PATH_REWRITE_EXT_RESOURCE` for an `ext_resource` header
+  without the target's UID or `MUTATION_PATH_REWRITE_SCRIPT_LITERAL` for a
+  `preload`/`load` path. Each such reference in `referenced_by` gains a
+  matching `via` field. Discovery failures already carry a sub-code
+  (`FILESYSTEM_DISCOVERY_FAILED`). Telemetry records these sub-codes for
+  `filesystem_manage` only, never paths, names or sizes
+  ([#1120](https://github.com/hi-godot/godot-ai/issues/1120)).
+- A backend whose HTTP listener stops accepting connections (for example after
+  a Windows Proactor accept failure) now shuts itself down cleanly and frees
+  its HTTP and WebSocket ports and capability record, instead of staying alive
+  in a half-dead state. On the editor side, a start probe whose port occupant
+  is unproven (a capability record exists but the status probe did not
+  complete, or Windows port discovery was unavailable) is now re-probed within
+  the five-attempt recovery budget before settling in `BLOCKED`, without
+  granting replacement authority
+  ([#1292](https://github.com/hi-godot/godot-ai/issues/1292),
+  [#1294](https://github.com/hi-godot/godot-ai/issues/1294)).
+- Hardening from the pre-release security audit:
+  - Animation property tracks can no longer key `script`, a resource's
+    `resource_path`, `resource_name`, `resource_local_to_scene` or
+    `resource_scene_unique_id`, or any property that holds a file path, such
+    as `CompressedTexture2D.load_path`. Playing the animation in the editor
+    would set them with no undo. Track paths, and the targets of animation
+    presets, must now resolve inside the edited scene, and absolute track
+    paths are refused. Paths that pass through a Node-valued property are
+    checked on each property they reach, and paths that reach an object
+    through a Dictionary or Array entry are refused.
+  - Writes now also refuse a file whose `.uid` or `.import` sidecar path is a
+    symlink or junction. The editor writes that sidecar after scanning the
+    new file, and the write would follow the link.
+  - `project_run` with `autosave` (the default) refuses when an unsaved open
+    scene sits behind a link, since saving before running would write through
+    it. `scene_save` already refused that scene. Pass `autosave=false` to run
+    without saving.
+  - `animation_manage(op="add_audio_track")` checks a stream's type from the
+    editor's filesystem before loading it, so a resource that is not an
+    `AudioStream` is refused without being loaded.
+  - A `FASTMCP_HOST` variable left in the environment, for example by
+    another FastMCP project, no longer moves the HTTP server off loopback.
+    The server now passes its bind host explicitly: `127.0.0.1`, or the
+    wider bind that `--allow-host` asks for. It also pins the FastMCP
+    transport settings that `FASTMCP_STREAMABLE_HTTP_PATH`,
+    `FASTMCP_SSE_PATH`, `FASTMCP_STATELESS_HTTP`, `FASTMCP_JSON_RESPONSE` and
+    `FASTMCP_HTTP_HOST_ORIGIN_PROTECTION` could change. Without
+    `--allow-host`, HTTP requests must also come from a loopback address
+    (127.0.0.0/8, `::1` or IPv4-mapped loopback); other peers get 403.
+    `--allow-host` remains the way to reach the server from the LAN
+    ([#1316](https://github.com/hi-godot/godot-ai/issues/1316)).
+  - A client entry whose `env` sets variables that change which Python or
+    packages the launcher uses, or which certificates, package indexes or
+    proxies it trusts, no longer reads as plainly configured. The status
+    stays configured, because Configure keeps the user's `env`, but the dock
+    row lists the variables and `client_status` returns them in a new
+    `env_overrides` field. This covers `PYTHONPATH`, `PYTHONHOME`, `PATH`,
+    `VIRTUAL_ENV`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, the proxy
+    variables, and `UV_*` and `PIP_*` settings, in JSON, TOML (Codex, Grok),
+    YAML (Hermes) and DeepSeek Harness entries
+    ([#1321](https://github.com/hi-godot/godot-ai/issues/1321)).
+  - `resource_manage` load or assign of a `.json` file under `user://` now
+    refuses a path through a link, as `res://` already did. It also refuses
+    any `user://` JSON while the project sets
+    `application/config/use_custom_user_dir`, because that setting can point
+    `user://` at another application's data folder. `user://` is not a
+    sandbox against project settings
+    ([#1317](https://github.com/hi-godot/godot-ai/issues/1317)).
+  - The game debugger channel only accepts log batches and eval, screenshot
+    and command replies from the debugger session of the game the run is
+    bound to, and sends requests only to that session rather than the first
+    active one. With several game instances running, one game could
+    previously settle another's request or write into its log
+    ([#1318](https://github.com/hi-godot/godot-ai/issues/1318)).
+  - `scene_save` and `save_as` refuse when the scene references an external
+    resource behind a link that the editor could write back, such as a
+    `.tres` material or an animation. Saving a scene also saves its modified
+    external resources, and that write would follow the link. The error
+    names the resource. Scripts from linked folders are not affected
+    ([#1320](https://github.com/hi-godot/godot-ai/issues/1320)).
+  - A coverage screenshot restores an orthographic or frustum 3D viewport to
+    its own projection instead of leaving it in perspective.
+    `resource_manage(op="mesh_surface_formats")` refuses nodes outside the
+    edited scene with `NODE_NOT_FOUND`. A staged resource save whose commit
+    check returns a malformed result now removes its stage file and reports
+    an internal error
+    ([#1319](https://github.com/hi-godot/godot-ai/issues/1319)).
+
+- Long-running `godot-ai attach` bridges no longer grow in memory while idle.
+  On Windows they reached about 0.85 GiB each. The heartbeat, readiness probe
+  and proxy now share one loopback TLS context instead of building one per
+  request ([#1304](https://github.com/hi-godot/godot-ai/issues/1304)).
+
+- On Windows, a client entry whose launcher path differs from the expected
+  one only by `/` versus `\` no longer shows as misconfigured. Other
+  platforms still compare the path exactly, and arguments are always
+  compared exactly
+  ([#1293](https://github.com/hi-godot/godot-ai/issues/1293)).
+
+- Editor readiness now stays `importing` after a filesystem scan until Godot
+  has registered the project's script classes, so `project_run` and writes
+  no longer start against classes that are not registered yet. If the
+  editor never reports the end of that window, readiness clears after 30
+  seconds ([#1296](https://github.com/hi-godot/godot-ai/issues/1296)).
+
+- On Windows, the dock now explains a `Port 8000 held by another process`
+  block caused by an AI client packaged as an MSIX app, such as the Claude
+  desktop app. The server that client starts can publish its private
+  capability record in the package's own
+  `%LOCALAPPDATA%\Packages\<package>\LocalCache\Local\godot-ai` folder, which
+  a normally started editor cannot see. When the port is held, no readable
+  record exists, and such a copy exists, the dock names the package and how
+  to fix it: quit the client, make sure `%LOCALAPPDATA%\godot-ai` exists,
+  delete the redirected folder, then restart. The plugin only checks that the
+  file exists and never reads it. Records are still read from and written to
+  the same place
+  ([#1279](https://github.com/hi-godot/godot-ai/issues/1279)).
 
 - Writes no longer follow a symlink or junction out of the project. A link
   inside the project that pointed elsewhere let `filesystem_manage`
@@ -37,12 +179,32 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   boot-time hello, which the game never sends twice, so `game_eval`, game logs
   and runtime input failed until the game was restarted. The helper's
   once-a-second activity beacon now stands in for it.
+- Configuring Hermes Agent no longer corrupts `config.yaml` after Hermes has
+  rewrapped the `args` list across several lines. Configure, Remove and the
+  post-update client migration now replace only the lines of the `godot-ai`
+  entry and keep every other server entry, comment and setting in the file
+  byte-for-byte, so block lists, nested maps, inline comments and `|` text in
+  other entries survive too. A wrapped `godot-ai` entry shows as needing
+  Configure rather than as configured. A `godot-ai` entry the plugin cannot
+  read safely is reported as an error, and Configure refuses to write the
+  file; Remove can still delete that entry's lines. Files using YAML that
+  Hermes itself never writes (anchors, `|+` text, several documents, tab
+  indentation and similar) are left untouched with a message to configure
+  Hermes manually
+  ([#1258](https://github.com/hi-godot/godot-ai/issues/1258)).
+- An open Script Editor tab now shows the new text after `script_create`,
+  `script_patch` or `filesystem_manage` `write_text` changes the script. Before,
+  the tab kept the old text until the editor window lost and regained focus,
+  and saving the stale tab could write it back over the change. A tab with
+  unsaved edits is left alone, so those edits are never discarded. Responses
+  report what happened in a new `script_editor` field
+  ([#1272](https://github.com/hi-godot/godot-ai/issues/1272)).
 
 ### Changed
 
 - Update the reviewed runtime dependency set to FastMCP/FastMCP-slim 4.2.6,
-  httpx 0.29.0, httpx2/httpcore2 2.16.2, AnyIO 4.16.0 and Pydantic 2.14.4,
-  with a new dependency upload cutoff.
+  httpx 0.29.0, httpx2/httpcore2 2.16.2, AnyIO 4.16.0, Pydantic 2.14.4 and
+  Uvicorn 0.55.0, with a new dependency upload cutoff.
 
 ## 4.4.2 (2026-11-16)
 

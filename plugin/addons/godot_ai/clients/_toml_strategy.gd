@@ -179,7 +179,9 @@ static func check_status_details(
 		var args_value := _decode_toml_string_array(_item_value(by_key["args"]))
 		if not bool(command_value.get("ok", false)) or not bool(args_value.get("ok", false)):
 			return mismatch
-		if str(command_value.get("value", "")) != str(launch.get("command", "")):
+		if not McpClient.commands_equal(
+			str(command_value.get("value", "")), str(launch.get("command", ""))
+		):
 			return mismatch
 		if not _string_arrays_equal(args_value.get("value", []), launch.get("args", [])):
 			return mismatch
@@ -190,7 +192,7 @@ static func check_status_details(
 			var decoded_transport := _decode_toml_scalar(_item_value(by_key[transport_key]))
 			if not bool(decoded_transport.get("ok", false)) or decoded_transport.get("value") != client.command_transport_value:
 				return mismatch
-		return {"status": McpClient.Status.CONFIGURED, "error_msg": ""}
+		return McpClient.configured_details(_env_overrides(lines, items, client))
 
 	if not by_key.has("url"):
 		return mismatch
@@ -198,6 +200,54 @@ static func check_status_details(
 	if not bool(url_value.get("ok", false)) or str(url_value.get("value", "")) != server_url:
 		return mismatch
 	return {"status": McpClient.Status.CONFIGURED, "error_msg": ""}
+
+
+## #1321: launch-affecting names in our entry's `env`, in each TOML spelling:
+## an inline table (`env = { PYTHONPATH = "..." }`), dotted keys
+## (`env.PYTHONPATH = "..."`) and an `[<entry>.env]` sub-table. An inline
+## value that is not a readable table reports the env itself as unreadable.
+## Dotted keys may put whitespace around the dot (`env . PYTHONPATH`). A key
+## this check cannot name for sure — an escaped basic-string component, or a
+## deeper dotted path under `env` — also reports the env as unreadable.
+static func _env_overrides(
+	lines: Array[String], items: Array[Dictionary], client: McpClient
+) -> PackedStringArray:
+	var unreadable := PackedStringArray([McpClient.UNREADABLE_ENV_OVERRIDE])
+	var names := PackedStringArray()
+	for item in items:
+		var key := str(item.get("key", ""))
+		if key.is_empty():
+			continue
+		var dot := McpClient.unquoted_index(key, ".")
+		var head := key if dot < 0 else key.substr(0, dot).strip_edges()
+		if McpClient.is_escaped_basic_key(head):
+			return unreadable
+		if McpClient.unquote_env_name(head) != "env":
+			continue
+		if dot < 0:
+			var inline_table := McpClient.flow_mapping_keys(_without_comments(_item_value(item)), "=")
+			if not bool(inline_table.get("ok", false)):
+				return unreadable
+			names.append_array(inline_table["keys"])
+			continue
+		var tail := key.substr(dot + 1).strip_edges()
+		if tail.is_empty() or McpClient.is_escaped_basic_key(tail) or McpClient.unquoted_index(tail, ".") >= 0:
+			return unreadable
+		names.append(tail)
+	var env_headers: Array[String] = []
+	for prefix in _subtable_prefixes(_all_headers(client)):
+		for env_key in ["env", "\"env\"", "'env'"]:
+			env_headers.append("%s%s]" % [prefix, env_key])
+	var env_table := _find_section(lines, env_headers)
+	if not env_table.is_empty():
+		for item in _value_items(lines, int(env_table["start"]) + 1, int(env_table["end"])):
+			var key := str(item.get("key", ""))
+			if key.is_empty():
+				continue
+			if McpClient.is_escaped_basic_key(key) or McpClient.unquoted_index(key, ".") >= 0:
+				return unreadable
+			names.append(key)
+	return McpClient.launch_env_overrides(names)
 
 
 static func remove(client: McpClient, _server_name: String) -> Dictionary:

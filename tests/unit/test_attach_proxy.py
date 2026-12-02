@@ -1176,3 +1176,21 @@ async def test_application_rpc_error_is_not_transport_loss(
         await AttachRecoveryMiddleware(ensure).on_call_tool(_context(), call_next)
     assert caught.value is failure
     assert calls == 1
+
+
+async def test_attach_clients_share_one_tls_context() -> None:
+    """A context per heartbeat or operation grew each idle bridge to gigabytes."""
+    from godot_ai.attach._tls import LOOPBACK_TLS
+    from godot_ai.attach.lease import LeaseClient
+    from godot_ai.attach.proxy import _http_client_factory
+
+    capability = "a" * 64
+    lease = LeaseClient("http://127.0.0.1:1", None, lambda: capability)
+    clients = (lease._client(), _http_client_factory(lambda: capability))
+    try:
+        for client in clients:
+            # Private reads are OK: httpx, httpx2 and httpcore2 are pinned (httpcore is not).
+            assert client._transport._pool._ssl_context is LOOPBACK_TLS
+    finally:
+        for client in clients:
+            await client.aclose()

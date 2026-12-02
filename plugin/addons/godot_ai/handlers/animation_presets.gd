@@ -502,6 +502,12 @@ func _resolve_preset_target(player: AnimationPlayer, target_path: String) -> Dic
 				("Target node not found at '%s' (resolved relative to AnimationPlayer's root_node '%s'). "
 				+ "Pass a path relative to root_node (e.g. \"path/to/target\") or a scene-absolute path (e.g. \"%s\").")
 				% [target_path, root_hint, abs_example])
+	# Both spellings can reach nodes outside the edited scene: `..` segments in
+	# a relative path, and ScenePath.resolve's SceneTree fallback for an
+	# absolute one.
+	if ScenePath.from_node(target, EditorInterface.get_edited_scene_root()).is_empty():
+		return ErrorCodes.make(ErrorCodes.NODE_NOT_FOUND,
+			"Target '%s' must resolve inside the edited scene" % target_path)
 
 	var kind: String
 	if target is Control:

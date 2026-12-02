@@ -81,6 +81,17 @@ func test_vector3_rejects_wrong_shapes() -> void:
 	assert_eq(McpJsonValues.parse_vector3({"x": 1, "y": 2, "z": "3"}), null)
 
 
+func test_transform_range_errors_are_opt_in() -> void:
+	var transforms := [
+		{"position": [INF, 0, 0]},
+		{"basis": [[INF, 0, 0], [0, 1, 0], [0, 0, 1]], "origin": [0, 0, 0]},
+	]
+	for value: Dictionary in transforms:
+		assert_eq(McpJsonValues.parse_transform3d(value), null)
+		assert_eq(McpJsonValues.parse_transform3d(value, true), ERR_PARAMETER_RANGE_ERROR)
+	assert_eq(McpJsonValues.parse_transform3d({"position": ["x", 0, 0]}, true), null)
+
+
 # ----- parse_float -----
 
 func test_float_passthrough_int_and_numeric_string() -> void:

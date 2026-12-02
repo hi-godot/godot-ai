@@ -106,6 +106,10 @@ func write_file(params: Dictionary) -> Dictionary:
 		data["committed"] = true
 		data["import_settled"] = existed_before
 		data["import_settle"] = "already_known" if existed_before else "not_waited"
+	## A script open in the Script Editor kept showing the old text (#1272).
+	## Scripts only: Godot's public API cannot name a clean text-file tab.
+	if not ScriptHandler.script_language(path).is_empty():
+		ScriptHandler.refresh_open_script_tab(data, path, content)
 	McpResourceIO.attach_cleanup_hint(data, existed_before, [path])
 
 	## Fresh `.gd` writes take create_script's import-settle deferral (#714,
@@ -488,6 +492,8 @@ static func _get_or_start_scan(efs: EditorFileSystem) -> ScanCompletion:
 	var completion := ScanCompletion.new()
 	completion.last_root_id = efs.get_filesystem().get_instance_id()
 	_active_scan = completion
+	# Hold readiness from initiation: no frame may ever see this scan running.
+	McpConnection.note_scan_requested()
 	# Connect before scan(): non-threaded scans may finish inside that call.
 	# Observe the native boundary synchronously: an older deferred signal can
 	# arrive during a newer scan. Keep listening when another scan is active.
@@ -519,6 +525,7 @@ static func _on_scan_completed(_exist: bool, completion: ScanCompletion, work: i
 		efs.scan()
 		return
 	completion.accepted = true
+	McpConnection.note_scan_accepted()
 	efs.sources_changed.disconnect(_on_scan_completed.bind(completion, work, efs))
 	# The accepted scan is complete even if a later listener starts another.
 	# Leave this signal callback before releasing waiters or native-work ownership.

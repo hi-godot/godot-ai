@@ -9,6 +9,7 @@ func suite_name() -> String:
 	return "resource_edit"
 
 func suite_teardown() -> void:
+	_remove_commit_guard_dir()
 	for path in [FILE, STAGE, "res://tests/_resource_edit_binary.res"]:
 		if FileAccess.file_exists(path):
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
@@ -266,3 +267,40 @@ func test_staged_replace_backup_success_removes_backup() -> void:
 	assert_eq(FileAccess.get_file_as_string(FILE), "edited")
 	assert_false(FileAccess.file_exists(STAGE))
 	assert_false(FileAccess.file_exists(state.backup))
+
+
+## #1319: a commit callback that returns anything but {} or an error dict used
+## to raise a runtime error in save_to_disk and leave the stage file behind.
+const _COMMIT_GUARD_DIR := "res://tests/_mcp_commit_guard_probe"
+
+func test_staged_save_refuses_a_malformed_commit_authorization() -> void:
+	var destination := _COMMIT_GUARD_DIR.path_join("guarded.tres")
+	var returns_string := func() -> Variant: return "ok"
+	var returns_data := func() -> Variant: return {"data": {"allowed": true}}
+	var returns_bare_error := func() -> Variant: return {"error": "not a dictionary"}
+	var returns_null := func() -> Variant: return null
+	for authorize: Callable in [returns_string, returns_data, returns_bare_error, returns_null]:
+		var result := McpResourceIO.save_to_disk(Resource.new(), destination, false, "Probe", {}, null, false, true, authorize)
+		assert_is_error(result, McpErrorCodes.INTERNAL_ERROR)
+		assert_contains(str(result.get("error", {}).get("message", "")), "malformed")
+		assert_eq(result.get("error", {}).get("data", {}).get("disk_committed"), false)
+		assert_false(FileAccess.file_exists(destination), "a malformed authorization must not publish")
+		var directory := DirAccess.open(_COMMIT_GUARD_DIR)
+		assert_true(directory != null, "the destination directory is created before staging")
+		if directory != null:
+			directory.include_hidden = true
+			assert_eq(directory.get_files(), PackedStringArray(), "the stage file must be removed")
+	var allowed := McpResourceIO.save_to_disk(Resource.new(), destination, false, "Probe", {}, null, false, true, func() -> Dictionary: return {})
+	assert_has_key(allowed, "data")
+	assert_true(FileAccess.file_exists(destination), "an empty authorization still publishes")
+	_remove_commit_guard_dir()
+
+
+func _remove_commit_guard_dir() -> void:
+	var directory := DirAccess.open(_COMMIT_GUARD_DIR)
+	if directory == null:
+		return
+	directory.include_hidden = true
+	for file_name in directory.get_files():
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_COMMIT_GUARD_DIR.path_join(file_name)))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(_COMMIT_GUARD_DIR))

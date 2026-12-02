@@ -379,6 +379,11 @@ func _build_ui() -> void:
 	# spinning up.
 	_status_label.text = "Starting server…"
 	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	## A long heading must not widen a narrow dock: trim it with an ellipsis
+	## and keep the full text in the tooltip.
+	_status_label.clip_text = true
+	_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_status_label.mouse_filter = Control.MOUSE_FILTER_PASS
 	status_row.add_child(_status_label)
 
 	_redock_btn = Button.new()
@@ -832,6 +837,10 @@ func _update_status() -> void:
 	elif state == ServerStateScript.CRASHED and str(server_status.get("reason", "")) == "endpoint_lost":
 		var recovery_pending := bool(server_status.get("recovery_pending", false))
 		status_text = "Connection lost; reconnecting..." if recovery_pending else "Connection lost"
+		## #1294: after the budget, a read-only watch still adopts a server
+		## that comes back; the block itself stays red until then.
+		if not recovery_pending and bool(server_status.get("adoption_watch", false)):
+			status_text = "Connection lost; watching for the server..."
 		status_color = COLOR_AMBER if recovery_pending else Color.RED
 	elif state == ServerStateScript.CRASHED:
 		var exit_ms: int = server_status.get("exit_ms", 0)
@@ -849,11 +858,24 @@ func _update_status() -> void:
 		var conflict_port: int = int(server_status.get("conflict_port", 0))
 		if conflict_port <= 0:
 			conflict_port = ClientConfigurator.http_port()
+		var held_text := "Port %d held by another process" % conflict_port
+		## #1279: the lifecycle found a packaged (MSIX) client's private copy
+		## of the record; the crash panel body carries the fix.
+		if str(server_status.get("blocked_hint", "")) == McpServerLifecycleManager.PACKAGED_CLIENT_RECORD_HINT:
+			held_text = "Port %d held (packaged client?)" % conflict_port
 		status_text = (
 			"Windows port discovery unavailable" if str(server_status.get("episode_reason", "")) == "port_occupancy_unknown"
-			else "Port %d held by another process" % conflict_port
+			else held_text
 		)
-		status_color = Color.RED
+		if bool(server_status.get("recovery_pending", false)):
+			## An occupant the probe could not identify is re-probed on the
+			## endpoint budget: show that wait in amber, the final block in red.
+			status_text += "; re-probing..."
+			status_color = COLOR_AMBER
+		else:
+			if bool(server_status.get("adoption_watch", false)):
+				status_text += "; watching..."
+			status_color = Color.RED
 	elif state == ServerStateScript.NO_COMMAND:
 		status_text = "No server command found"
 		status_color = Color.RED
@@ -909,7 +931,13 @@ func _update_status() -> void:
 	_last_status_tooltip = status_tooltip
 	_status_icon.color = status_color
 	_status_label.text = status_text
-	_status_label.tooltip_text = status_tooltip
+	## The label clips, so its tooltip always carries the full heading. A
+	## transient transport reason follows only while disconnected; a live
+	## connection never shows a previous peer's reason.
+	_status_label.tooltip_text = (
+		status_text if connected or status_tooltip.is_empty()
+		else "%s\n%s" % [status_text, status_tooltip]
+	)
 	if just_connected:
 		## #739: the server just came up. If the startup uv probe failed
 		## (the reporter's screenshot: green "Server connected" beside a
@@ -2678,10 +2706,22 @@ func present_client_status_refresh_results(results: Dictionary) -> void:
 		_apply_row_status(
 			String(client_id),
 			result.get("status", Client.Status.NOT_CONFIGURED),
-			str(result.get("error_msg", "")),
+			_status_detail(result),
 			result.get("installed", false)
 		)
 	_refresh_clients_summary()
+
+
+## The row's detail text: the probe's own message, else the env overrides of
+## a configured entry (#1321), which then persist across refreshes.
+static func _status_detail(result: Dictionary) -> String:
+	var error_msg := str(result.get("error_msg", ""))
+	if not error_msg.is_empty():
+		return error_msg
+	var env_overrides: Variant = result.get("env_overrides", PackedStringArray())
+	if env_overrides is PackedStringArray:
+		return Client.env_overrides_note(env_overrides)
+	return ""
 
 
 func _server_blocks_client_health() -> bool:
@@ -2757,7 +2797,8 @@ func _apply_row_status(
 			## `error_msg` doubles as a detail slot on the green path: a
 			## successful configure passes the sweep note (#877). Transient by
 			## design — the next status refresh re-applies CONFIGURED with no
-			## detail, so the row settles back to its plain name.
+			## detail, so the row settles back to its plain name, unless the
+			## entry's `env` carries launch overrides (#1321): those persist.
 			name_label.text = (
 				"%s  (%s)" % [base_name, error_msg] if not error_msg.is_empty() else base_name
 			)

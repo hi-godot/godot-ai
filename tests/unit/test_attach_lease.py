@@ -21,6 +21,7 @@ from godot_ai.attach.lease import (
 )
 from godot_ai.protocol.attach import SERVER_INSTANCE_ID, tool_catalog_hash
 from tests.conftest import (
+    LOOPBACK_TEST_CLIENT,
     TEST_HTTP_AUTH_HEADERS,
     TEST_HTTP_CAPABILITY,
 )
@@ -300,6 +301,7 @@ def test_lease_routes_are_instance_bound() -> None:
     client = TestClient(
         server.http_app(transport="streamable-http"),
         base_url="http://127.0.0.1",
+        client=LOOPBACK_TEST_CLIENT,
         headers=TEST_HTTP_AUTH_HEADERS,
     )
 
@@ -346,6 +348,7 @@ def test_lease_register_route_refuses_past_the_cap() -> None:
     client = TestClient(
         app,
         base_url="http://127.0.0.1",
+        client=LOOPBACK_TEST_CLIENT,
         headers=TEST_HTTP_AUTH_HEADERS,
     )
 
@@ -385,6 +388,7 @@ def test_lease_routes_validate_bodies_and_release_errors() -> None:
     client = TestClient(
         server.http_app(transport="streamable-http"),
         base_url="http://127.0.0.1",
+        client=LOOPBACK_TEST_CLIENT,
         headers=TEST_HTTP_AUTH_HEADERS,
     )
 
@@ -433,7 +437,9 @@ def test_lease_routes_validate_bodies_and_release_errors() -> None:
 
 def test_lease_routes_are_behind_loopback_guard() -> None:
     server = create_server(ws_port=9559)
-    client = TestClient(server.http_app(transport="streamable-http"))
+    ## Loopback peer, so the 403 comes from the non-loopback Host
+    ## ("testserver"), not from the peer gate.
+    client = TestClient(server.http_app(transport="streamable-http"), client=LOOPBACK_TEST_CLIENT)
 
     response = client.post(
         "/godot-ai/lease/register",

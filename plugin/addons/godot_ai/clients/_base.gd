@@ -773,6 +773,22 @@ static func launch_values_mention_godot_ai(values: PackedStringArray) -> bool:
 	return false
 
 
+## Whether a stored launcher command matches the expected one, for every
+## strategy that reads `command` back from a config file. Windows accepts `/`
+## and `\` interchangeably and other tooling may rewrite one as the other, so
+## separators are unified there. Elsewhere a backslash is a legal filename
+## character and the comparison is exact. Launch arguments are never
+## normalized. `platform` is injectable so tests cover both rules on any OS.
+static func commands_equal(
+	stored: Variant, expected: Variant, platform: String = OS.get_name()
+) -> bool:
+	if not (stored is String and expected is String):
+		return false
+	if platform != "Windows":
+		return stored == expected
+	return stored.replace("\\", "/") == expected.replace("\\", "/")
+
+
 ## The launch-bearing fields of an entry, one value each, for the check
 ## above. The entry sits under our server name, so the name itself must not
 ## count.
@@ -788,3 +804,173 @@ static func entry_launch_values(entry: Dictionary) -> PackedStringArray:
 		else:
 			values.append(str(value))
 	return values
+
+
+# Environment overrides in our own entry (#1321) -----------------------------
+## Configure keeps every key a user adds to the godot-ai entry, `env` included,
+## and the verifiers deliberately ignore those keys. An entry whose `env`
+## changes which interpreter or packages the launcher resolves, or which
+## certificates, indexes and proxies it trusts, would otherwise read as plain
+## Configured. Status stays CONFIGURED — a fifth status would break the
+## `status_label` consumers, and `_verify_post_state` would turn Configure of
+## such an entry into a failure, since Configure preserves `env` — but every
+## file strategy attaches the matching names as `env_overrides`, which the
+## dock row and the `client_status` tool surface.
+const LAUNCH_ENV_OVERRIDE_NAMES := [
+	"PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE",
+	"PYTHONPLATLIBDIR", "PYTHONEXECUTABLE", "VIRTUAL_ENV", "CONDA_PREFIX", "PATH",
+	"SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+]
+## uv and pip read their index URLs, trusted/insecure hosts, cache and
+## interpreter choices from these prefixes.
+const LAUNCH_ENV_OVERRIDE_PREFIXES := ["UV_", "PIP_"]
+## Reported in place of names when an entry carries `env` in a form the
+## strategy cannot read: unknown contents must not read as "no overrides".
+const UNREADABLE_ENV_OVERRIDE := "env"
+
+
+## Whether `name` is an environment variable that changes interpreter or
+## package resolution or trust. Case-insensitive: Windows environment names
+## are, and a lowercase `https_proxy` is honoured by most tooling.
+static func is_launch_env_override(name: String) -> bool:
+	var upper := unquote_env_name(name).to_upper()
+	if upper.is_empty():
+		return false
+	if LAUNCH_ENV_OVERRIDE_NAMES.has(upper):
+		return true
+	for prefix in LAUNCH_ENV_OVERRIDE_PREFIXES:
+		if upper.begins_with(prefix):
+			return true
+	return false
+
+
+## The override names among `names` (an Array, PackedStringArray, or the keys
+## of a Dictionary), unquoted, de-duplicated and sorted so the status text is
+## stable across refreshes.
+static func launch_env_overrides(names: Variant) -> PackedStringArray:
+	var source: Array = []
+	if names is Dictionary:
+		source = (names as Dictionary).keys()
+	elif names is Array:
+		source = names
+	elif names is PackedStringArray:
+		for packed_name in names:
+			source.append(packed_name)
+	var out := PackedStringArray()
+	for raw in source:
+		var name := unquote_env_name(str(raw))
+		if is_launch_env_override(name) and not out.has(name):
+			out.append(name)
+	out.sort()
+	return out
+
+
+## A key as written in YAML or TOML may be quoted; the variable name is not.
+static func unquote_env_name(raw: String) -> String:
+	var name := raw.strip_edges()
+	if name.length() >= 2:
+		var first := name[0]
+		if (first == "\"" or first == "'") and name.ends_with(first):
+			name = name.substr(1, name.length() - 2)
+	return name
+
+
+## The CONFIGURED details every file strategy returns. `env_overrides` is
+## present only when non-empty, so plain entries keep the exact old shape.
+static func configured_details(env_overrides: PackedStringArray = PackedStringArray()) -> Dictionary:
+	var details := {"status": Status.CONFIGURED, "error_msg": ""}
+	if not env_overrides.is_empty():
+		details["env_overrides"] = env_overrides
+	return details
+
+
+## One-line detail for the dock row: "env overrides: PYTHONPATH, UV_INDEX_URL".
+static func env_overrides_note(env_overrides: PackedStringArray) -> String:
+	if env_overrides.is_empty():
+		return ""
+	return "env overrides: %s" % ", ".join(env_overrides)
+
+
+## Keys of a flow mapping — a TOML inline table (`separator` "=") or a YAML
+## flow map (`separator` ":"). Returns {"ok": false} for anything else, so the
+## caller reports the env as unreadable instead of empty.
+static func flow_mapping_keys(text: String, separator: String) -> Dictionary:
+	var s := text.strip_edges()
+	if s.length() < 2 or not s.begins_with("{") or not s.ends_with("}"):
+		return {"ok": false}
+	var segments: Array[String] = []
+	var segment := ""
+	var quote := ""
+	var escaped := false
+	var depth := 0
+	for i in range(1, s.length() - 1):
+		var c := s[i]
+		if not quote.is_empty():
+			segment += c
+			if quote == "\"" and c == "\\" and not escaped:
+				escaped = true
+				continue
+			if c == quote and not escaped:
+				quote = ""
+			escaped = false
+			continue
+		if c == "\"" or c == "'":
+			quote = c
+		elif c == "{" or c == "[":
+			depth += 1
+		elif c == "}" or c == "]":
+			depth -= 1
+			if depth < 0:
+				return {"ok": false}
+		elif c == "," and depth == 0:
+			segments.append(segment)
+			segment = ""
+			continue
+		segment += c
+	if not quote.is_empty() or depth != 0:
+		return {"ok": false}
+	segments.append(segment)
+	var keys := PackedStringArray()
+	for raw_segment in segments:
+		var part := raw_segment.strip_edges()
+		if part.is_empty():
+			continue
+		var cut := unquoted_index(part, separator)
+		if cut <= 0:
+			return {"ok": false}
+		var raw_key := part.substr(0, cut)
+		if is_escaped_basic_key(raw_key):
+			return {"ok": false}
+		keys.append(unquote_env_name(raw_key))
+	return {"ok": true, "keys": keys}
+
+
+## True for a double-quoted key holding a backslash. TOML basic strings and
+## YAML double-quoted scalars decode escapes (`"PYTHONPATH"` is
+## PYTHONPATH), and these hand-rolled parsers do not decode them, so callers
+## report the env as unreadable instead of guessing the name.
+static func is_escaped_basic_key(raw: String) -> bool:
+	var key := raw.strip_edges()
+	return key.begins_with("\"") and key.contains("\\")
+
+
+## Index of the first `needle` outside quotes in `text`, or -1.
+static func unquoted_index(text: String, needle: String) -> int:
+	var quote := ""
+	var escaped := false
+	for i in range(text.length()):
+		var c := text[i]
+		if not quote.is_empty():
+			if quote == "\"" and c == "\\" and not escaped:
+				escaped = true
+				continue
+			if c == quote and not escaped:
+				quote = ""
+			escaped = false
+			continue
+		if c == "\"" or c == "'":
+			quote = c
+		elif c == needle:
+			return i
+	return -1

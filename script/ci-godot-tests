@@ -184,6 +184,22 @@ printf '%s' "$SCENE_OPEN_RESULT" | extract_mcp_content > /dev/null || {
 }
 sleep 2
 
+# Placement checks editor undo and redo. Give that suite the clean scene
+# before the general run adds any actions to its history.
+PLACEMENT_ARGS=$(_tool_args '{"suite":"instance_placement"}') || exit 1
+PLACEMENT_RESULT=$(curl -fsS "$SERVER_URL" -X POST "${HEADERS[@]}" \
+  -H "Mcp-Session-Id: $SESSION_ID" \
+  -d "$(printf '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"test_run","arguments":%s}}' "$PLACEMENT_ARGS")")
+printf '%s' "$PLACEMENT_RESULT" | extract_mcp_content | "$PYTHON_CMD" -c '
+import json, sys
+r = json.load(sys.stdin)
+print("Placement on clean scene:", r["passed"], "passed,", r["failed"], "failed,", r["skipped"], "skipped")
+for failure in r.get("failures", []):
+    print(failure["test"], failure["message"])
+if not r["passed"] or r["failed"] or r["skipped"] or r.get("load_errors"):
+    sys.exit(1)
+'
+
 # Call test_run
 echo "Running handler tests..."
 TEST_ARGS=$(_tool_args '{}') || exit 1

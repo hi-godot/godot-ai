@@ -60,7 +60,10 @@ system install). A disabled telemetry preference renders as
 `--disable-telemetry` on the attach argv — the env-injection path that covers
 plugin-spawned servers never runs for a client-spawned bridge or its backend
 (see docs/TELEMETRY.md). Package pins, command paths, ports, exclusions,
-telemetry, and required uv options are verified as launch drift. After an
+telemetry, and required uv options are verified as launch drift. In config
+files read back by the plugin, Windows treats `/` and `\` in the launcher
+command as the same; other platforms compare it exactly, and arguments are
+always compared exactly. After an
 update restarts the editor and the live tree verifies, the plugin repins
 configured clients automatically when exact old-launch readback matches. **Configure all** is manual
 remediation when that repin reports drift or failure, and remains the explicit
@@ -145,6 +148,28 @@ Per-strategy command rendering (`CommandShape` docs in `_base.gd`):
   (Codex, Grok).
 - **YAML** — FLAT with flow-style `args` (Hermes); `url`/`headers` are the
   legacy keys there because Hermes infers transport from key presence.
+  Writes splice only the `godot-ai` entry's lines inside `mcp_servers`
+  (entry spans are found by indentation); every other line stays verbatim,
+  and user keys inside our entry keep their original lines. `command`/`args`
+  are parsed fully, including a flow list Hermes' ruamel.yaml wrapped across
+  lines, but only the exact one-line form Configure writes reads CONFIGURED,
+  so automatic paths never rewrite a reformatted entry (#1258). An entry the
+  parser cannot read safely is ERROR and Configure refuses to write it. A
+  UTF-8 BOM and each retained line's own line ending are kept.
+
+  Configure, Remove and status accept only the YAML subset ruamel.yaml
+  writes for Hermes: UTF-8 text of at most 1 MiB that re-encodes to the same
+  bytes; one document (at most a single leading `---`) whose top level is a
+  block mapping of `key:` lines; LF or CRLF line endings; space indentation;
+  plain, quoted, flow and block values, with `|`/`>` block scalars using
+  clip or strip chomping. Anything else is refused file-wide, with the file
+  unchanged and status ERROR, and a "configure the client manually" error:
+  bare CR, NEL, LS or PS line breaks; tab indentation or a tab after a `-`;
+  `%` directives, a second `---` or any `...`; a root that is a flow
+  collection, list or scalar; explicit `? ` keys; any anchor or alias
+  (`&name`/`*name`) outside quotes and comments; and keep-chomping block
+  scalars (`|+`). A tagged key on or in our entry is refused too. Written
+  strings escape every control and line-break character.
 - **JSON, typeless** — Antigravity, Pi Agent, Oh My Pi: FLAT `command`/`args`/
   `env` with no `type` discriminator; transport is inferred from key presence
   (`command` vs `url`), so `url`, `headers`, and any leftover `type` key
@@ -291,8 +316,16 @@ intentionally fails **open**: `backend_python_executable()` prefers a sibling
 absent, because a visible console is better than a dead backend at runtime.
 
 `client_status` returns `{"clients": [{id, display_name, status, installed,
-error?}, …]}`. `error` is present only when status resolution produced an
+error?, env_overrides?}, …]}`. `error` is present only when status resolution produced an
 actionable diagnostic, such as an ambiguous package path or unreadable config.
+`env_overrides` is present only on a `configured` command entry whose
+user-owned `env` sets variables that change interpreter or package resolution
+or trust (`PYTHONPATH`, `PYTHONHOME`, `PATH`, `VIRTUAL_ENV`, `SSL_CERT_FILE`,
+`REQUESTS_CA_BUNDLE`, proxy variables, `UV_*`, `PIP_*`; the list lives in
+`McpClient.LAUNCH_ENV_OVERRIDE_NAMES`). Configure preserves `env`, so the
+status stays `configured` and the dock row names the variables instead
+(#1321). The JSON, TOML, YAML and DeepSeek Harness strategies all report it;
+an `env` whose names cannot be read reports `env` itself.
 The dock renders one row per client with a status dot, Configure/Remove buttons,
 and a per-row "Run this manually" fallback for cases when auto-configure cannot
 find a CLI.

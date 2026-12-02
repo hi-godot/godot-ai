@@ -60,6 +60,9 @@ nested dependencies. A passing rerun can otherwise validate old code.
 GDScript compile-time preload cache. #944 makes `script_patch` and
 `script_create(overwrite=true)` refresh the specific cached script they write
 using `source_code` and `reload(true)`; inspect `reloaded` / `reload_reason`.
+Those writes and `write_text` of a script also refresh the file's open Script
+Editor tab unless it has unsaved edits; inspect `script_editor` (#1272, see
+[TOOLS.md](TOOLS.md)).
 That targeted refresh is not a general dependency-graph freshness guarantee
 for filesystem writes, external edits, or already-compiled consumers. The
 runner does not recursively reload arbitrary live scripts, which may include

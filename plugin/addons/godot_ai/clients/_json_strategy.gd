@@ -231,7 +231,8 @@ static func _check_status_merged(
 			mismatch["status"] = McpClient.Status.CONFIGURED_MISMATCH
 			mismatch["error_msg"] = _project_override_message([effective_tier], "update or remove", client.display_name, server_name)
 			return mismatch
-		return {"status": McpClient.Status.CONFIGURED, "error_msg": ""}
+		## Keep `env_overrides` from the effective entry (#1321).
+		return details
 	if effective == null:
 		return {"status": McpClient.Status.NOT_CONFIGURED, "error_msg": ""}
 	var disabled_error := _disabled_entry_error(client, loaded.get("tiers", []), server_name, effective, effective_path)
@@ -252,12 +253,25 @@ static func _entry_status_details(
 	if not launch_error.is_empty():
 		return {"status": McpClient.Status.ERROR, "error_msg": launch_error}
 	if verify_entry(client, entry, server_url, launch):
-		return {"status": McpClient.Status.CONFIGURED, "error_msg": ""}
+		return McpClient.configured_details(entry_env_overrides(client, entry))
 	return {
 		"status": McpClient.Status.CONFIGURED_MISMATCH,
 		"error_msg": "",
 		"owned": McpClient.launch_values_mention_godot_ai(McpClient.entry_launch_values(entry)),
 	}
+
+
+## #1321: launch-affecting names in a command entry's user-owned `env` object.
+## A URL entry launches nothing and a missing `env` sets nothing. An `env`
+## that is present but not an object has contents this check cannot read, so
+## it reports the env itself rather than "no overrides".
+static func entry_env_overrides(client: McpClient, entry: Dictionary) -> PackedStringArray:
+	if client.command_shape == McpClient.CommandShape.NONE or not entry.has("env"):
+		return PackedStringArray()
+	var env: Variant = entry["env"]
+	if env is Dictionary:
+		return McpClient.launch_env_overrides(env)
+	return PackedStringArray([McpClient.UNREADABLE_ENV_OVERRIDE])
 
 
 static func remove(
@@ -394,7 +408,9 @@ static func build_url_entry(client: McpClient, server_url: String, existing: Var
 
 
 ## Default verifier for a stored entry. Command entries must match every
-## launch-affecting value exactly; legacy URL or env keys are migration drift.
+## launch-affecting value exactly, except that Windows treats the separators in
+## the launcher command as interchangeable; legacy URL or env keys are
+## migration drift.
 ## For URL clients, assert `entry[entry_url_field] == url` AND every
 ## key in `entry_extra_fields` matches verbatim. Type-pinning for Cline /
 ## Roo / Kilo (`type: "streamable-http"` etc.) falls out of this — pre-fix
@@ -422,12 +438,12 @@ static func verify_entry(
 				if env.has(String(key)):
 					return false
 		if client.command_shape == McpClient.CommandShape.COMMAND_ARRAY:
-			if not _arrays_equal(entry.get("command", null), _launch_argv(launch)):
+			if not _command_arrays_equal(entry.get("command", null), _launch_argv(launch)):
 				return false
 			if entry.has("args"):
 				return false
 		else:
-			if entry.get("command") != launch.get("command"):
+			if not McpClient.commands_equal(entry.get("command"), launch.get("command")):
 				return false
 			if not _arrays_equal(entry.get("args", null), launch.get("args", null)):
 				return false
@@ -502,6 +518,27 @@ static func _arrays_equal(left: Variant, right: Variant) -> bool:
 		if left_array[i] != right_array[i]:
 			return false
 	return true
+
+
+## Array-shaped command entries compare the executable (first element) with the
+## same rule as the flat shape (`McpClient.commands_equal`); the remaining
+## arguments must match exactly so a changed argument still fails verification.
+static func _command_arrays_equal(
+	stored: Variant, expected: Variant, platform: String = OS.get_name()
+) -> bool:
+	if not (stored is Array or stored is PackedStringArray):
+		return false
+	if not (expected is Array or expected is PackedStringArray):
+		return false
+	var stored_items := _array_copy(stored)
+	var expected_items := _array_copy(expected)
+	if stored_items.size() != expected_items.size():
+		return false
+	if stored_items.is_empty():
+		return true
+	if not McpClient.commands_equal(stored_items[0], expected_items[0], platform):
+		return false
+	return _arrays_equal(stored_items.slice(1), expected_items.slice(1))
 
 
 ## Read a config file once and parse the captured text. Returns
