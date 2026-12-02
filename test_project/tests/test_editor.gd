@@ -3512,6 +3512,54 @@ func test_debugger_plugin_log_batch_preserves_details() -> void:
 
 # ----- McpDebuggerPlugin: the mcp channel follows the bound session (#1318) -----
 
+func test_debugger_plugin_second_attach_keeps_the_live_game() -> void:
+	var game_buf := McpGameLogBuffer.new()
+	var plugin := StubSessionPlugin.new(null, game_buf)
+	plugin.begin_game_run()
+	plugin.active_sessions.append(11)
+	plugin._setup_session(11)
+	plugin._capture("mcp:hello", [], 11)
+	assert_eq(plugin.get_game_status().status, "live")
+
+	plugin._setup_session(22)
+	plugin.active_sessions.append(22)
+	assert_eq(plugin.get_game_status().status, "live", "another attach must not interrupt readiness")
+	plugin._capture("mcp:hello", [], 22)
+	plugin._capture("mcp:log_batch", [[["info", "second game"]]], 22)
+	plugin._capture("mcp:log_batch", [[["info", "original game"]]], 11)
+	var entries := game_buf.get_range(0, 10)
+	assert_eq(entries.size(), 1)
+	if entries.size() == 1:
+		assert_eq(entries[0].text, "original game")
+
+
+func test_debugger_plugin_stop_play_binds_the_new_game() -> void:
+	var game_buf := McpGameLogBuffer.new()
+	var plugin := StubSessionPlugin.new(null, game_buf)
+	plugin.active_sessions.append(11)
+	plugin._setup_session(11)
+	plugin.note_editor_play_started()
+	plugin._capture("mcp:hello", [], 11)
+	assert_eq(plugin.get_game_status().status, "live")
+
+	plugin.active_sessions.erase(11)
+	plugin._on_debugger_session_stopped(11)
+	assert_eq(plugin.get_game_status().status, "stopped")
+
+	plugin._setup_session(22)
+	plugin.active_sessions.append(22)
+	plugin.note_editor_play_started()
+	plugin._capture("mcp:hello", [], 11)
+	assert_eq(plugin.get_game_status().status, "launching", "the old game cannot ready the new run")
+	plugin._capture("mcp:hello", [], 22)
+	assert_eq(plugin.get_game_status().status, "live")
+	plugin._capture("mcp:log_batch", [[["info", "new game"]]], 22)
+	var entries := game_buf.get_range(0, 10)
+	assert_eq(entries.size(), 1)
+	if entries.size() == 1:
+		assert_eq(entries[0].text, "new game")
+
+
 func test_debugger_plugin_drops_log_batch_from_a_foreign_session() -> void:
 	var game_buf := McpGameLogBuffer.new()
 	var plugin := McpDebuggerPlugin.new(null, game_buf)
