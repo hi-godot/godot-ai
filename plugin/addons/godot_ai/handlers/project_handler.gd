@@ -231,6 +231,38 @@ func _editor_readiness() -> String:
 	return McpConnection.get_readiness()
 
 
+## Saving before running writes every unsaved open scene to its own path.
+## `scene_save` refuses a scene reached through a filesystem link (#1305), so
+## refuse an autosave that would write one too. The current scene is always
+## checked: unsaved global history (project or editor changes) makes
+## try_autosave() save it even when its own history is clean, and
+## get_unsaved_scenes() does not report that. Returns null when the editor
+## would not save first or no such scene would be saved.
+func _autosave_link_error(
+	unsaved_scenes: PackedStringArray = EditorInterface.get_unsaved_scenes(),
+	current_scene: String = _current_scene_path()
+) -> Variant:
+	var editor_settings := EditorInterface.get_editor_settings()
+	var key := "run/auto_save/save_before_running"
+	if editor_settings != null and editor_settings.has_setting(key) and not bool(editor_settings.get_setting(key)):
+		return null
+	var candidates := PackedStringArray(unsaved_scenes)
+	candidates.append(current_scene)
+	for scene_path: String in candidates:
+		if not scene_path.begins_with("res://"):
+			continue
+		var link_err: Variant = McpPathValidator.link_error(scene_path, "autosave")
+		if link_err != null:
+			link_err.error.message += ". Pass autosave=false to run without saving."
+			return link_err
+	return null
+
+
+static func _current_scene_path() -> String:
+	var root := EditorInterface.get_edited_scene_root()
+	return root.scene_file_path if root != null else ""
+
+
 func run_project(params: Dictionary) -> Dictionary:
 	var mode: String = params.get("mode", "main")
 	var autosave: bool = params.get("autosave", true)
@@ -273,6 +305,10 @@ func run_project(params: Dictionary) -> Dictionary:
 		validation_error = ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Invalid mode '%s' — use 'main', 'current', or 'custom'" % mode)
 	if validation_error != null:
 		return validation_error
+	if autosave:
+		var autosave_link_error: Variant = _autosave_link_error()
+		if autosave_link_error != null:
+			return autosave_link_error
 
 	# play_*_scene internally triggers try_autosave() → _save_scene_with_preview()
 	# which renders a preview thumbnail and calls frame processing. If our

@@ -148,11 +148,26 @@ static func linked_segment(path: String) -> String:
 ## Refuse a write through a filesystem link. The lexical under-root check
 ## cannot see where a link points, so a link to `/tmp` let `res://link/x.txt`
 ## land outside the project.
+##
+## The editor also writes `.uid` and `.import` sidecars beside a file it scans,
+## and FileAccess follows a link there too, so a link planted at a sidecar
+## path would receive that write. Refuse those as well.
 static func _reject_linked_write(path: String) -> String:
 	var linked := linked_segment(path)
 	if linked.is_empty():
+		var dir := DirAccess.open("res://")
+		var normalized := path.replace("\\", "/").simplify_path()
+		for suffix: String in SIDECAR_SUFFIXES:
+			if dir.is_link(normalized + suffix):
+				linked = normalized + suffix
+				break
+	if linked.is_empty():
 		return ""
 	return "Refusing to write through a filesystem link (symlink, junction or reparse point): %s" % linked
+
+
+## Files the editor writes beside a scanned file.
+const SIDECAR_SUFFIXES: Array[String] = [".uid", ".import"]
 
 
 ## Returns "" when `path` is safe to hand to `ResourceLoader.load` / `.exists`.

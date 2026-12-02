@@ -278,29 +278,48 @@ static func resolve_track_prop_context(track_path: String, player: AnimationPlay
 		if parts[index].is_empty():
 			return {"error": "Track path has an empty property segment: '%s'" % track_path}
 
+	# Playback resolves an absolute path from the scene tree root, which in the
+	# editor is the editor's own UI rather than the edited scene.
+	if NodePath(track_path).is_absolute():
+		return {"error": "Track path must be relative to AnimationPlayer.root_node, not absolute: '%s'" % track_path}
 	var root_node: Node = override_root_node
 	if root_node == null:
 		root_node = player_root_node(player)
 	if root_node == null:
-		return {"pass_through": true}
+		return _unresolved_track_context(parts, track_path)
 
 	var target: Object = root_node.get_node_or_null(NodePath(track_path))
 	if target == null:
 		# Target node isn't in the scene yet — authoring-time path. Pass through.
-		return {"pass_through": true}
+		return _unresolved_track_context(parts, track_path)
+	var scene_root := EditorInterface.get_edited_scene_root()
+	if McpScenePath.from_node(target as Node, scene_root).is_empty():
+		return {"error": "Track path '%s' must resolve inside the edited scene" % track_path}
 
 	for index in range(1, parts.size()):
 		var name := StringName(parts[index])
 		var property := _track_property(target, name)
 		if property.is_empty():
 			return {"error": "%s (track path: '%s')" % [PropertyErrors.build_message(target, name), track_path]}
+		var protected_error := _protected_track_property_error(target, property, track_path)
+		if not protected_error.is_empty():
+			return {"error": protected_error}
 		var prop_type: int = property.type
 		if index == parts.size() - 1:
 			return _track_property_context(target, property, prop_type, track_path)
 
 		if prop_type == TYPE_OBJECT or prop_type == TYPE_NIL:
 			var holder: Variant = target.get(name)
+			if holder is Script:
+				return {"error": "Track path '%s' must not reach into a Script resource" % track_path}
 			if holder is Resource:
+				target = holder
+				continue
+			# Playback follows a Node-valued property too (get_indexed), so keep
+			# walking through it and check each later property on its real owner.
+			if holder is Node:
+				if McpScenePath.from_node(holder, scene_root).is_empty():
+					return {"error": "Track path '%s' reaches a node outside the edited scene through '%s'" % [track_path, name]}
 				target = holder
 				continue
 			if holder == null:
@@ -313,10 +332,52 @@ static func resolve_track_prop_context(track_path: String, player: AnimationPlay
 			if component_type != TYPE_NIL:
 				return _track_property_context(target, property, component_type, track_path, prop_type)
 		if not target is Resource:
-			# Retain existing authoring support for uncommon node subpaths.
-			return {"pass_through": true}
+			# Retain existing authoring support for uncommon node subpaths (such
+			# as a key inside a Dictionary property). Playback resolves the rest
+			# with indexed access, which can reach an object through a container
+			# entry; refuse that rather than check each container type.
+			for depth in range(index + 1, parts.size()):
+				var reached: Variant = target.get_indexed(NodePath(":".join(parts.slice(index, depth))))
+				if reached is Object:
+					return {"error": "Track path '%s' must not reach an object through a container entry" % track_path}
+			return _unresolved_track_context(parts.slice(index), track_path)
 		return {"error": "Expected a resource property or a known scalar component after '%s' in track path '%s'" % [name, track_path]}
 	return {"error": "Track path has no writable property: '%s'" % track_path}
+
+
+## Properties a track may never key, because playing the animation in the
+## editor sets them with no undo. Other tools refuse the same properties
+## (`resource_handler.gd` refuses `script` and `resource_path`).
+const _PROTECTED_TRACK_PROPERTIES: Array[StringName] = [&"script"]
+const _PROTECTED_RESOURCE_TRACK_PROPERTIES: Array[StringName] = [
+	&"resource_path", &"resource_name", &"resource_local_to_scene", &"resource_scene_unique_id",
+]
+## A file-hinted property holds a path, and its setter may load whatever that
+## path names (for example `CompressedTexture2D.load_path`).
+const _FILE_PATH_HINTS: Array[int] = [
+	PROPERTY_HINT_FILE, PROPERTY_HINT_DIR, PROPERTY_HINT_GLOBAL_FILE, PROPERTY_HINT_GLOBAL_DIR,
+	PROPERTY_HINT_SAVE_FILE, PROPERTY_HINT_GLOBAL_SAVE_FILE, PROPERTY_HINT_FILE_PATH,
+]
+
+
+## Pass-through for a track whose target cannot be resolved yet. Without an
+## owner to inspect, refuse every protected name, including the resource
+## identity names a resolved Node may legitimately use as script variables.
+static func _unresolved_track_context(parts: PackedStringArray, track_path: String) -> Dictionary:
+	for index in range(1, parts.size()):
+		var segment := StringName(parts[index])
+		if segment in _PROTECTED_TRACK_PROPERTIES or segment in _PROTECTED_RESOURCE_TRACK_PROPERTIES:
+			return {"error": "Property '%s' cannot be animated (track path: '%s')" % [segment, track_path]}
+	return {"pass_through": true}
+
+
+static func _protected_track_property_error(target: Object, property: Dictionary, track_path: String) -> String:
+	var name: StringName = property.name
+	if name in _PROTECTED_TRACK_PROPERTIES or (target is Resource and name in _PROTECTED_RESOURCE_TRACK_PROPERTIES):
+		return "Property '%s' cannot be animated (track path: '%s')" % [name, track_path]
+	if int(property.get("hint", PROPERTY_HINT_NONE)) in _FILE_PATH_HINTS:
+		return "Property '%s' holds a file path and cannot be animated (track path: '%s')" % [name, track_path]
+	return ""
 
 
 static func _track_property(target: Object, name: StringName) -> Dictionary:

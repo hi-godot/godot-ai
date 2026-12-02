@@ -514,7 +514,16 @@ static func _prepare_audio_track(track_path: NodePath, keyframes: Array) -> Dict
 		if not streams.has(stream_path):
 			if not FileAccess.file_exists(stream_path) or not ResourceLoader.exists(stream_path):
 				return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "%s AudioStream not found: %s" % [prefix, stream_path])
-			var stream := ResourceLoader.load(stream_path)
+			# Check the scanned type first: loading runs whatever the file
+			# carries, such as a .tres with a tool script.
+			var file_type := EditorInterface.get_resource_filesystem().get_file_type(stream_path)
+			if file_type.is_empty():
+				return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND,
+					"%s %s is not in the editor's filesystem yet; wait for the scan to finish and retry" % [prefix, stream_path])
+			if not ClassDB.is_parent_class(file_type, "AudioStream"):
+				return ErrorCodes.make(ErrorCodes.WRONG_TYPE,
+					"%s resource at %s is not an AudioStream (got %s)" % [prefix, stream_path, file_type])
+			var stream := ResourceLoader.load(stream_path, "AudioStream")
 			if stream == null:
 				return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "%s could not load AudioStream: %s" % [prefix, stream_path])
 			if not stream is AudioStream:
