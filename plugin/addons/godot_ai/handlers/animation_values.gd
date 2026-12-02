@@ -282,23 +282,16 @@ static func resolve_track_prop_context(track_path: String, player: AnimationPlay
 	# editor is the editor's own UI rather than the edited scene.
 	if NodePath(track_path).is_absolute():
 		return {"error": "Track path must be relative to AnimationPlayer.root_node, not absolute: '%s'" % track_path}
-	# Refuse protected names before the unresolved-target pass-through below,
-	# so a track to a node that does not exist yet cannot store them either.
-	for index in range(1, parts.size()):
-		var segment := StringName(parts[index])
-		if segment in _PROTECTED_TRACK_PROPERTIES or segment in _PROTECTED_RESOURCE_TRACK_PROPERTIES:
-			return {"error": "Property '%s' cannot be animated (track path: '%s')" % [segment, track_path]}
-
 	var root_node: Node = override_root_node
 	if root_node == null:
 		root_node = player_root_node(player)
 	if root_node == null:
-		return {"pass_through": true}
+		return _unresolved_track_context(parts, track_path)
 
 	var target: Object = root_node.get_node_or_null(NodePath(track_path))
 	if target == null:
 		# Target node isn't in the scene yet — authoring-time path. Pass through.
-		return {"pass_through": true}
+		return _unresolved_track_context(parts, track_path)
 	var scene_root := EditorInterface.get_edited_scene_root()
 	if McpScenePath.from_node(target as Node, scene_root).is_empty():
 		return {"error": "Track path '%s' must resolve inside the edited scene" % track_path}
@@ -351,6 +344,17 @@ const _FILE_PATH_HINTS: Array[int] = [
 	PROPERTY_HINT_FILE, PROPERTY_HINT_DIR, PROPERTY_HINT_GLOBAL_FILE, PROPERTY_HINT_GLOBAL_DIR,
 	PROPERTY_HINT_SAVE_FILE, PROPERTY_HINT_GLOBAL_SAVE_FILE, PROPERTY_HINT_FILE_PATH,
 ]
+
+
+## Pass-through for a track whose target cannot be resolved yet. Without an
+## owner to inspect, refuse every protected name, including the resource
+## identity names a resolved Node may legitimately use as script variables.
+static func _unresolved_track_context(parts: PackedStringArray, track_path: String) -> Dictionary:
+	for index in range(1, parts.size()):
+		var segment := StringName(parts[index])
+		if segment in _PROTECTED_TRACK_PROPERTIES or segment in _PROTECTED_RESOURCE_TRACK_PROPERTIES:
+			return {"error": "Property '%s' cannot be animated (track path: '%s')" % [segment, track_path]}
+	return {"pass_through": true}
 
 
 static func _protected_track_property_error(target: Object, property: Dictionary, track_path: String) -> String:

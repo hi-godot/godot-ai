@@ -31,6 +31,12 @@ class ReadOnlyTrackMaterial extends StandardMaterial3D:
 			property.usage |= PROPERTY_USAGE_READ_ONLY
 
 
+## A Node whose script variable shares a name with a Resource identity
+## property; only Resource owners refuse those names.
+class NodeWithResourceName extends Node3D:
+	var resource_name := 0.0
+
+
 func suite_name() -> String:
 	return "animation"
 
@@ -677,6 +683,15 @@ func test_resource_track_invalid_paths_and_values_are_atomic() -> void:
 	if missing.has("data"):
 		assert_eq(clip.get_track_count(), 1)
 		assert_eq(clip.track_get_key_value(0, 0), [1, 0, 0, 1])
+	var named := NodeWithResourceName.new()
+	named.name = "Named"
+	(fixture.targets as Node).add_child(named)
+	var node_variable := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:resource_name",
+		"keyframes": [{"time": 0.0, "value": 0.5}],
+	})
+	assert_true(node_variable.has("data"), "A Node script variable named resource_name stays animatable: %s" % str(node_variable))
 	for spec in [
 		["dynamic_weight", "0.75", 0.75],
 		["cell:x", 2147483647.0, 2147483647],
@@ -1115,21 +1130,33 @@ func test_add_audio_track_checks_the_type_before_loading() -> void:
 	if fixture.is_empty():
 		skip("No scene root — is a scene open?")
 		return
+	# The fixture carries a tool script that counts each load, the shape of
+	# the attack: a .tres whose script runs when it is loaded.
 	var asset := "res://tests/_mcp_test_animation_not_audio_%d.tres" % Time.get_ticks_usec()
-	var save_error := ResourceSaver.save(Animation.new(), asset)
+	var probe := Animation.new()
+	probe.set_script(load("res://tests/mcp_audio_load_probe.gd"))
+	var save_error := ResourceSaver.save(probe, asset)
+	probe = null
 	assert_eq(save_error, OK, "Save the non-audio fixture")
 	if save_error != OK:
 		return
 	EditorInterface.get_resource_filesystem().update_file(asset)
-	assert_false(ResourceLoader.has_cached(asset), "The fixture must start uncached")
+	var counter := &"mcp_audio_load_probe_count"
+	var loads_before := int(Engine.get_meta(counter, 0))
 	var result := _add_audio_track_for(fixture, "Cue", [{"time": 0.5, "stream_path": asset}])
 	assert_is_error(result, ErrorCodes.WRONG_TYPE)
 	if result.has("error"):
 		assert_contains(result.error.message, "Animation")
-	assert_false(ResourceLoader.has_cached(asset), "A refused stream must not be loaded")
+	assert_eq(int(Engine.get_meta(counter, 0)), loads_before, "A refused stream must not be loaded")
 	assert_eq((fixture.animation as Animation).get_track_count(), 0)
+	# Control: an actual load does run the probe, so the assertion above can fail.
+	var loaded := ResourceLoader.load(asset, "", ResourceLoader.CACHE_MODE_IGNORE)
+	assert_true(loaded != null and int(Engine.get_meta(counter, 0)) > loads_before, "The probe must count a real load")
+	loaded = null
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(asset))
 	EditorInterface.get_resource_filesystem().update_file(asset)
+	if Engine.has_meta(counter):
+		Engine.remove_meta(counter)
 
 
 # ─── animation_set_autoplay ──────────────────────────────────────────────────
