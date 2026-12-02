@@ -514,10 +514,11 @@ discovery job itself. Semantic refusals remain `INVALID_PARAMS`, with
 `MUTATION_SCENE_OPEN` or `MUTATION_UID_NOT_AUTHORITATIVE`. A move blocked by
 a literal-path owner returns `MUTATION_PATH_REWRITE_<KIND>` for the first
 blocking reference, and each such entry in `referenced_by[].references` has a
-`via` of the same kind: `EXT_RESOURCE` (`ext_resource` header without the
-target's UID), `RESOURCE_STRING` (other string in a `.tscn`/`.tres`),
-`SCRIPT_LITERAL`, `SHADER_LITERAL`, `RELATIVE_LITERAL`, `BINARY_RESOURCE` or
-`OVERSIZED_BINARY` (dependency records of a binary owner too large to read).
+lowercase `via` naming the same kind: `ext_resource` (`ext_resource` header
+without the target's UID), `resource_string` (other string in a
+`.tscn`/`.tres`), `script_literal`, `shader_literal`, `relative_literal`,
+`binary_resource` or `oversized_binary` (dependency records of a binary owner
+too large to read). The sub-code suffix is the same word in uppercase.
 A mutation path that is itself linked is refused with `INVALID_PARAMS`
 (`MUTATION_LINKED_PATH`), including when `force=true`. Engine metadata, VCS
 internals and the loaded plugin implementation are excluded. Hidden folders and

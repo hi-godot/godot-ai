@@ -543,6 +543,8 @@ func test_mutation_uid_and_path_owner_classification() -> void:
 	var job := Mutation.new()
 	job._deadline = Time.get_ticks_msec() + 25000
 	job._yield_at = Time.get_ticks_usec()
+	## Never yield: a test that suspends at an await fails, whatever the timing.
+	job._budget = 1 << 40
 	var uid_source := "const Target = preload(\"%s\")" % ResourceUID.id_to_text(uid)
 	assert_eq(await job._references("res://owner.gd", uid_source.to_utf8_buffer(), targets), [{"path": path, "kind": "uid"}])
 	var path_source := "const Target = preload(\"%s\")" % path
@@ -559,6 +561,8 @@ func test_mutation_scene_fallback_requires_matching_uid_header() -> void:
 	var job := Mutation.new()
 	job._deadline = Time.get_ticks_msec() + 25000
 	job._yield_at = Time.get_ticks_usec()
+	## Never yield: a test that suspends at an await fails, whatever the timing.
+	job._budget = 1 << 40
 	assert_eq(await job._references("res://owner.tscn", header.to_utf8_buffer(), targets), [{"path": path, "kind": "uid"}])
 	var with_property := header + "\n[node name=\"Root\" type=\"Node\"]\npath = \"%s\"" % path
 	assert_eq(await job._references("res://owner.tscn", with_property.to_utf8_buffer(), targets), [{"path": path, "kind": "path", "via": "resource_string"}])
@@ -575,6 +579,8 @@ func test_mutation_path_hits_name_their_reference_kind() -> void:
 	var job := Mutation.new()
 	job._deadline = Time.get_ticks_msec() + 25000
 	job._yield_at = Time.get_ticks_usec()
+	## Never yield: a test that suspends at an await fails, whatever the timing.
+	job._budget = 1 << 40
 	var bare_header := "[ext_resource type=\"Script\" path=\"%s\" id=\"1\"]" % path
 	assert_eq(await job._references("res://owner.tscn", bare_header.to_utf8_buffer(), targets),
 		[{"path": path, "kind": "path", "via": "ext_resource"}], "a header without the preserved UID")
