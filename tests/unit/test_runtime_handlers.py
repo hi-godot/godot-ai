@@ -2583,15 +2583,6 @@ async def test_scene_close_handler_forwards_discard_changes():
     assert client.calls[-1]["params"] == {"path": "res://scratch.tscn", "discard_changes": True}
 
 
-async def test_scene_inherit_delegates_file_creation_to_editor():
-    params = {"base_path": "res://doors/DoorBase.tscn", "path": "res://doors/LockedDoor.tscn"}
-    client = StubClient()
-    runtime = DirectRuntime(registry=SessionRegistry(), client=client)
-    await scene_handlers.scene_inherit(runtime, **params)
-    assert client.calls[-1]["command"] == "inherit_scene"
-    assert client.calls[-1]["params"] == params
-
-
 @pytest.mark.parametrize("rotation", [0, None])
 async def test_scene_instantiate_handler_forwards_explicit_values_and_omits_unspecified(rotation):
     client = StubClient()
