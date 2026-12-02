@@ -401,6 +401,15 @@ def test_http_app_pins_transport_settings_left_unset(monkeypatch, transport, pat
         assert kwargs["host_origin_protection"] is False
     assert [kwargs["json_response"] for kwargs in seen] == [False, False, True]
 
+    ## A path passed positionally is the caller's; the override must not add a
+    ## conflicting ``path`` keyword, while still pinning the other settings.
+    seen.clear()
+    server.http_app("/custom", transport=transport)
+    [kwargs] = seen
+    assert "path" not in kwargs
+    assert kwargs["stateless_http"] is False
+    assert kwargs["json_response"] is False
+
 
 def test_run_with_reload_ignores_fastmcp_host(monkeypatch):
     """#1316: the reload path binds loopback even with FASTMCP_HOST set."""
