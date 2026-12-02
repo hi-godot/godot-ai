@@ -145,6 +145,9 @@ func test_nested_node_property_requires_a_writable_leaf() -> void:
 	if not writable.has("data"):
 		return
 	assert_eq(writable.data.track_path, path_prefix + "wait_time")
+	var alias := _handler.add_bezier_track(_params(keys, "OwnerTimer:wait_time"))
+	assert_is_error(alias, ErrorCodes.INVALID_PARAMS)
+	assert_eq(_clip.get_track_count(), 1)
 	_player.play("Swing")
 	_player.seek(0.5, true)
 	assert_true(absf(timer.wait_time - 2.0) < 0.01, "the native mixer should update the indirect Timer")

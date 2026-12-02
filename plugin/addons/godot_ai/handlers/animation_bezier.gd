@@ -3,6 +3,7 @@ extends RefCounted
 
 ## Stage native Bézier keys and retain the exact new track for scene undo.
 
+const AnimationValues := preload("res://addons/godot_ai/handlers/animation_values.gd")
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 
 var _animation: Animation
@@ -175,19 +176,40 @@ static func _handle(value: Variant, location: String, incoming: bool) -> Variant
 	return handle
 
 
+## Resolve through Node/Resource-valued properties. Different nodes can reach
+## the same Timer through owner, or the same material through a shared resource.
+static func _destination(root: Node, path: NodePath) -> Array:
+	if root == null or path.get_subname_count() == 0:
+		return []
+	var owner_object: Object = root.get_node_or_null(NodePath(path.get_concatenated_names()))
+	if owner_object == null:
+		return []
+	var members := String(path.get_concatenated_subnames()).split(":")
+	for i in range(members.size() - 1):
+		var child: Variant = owner_object.get(members[i])
+		if not (child is Node or child is Resource) or child is Script:
+			return [owner_object, members.slice(i)]
+		owner_object = child
+	return [owner_object, members.slice(members.size() - 1)]
+
+
 func has_target_track() -> bool:
 	var player := _player.get_ref() as AnimationPlayer
 	var root := player.get_node_or_null(player.root_node) if player != null else null
-	var target := root.get_node_or_null(NodePath(_path.get_concatenated_names())) if root != null else null
+	var target := _destination(root, _path)
 	for index in _animation.get_track_count():
 		if _animation.track_get_type(index) != Animation.TYPE_BEZIER:
 			continue
 		var existing := _animation.track_get_path(index)
 		if existing == _path:
 			return true
-		if target != null and existing.get_concatenated_subnames() == _path.get_concatenated_subnames():
-			if root.get_node_or_null(NodePath(existing.get_concatenated_names())) == target:
-				return true
+		if target.is_empty() or existing.get_subname_count() == 0:
+			continue
+		if existing.get_subname(existing.get_subname_count() - 1) != _path.get_subname(_path.get_subname_count() - 1):
+			continue
+		# Hand-authored tracks can have paths the public authoring tools refuse.
+		if not AnimationValues.resolve_track_prop_context(String(existing), player).has("error") and _destination(root, existing) == target:
+			return true
 	return false
 
 
