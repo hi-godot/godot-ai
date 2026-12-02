@@ -57,7 +57,7 @@ func scan_dependency() -> Dictionary:
 			return _cycle_error()
 		_pending.pop_back()
 		if not ResourceLoader.exists(current):
-			return {}
+			return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Missing scene dependency: %s" % current)
 		for dependency: String in ResourceLoader.get_dependencies(current):
 			# The UID also identifies the target if its registered path was moved.
 			var reference := dependency.get_slice("::", 0)
@@ -362,7 +362,10 @@ static func _place_3d(original: Transform3D, parent: Transform3D, fields: Dictio
 	target.origin = fields.get("position", target.origin)
 	if fields.has("rotation_degrees") or fields.has("scale"):
 		if not _invertible(target.basis.determinant()):
-			return _placement_error()
+			if not fields.has("rotation_degrees") or not fields.has("scale"):
+				return _placement_error()
+			# Both components have replacements, so no authored basis needs decomposing.
+			target.basis = Basis.IDENTITY
 		var rotation := Basis(target.basis.get_rotation_quaternion())
 		var expected_rotation := rotation
 		if fields.has("rotation_degrees"):

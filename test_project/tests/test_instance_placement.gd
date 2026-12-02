@@ -24,6 +24,7 @@ class PlacementPathErrors extends Logger:
 		_mutex.unlock()
 		return seen
 
+var _undo: EditorUndoRedoManager
 var _handler: NodeHandler
 var _root: Node
 var _history: UndoRedo
@@ -49,6 +50,7 @@ func suite_setup(ctx: Dictionary) -> void:
 		skip_suite("Instance placement requires an edited scene")
 		return
 	var undo: EditorUndoRedoManager = ctx.undo_redo
+	_undo = undo
 	_handler = NodeHandler.new(undo)
 	_history = undo.get_history_undo_redo(undo.get_object_history_id(_root))
 	_global_history = undo.get_history_undo_redo(EditorUndoRedoManager.GLOBAL_HISTORY)
@@ -75,7 +77,9 @@ func teardown() -> void:
 		_path_errors = null
 	# Undo only actions from this test, before the runner frees its tracked parent.
 	while _history.get_version() > _before_version:
-		if not _history.undo():
+		var undone := editor_undo(_undo)
+		assert_true(undone, "Remove the placement action before releasing the fixture")
+		if not undone:
 			break
 
 
@@ -151,6 +155,7 @@ func _attach(parent: Node, node: Node, requested_name: String) -> void:
 
 func _parent_2d(scale: Vector2) -> Node2D:
 	var parent := Node2D.new()
+	parent.top_level = true
 	parent.transform = Transform2D(deg_to_rad(37.0), scale, 0.0, Vector2(-12.0, 43.0))
 	_attach(_root, parent, "_McpTestPlacement2D")
 	return parent
@@ -233,10 +238,10 @@ func test_local_2d_placement_preserves_link_and_one_undo_action() -> void:
 	assert_eq(_global_history.get_version(), global_version)
 	if not _assert_one_scene_action():
 		return
-	assert_true(_history.undo(), "One undo should remove the instance")
+	assert_true(editor_undo(_undo), "One undo should remove the instance")
 	assert_eq(_history.get_version(), _before_version)
 	assert_eq(parent.get_child_count(), 0)
-	assert_true(_history.redo(), "One redo should restore the instance")
+	assert_true(editor_redo(_undo), "One redo should restore the instance")
 	assert_eq(parent.get_node_or_null(INSTANCE_NAME), placed)
 	if is_instance_valid(placed) and placed.is_inside_tree():
 		assert_true(placed.transform.is_equal_approx(expected), "Redo restores the placement")
@@ -275,6 +280,27 @@ func test_local_3d_placement_applies_position_rotation_and_scale() -> void:
 	if placed != null:
 		assert_true(placed.transform.is_equal_approx(expected))
 		assert_true(placed.global_transform.is_equal_approx(parent.global_transform * expected))
+
+
+func test_complete_basis_replacement_can_restore_a_flattened_scene() -> void:
+	var source := Node3D.new()
+	source.transform = Transform3D(Basis.from_scale(Vector3(1, 0, 1)), Vector3(3, 5, 7))
+	var path := _save_fixture(source, "Flattened")
+	var placed := _instantiate(_parent_3d(Vector3.ONE), path, {
+		"rotation_degrees": {"x": 0, "y": 0, "z": 0}, "scale": {"x": 1, "y": 1, "z": 1},
+	}) as Node3D
+	assert_true(placed != null)
+	if placed != null:
+		assert_true(placed.transform.is_equal_approx(Transform3D(Basis.IDENTITY, Vector3(3, 5, 7))))
+
+
+func test_missing_dependency_is_reported_before_scene_load() -> void:
+	var missing := _directory.path_join("missing-box.tres")
+	var source := _write_fixture("MissingMesh.tscn",
+		"[gd_scene format=3]\n\n[ext_resource type=\"Mesh\" path=%s id=\"1\"]\n\n" % var_to_str(missing)
+		+ "[node name=\"MissingMesh\" type=\"MeshInstance3D\"]\nmesh = ExtResource(\"1\")\n")
+	var result := _assert_refused(_parent_3d(Vector3.ONE), source, {}, ErrorCodes.RESOURCE_NOT_FOUND)
+	assert_contains(result.get("error", {}).get("message", ""), missing)
 
 
 func test_world_3d_placement_applies_position_rotation_and_scale() -> void:

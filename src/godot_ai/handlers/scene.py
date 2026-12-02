@@ -74,7 +74,12 @@ async def scene_instantiate(
         params["rotation_degrees"] = rotation_degrees
     if scale is not ...:
         params["scale"] = scale
-    return await runtime.send_command("instantiate_scene", params)
+    try:
+        return await runtime.send_command("instantiate_scene", params, timeout=30.0)
+    except TimeoutError as exc:
+        raise TimeoutError(
+            f"{exc}. Check the parent for the new instance before retrying placement."
+        ) from exc
 
 
 async def scene_save(runtime: DirectRuntime) -> dict:
