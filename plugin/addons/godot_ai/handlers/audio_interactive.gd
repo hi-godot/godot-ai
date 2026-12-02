@@ -8,15 +8,10 @@ const MAX_CLIPS := 63 # AudioStreamInteractive's native clip limit.
 
 
 static func create(params: Dictionary, connection: McpConnection) -> Dictionary:
-	var error: Variant = _fields_error(
-		params, ["path", "clips", "initial_clip", "_request_id"], "interactive_create"
-	)
-	if error != null:
-		return error
 	var path: Variant = params.get("path", "")
 	if not path is String:
 		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "path must be a string")
-	error = McpPathValidator.path_error(path, "path", true)
+	var error: Variant = McpPathValidator.path_error(path, "path", true)
 	if error != null:
 		return error
 	if path.get_extension() != "tres" or path.contains("::"):

@@ -49,7 +49,7 @@ func _reject(params: Dictionary, message_fragment: String = "") -> void:
 
 func test_reload_native_score_and_inspect_defaults() -> void:
 	var result := _handler.interactive_create({
-		"path": _score, "clips": _clips(),
+		"path": _score, "clips": _clips(), "_future_metadata": {"client": "test"},
 	})
 	assert_has_key(result, "data")
 	if not result.has("data"):
@@ -103,7 +103,6 @@ func test_inspection_reads_disk_and_preserves_unsaved_resource() -> void:
 
 func test_validate_names_assets_and_destination() -> void:
 	_reject({"clips": []})
-	_reject({"transitions": []}, "unknown field")
 	_reject({"clips": [{"name": "cue", "stream_path": WAV, "next_clip": "cue"}]}, "unknown field")
 	var too_many: Array = []
 	for i in 64:

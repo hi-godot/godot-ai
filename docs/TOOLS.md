@@ -822,7 +822,7 @@ plus `autoplay` for AnimationPlayer. Existing `list` also includes library
 metadata and autoplay alongside its clip details.
 
 
-### Audio bus layouts
+### Interactive music
 
 Use `audio_manage(op="interactive_create")` to save a named playlist as a native
 `AudioStreamInteractive`. Supply a fresh `path` ending in `.tres`, an ordered
@@ -833,6 +833,8 @@ assign the resource with `player_set_stream`, call `play`, then call
 `interactive_switch(player_path, clip="battle")`. The request queues on the
 existing preview playback and reports the previous and requested clips. The
 saved score uses Godot's default transition behavior.
+
+### Audio bus layouts
 
 `audio_manage` exposes native AudioServer buses and effects. Bus/effect edits
 use global editor undo and do not require an open scene. Master cannot be
