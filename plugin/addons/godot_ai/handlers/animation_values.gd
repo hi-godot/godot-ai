@@ -325,8 +325,10 @@ static func resolve_track_prop_context(track_path: String, player: AnimationPlay
 			if component_type != TYPE_NIL:
 				return _track_property_context(target, property, component_type, track_path, prop_type)
 		if not target is Resource:
-			# Retain existing authoring support for uncommon node subpaths.
-			return {"pass_through": true}
+			# Retain existing authoring support for uncommon node subpaths, but
+			# still refuse protected names among the segments left unwalked
+			# (for example `Mesh:owner:script`, which hops through a Node).
+			return _unresolved_track_context(parts.slice(index), track_path)
 		return {"error": "Expected a resource property or a known scalar component after '%s' in track path '%s'" % [name, track_path]}
 	return {"error": "Track path has no writable property: '%s'" % track_path}
 

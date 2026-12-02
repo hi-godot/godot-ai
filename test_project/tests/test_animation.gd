@@ -660,6 +660,8 @@ func test_resource_track_invalid_paths_and_values_are_atomic() -> void:
 		# Refused even when the target does not exist yet.
 		["LaterMesh:script", 1.0, "cannot be animated"],
 		["LaterMesh:material_override:resource_path", "res://other.tres", "cannot be animated"],
+		# Refused after a hop through a Node-valued property too.
+		["Mesh:owner:script", 1.0, "cannot be animated"],
 		# Tracks resolve only inside the edited scene.
 		["/root:process_mode", 0, "not absolute"],
 		["../../..:process_mode", 0, "inside the edited scene"],
