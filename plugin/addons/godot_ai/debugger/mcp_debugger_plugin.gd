@@ -160,11 +160,10 @@ func _has_capture(prefix: String) -> bool:
 	return prefix == CAPTURE_PREFIX
 
 
-## Fires when a debugger session attaches — once for the editor's own
-## self-session at startup, and again each time the user hits Play and a
-## new game subprocess connects. Reset _game_ready so the next capture
-## request waits for the (new) game's mcp:hello beacon before sending,
-## avoiding stale-flag timeouts across Play→Stop→Play cycles.
+## Godot calls this for new session slots and for existing slots on reload.
+## An active binding survives another slot's setup, even at a breakpoint
+## where the bound game sends no activity. Stop and begin_game_run clear
+## the binding so the next run can claim it and report its own readiness.
 ##
 ## Do NOT log here: add_debugger_plugin() triggers this virtual before
 ## plugin.gd's _enter_tree logs "plugin loaded", and ci-reload-test
@@ -172,12 +171,18 @@ func _has_capture(prefix: String) -> bool:
 func _setup_session(session_id: int) -> void:
 	_connect_session_stopped(session_id)
 	_connect_session_break_signals(session_id)
+	if _bound_session_is_active():
+		return
 	if EditorInterface.is_playing_scene() and not _game_run_active:
-		_begin_game_run_tracking(_editor_log_cursor(), true, true, true, true, true)
-	else:
-		_game_ready = false
-		_ready_run_token = -1
+		_begin_game_run_tracking(_editor_log_cursor(), true, true, true, true, true, session_id)
+		return
+	_game_ready = false
+	_ready_run_token = -1
 	_game_session_id = session_id
+
+
+func _bound_session_is_active() -> bool:
+	return _game_session() != null
 
 
 func begin_game_run(editor_log_cursor: int = 0, helper_expected: bool = true) -> void:
