@@ -590,6 +590,7 @@ func _continue_enter_tree_after_update_barrier() -> void:
 
 	_connection.dispatcher = _dispatcher
 	add_child(_connection)
+	_connection.start_scan_tracking()
 	_startup_trace_phase("handlers_registered")
 
 	# Custom tool registry

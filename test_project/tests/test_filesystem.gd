@@ -358,6 +358,151 @@ func test_reimport_rejects_traversal_path() -> void:
 
 # ----- scan_filesystem -----
 
+## Duck-typed stand-in for the EditorFileSystem members scan tracking reads.
+class _FakeScanFilesystem extends RefCounted:
+	signal sources_changed(exist: bool)
+
+	var scanning := false
+	var importing := false
+	var root := RefCounted.new()
+
+	func is_scanning() -> bool:
+		return scanning
+
+	func is_importing() -> bool:
+		return importing
+
+	func get_filesystem() -> RefCounted:
+		return root
+
+
+func test_scan_tracking_observes_until_sources_changed_and_detaches() -> void:
+	## Drives observe_scan() and the real signal wiring. The live editor's
+	## tracker is restored before returning.
+	var live := McpConnection._scan_tracker
+	var efs := _FakeScanFilesystem.new()
+	var conn := McpConnection.new()
+	conn._start_scan_tracking(efs)
+	var before := McpConnection.observe_scan(efs)
+	efs.scanning = true
+	var running := McpConnection.observe_scan(efs)
+	efs.scanning = false
+	var registering := McpConnection.observe_scan(efs)
+	efs.sources_changed.emit(false)
+	var settled := McpConnection.observe_scan(efs)
+	conn.teardown()
+	var listeners := efs.sources_changed.get_connections().size()
+	var cleared := McpConnection._scan_tracker == null
+	McpConnection._scan_tracker = live
+	conn.free()
+	assert_false(before, "an idle filesystem is not held")
+	assert_true(running, "a running scan is held")
+	assert_true(registering, "held after is_scanning() drops, before sources_changed")
+	assert_false(settled, "sources_changed releases the hold")
+	assert_eq(listeners, 0, "teardown disconnects the scan listener")
+	assert_true(cleared, "teardown drops the owned tracker")
+
+
+func test_scan_tracking_ignores_unregistered_tree_connections() -> void:
+	## Test and stub McpConnection nodes added to the scene tree and freed
+	## without teardown() must neither hijack the live tracker nor attach extra
+	## sources_changed listeners to EditorFileSystem.
+	var parent := EditorInterface.get_base_control()
+	if parent == null:
+		skip("No base control available for scene-tree connection test")
+		return
+	var live := McpConnection._scan_tracker
+	var editor_fs := EditorInterface.get_resource_filesystem()
+	var editor_listeners_before := editor_fs.sources_changed.get_connections().size()
+	var efs := _FakeScanFilesystem.new()
+	var owner_conn := McpConnection.new()
+	owner_conn._start_scan_tracking(efs)
+	var active_tracker := McpConnection._scan_tracker
+
+	var stub_conn := McpConnection.new()
+	stub_conn.connect_blocked = true
+	parent.add_child(stub_conn)
+	var editor_listeners_while_mounted := editor_fs.sources_changed.get_connections().size()
+	var tracker_while_mounted := McpConnection._scan_tracker
+	parent.remove_child(stub_conn)
+	stub_conn.free()
+
+	var tracker_after_free := McpConnection._scan_tracker
+	efs.scanning = true
+	var holding_scan := McpConnection.observe_scan(efs)
+	efs.scanning = false
+	var holding_gap := McpConnection.observe_scan(efs)
+	efs.sources_changed.emit(false)
+	var released := not McpConnection.observe_scan(efs)
+	owner_conn.teardown()
+	McpConnection._scan_tracker = live
+	owner_conn.free()
+
+	assert_eq(
+		editor_listeners_while_mounted,
+		editor_listeners_before,
+		"adding a non-plugin connection to the tree must not attach sources_changed",
+	)
+	assert_eq(
+		tracker_while_mounted,
+		active_tracker,
+		"adding a non-plugin connection to the tree must not overwrite _scan_tracker",
+	)
+	assert_eq(
+		tracker_after_free,
+		active_tracker,
+		"freeing a non-plugin connection without teardown must leave _scan_tracker intact",
+	)
+	assert_true(holding_scan, "live tracker still observes scan start")
+	assert_true(holding_gap, "live tracker still holds post-scan gap")
+	assert_true(released, "live tracker still releases on sources_changed")
+
+
+func test_scan_tracking_predelete_clears_owned_tracker_without_teardown() -> void:
+	var live := McpConnection._scan_tracker
+	var efs := _FakeScanFilesystem.new()
+	var conn := McpConnection.new()
+	conn._start_scan_tracking(efs)
+	conn.free()
+	var cleared := McpConnection._scan_tracker == null
+	var listeners := efs.sources_changed.get_connections().size()
+	McpConnection._scan_tracker = live
+	assert_true(cleared, "freeing a tracking connection without teardown clears _scan_tracker")
+	assert_eq(listeners, 0, "freeing a tracking connection disconnects its scan listener")
+
+
+func test_scan_tracker_holds_scan_that_ran_between_observations() -> void:
+	var tracker := McpConnection.ScanSettleTracker.new(1)
+	assert_true(tracker.is_holding(false, false, 2, 0), "new root without sources_changed is held")
+	tracker.note_sources_changed(false, 2)
+	assert_false(tracker.is_holding(false, false, 2, 1))
+
+
+func test_scan_tracker_older_completion_keeps_newer_scan_held() -> void:
+	var tracker := McpConnection.ScanSettleTracker.new(1)
+	tracker.note_sources_changed(true, 1)
+	assert_true(tracker.is_holding(false, false, 1, 0), "newer scan still running at older completion")
+	tracker.note_sources_changed(false, 1)
+	tracker.note_requested()
+	tracker.note_sources_changed(false, 1)
+	assert_true(tracker.is_holding(false, false, 1, 1), "older completion cannot release a requested scan")
+	tracker.note_request_accepted()
+	assert_false(tracker.is_holding(false, false, 1, 2))
+
+
+func test_scan_tracker_fails_open_only_after_continuous_idle() -> void:
+	var bound := McpConnection.ScanSettleTracker.FAIL_OPEN_MSEC
+	var tracker := McpConnection.ScanSettleTracker.new(1)
+	tracker.note_requested()
+	assert_true(tracker.is_holding(true, false, 1, 0))
+	assert_true(tracker.is_holding(false, false, 1, 10))
+	assert_true(tracker.is_holding(false, true, 1, 10 + bound), "importing restarts the bound")
+	assert_true(tracker.is_holding(false, false, 1, 20 + bound))
+	assert_true(tracker.is_holding(false, false, 1, 19 + 2 * bound))
+	assert_false(tracker.is_holding(false, false, 1, 20 + 2 * bound), "bound reached")
+	assert_false(tracker.is_holding(false, false, 1, 21 + 2 * bound), "stays released")
+
+
 func test_scan_filesystem_sync_shape_and_coalesces_when_latch_set() -> void:
 	## The test handler has no _connection, so scan_filesystem takes the
 	## synchronous fallback. Pre-set the single-flight latch so the fallback
