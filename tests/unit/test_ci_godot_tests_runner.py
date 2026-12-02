@@ -95,15 +95,26 @@ def _tool_result(request_id: Any, content: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _discoverable_suite_names(tests_dir: Path) -> list[str]:
+    """Suites the plugin would find: recursive, minus hidden and .gdignore trees."""
+    names = []
+    for path in tests_dir.rglob("test_*.gd"):
+        relative = path.relative_to(tests_dir)
+        if any(part.startswith(".") for part in relative.parts):
+            continue
+        if any((tests_dir / parent / ".gdignore").exists() for parent in relative.parents[:-1]):
+            continue
+        names.append(path.stem.removeprefix("test_"))
+    return sorted(names)
+
+
 def _handler(
     state: _RunnerState,
     project_path: Path,
     response_shape: str,
     runner_name: str = "ci-godot-tests",
 ) -> type[BaseHTTPRequestHandler]:
-    suite_names = sorted(
-        path.stem.removeprefix("test_") for path in project_path.glob("tests/test_*.gd")
-    )
+    suite_names = _discoverable_suite_names(project_path / "tests")
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"

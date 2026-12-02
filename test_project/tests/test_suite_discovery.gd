@@ -51,6 +51,32 @@ func test_skips_hidden_and_gdignored_directories() -> void:
 	)
 
 
+func test_does_not_follow_directory_links() -> void:
+	_write_suite("feature/test_feature.gd", "feature")
+	var dir := DirAccess.open(_root)
+	if dir.create_link(ProjectSettings.globalize_path(_root), "feature/loop") != OK:
+		skip("cannot create a directory link here (Windows needs a privilege for it)")
+		return
+	assert_eq(
+		TestHandlerScript.collect_suite_paths(_root),
+		PackedStringArray(["feature/test_feature.gd"]),
+		"a link back to the root is not walked",
+	)
+
+
+func test_walk_runs_the_checkpoint_per_directory() -> void:
+	## No test_*.gd at all, so only the walk itself can reach a checkpoint.
+	_write_file("a/b/helper.gd", "extends RefCounted\n")
+	var calls := [0]
+	var pause_on_third := func(_run_state: Dictionary) -> int:
+		calls[0] += 1
+		return McpConnection.ServiceStatus.PAUSED if calls[0] == 3 else McpConnection.ServiceStatus.SERVICED
+	var handler := TestHandlerScript.new(null, null)
+	var discovery: Dictionary = handler._discover_suites(pause_on_third, 0, {}, _root)
+	assert_eq(discovery["outcome"], "paused", "an abort inside the walk is terminal")
+	assert_eq(calls[0], 3, "one checkpoint each for the root, a and a/b")
+
+
 func test_discovers_and_instantiates_nested_suites() -> void:
 	_write_suite("test_top.gd", "top")
 	_write_suite("auth/login/test_login.gd", "login")
@@ -134,7 +160,7 @@ static func _remove_tree(path: String) -> void:
 	var entry := dir.get_next()
 	while not entry.is_empty():
 		var child := path.path_join(entry)
-		if dir.current_is_dir():
+		if dir.current_is_dir() and not dir.is_link(child):
 			_remove_tree(child)
 		else:
 			DirAccess.remove_absolute(child)

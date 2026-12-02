@@ -38,9 +38,10 @@ That's the whole loop.
   every subdirectory, so a test tree can mirror a feature-based source layout
   (`res://tests/auth/login/test_login.gd`).
 - Hidden directories and any directory containing a `.gdignore` file are
-  skipped with everything below them. Fixture scripts named `test_*.gd` belong
-  in such a directory; Godot also does not import resources in a `.gdignore`
-  directory, so keep fixtures your tests load (scenes, `.tres`) elsewhere.
+  skipped with everything below them, and links to directories are not
+  followed. Fixture scripts named `test_*.gd` belong in a `.gdignore`
+  directory; Godot also does not import resources there, so keep fixtures your
+  tests load (scenes, `.tres`) elsewhere.
 - Filename must match `test_*.gd`; the script must extend `McpTestSuite` and
   be instantiable.
 - A file that fails to load (parse error, duplicate method, wrong base class)

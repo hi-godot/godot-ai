@@ -313,7 +313,9 @@ func get_test_results(params: Dictionary) -> Dictionary:
 ##
 ## Walks `root` recursively (#1233) so a test tree can mirror a feature-based
 ## source layout. Hidden directories and directories holding a `.gdignore`
-## are skipped. Errors name the script by its path relative to `root`. Two
+## are skipped, and directory links are not followed. Errors name the script
+## by its path relative to `root`. The walk runs the same checkpoint once per
+## directory, so a large tree cannot starve the heartbeat either. Two
 ## suites with the same suite_name() would make the `suite=` filter
 ## ambiguous, so the later path (in sorted order) is refused with an error
 ## naming both files. `root` is a parameter only so the discovery suite can
@@ -333,8 +335,16 @@ func _discover_suites(
 			"outcome": "",
 		}
 
+	var rel_paths := PackedStringArray()
+	var walk_stop := _collect_suite_paths_into(
+		root, "", rel_paths, _discovery_checkpoint.bind(service_cb, deadline_ticks_ms, run_state)
+	)
+	if not walk_stop.is_empty():
+		return {"suites": suites, "errors": errors, "outcome": walk_stop}
+	rel_paths.sort()
+
 	var owner_by_name := {}
-	for rel_path in collect_suite_paths(root):
+	for rel_path in rel_paths:
 		var stop := _discovery_checkpoint(service_cb, deadline_ticks_ms, run_state)
 		if not stop.is_empty():
 			return {"suites": suites, "errors": errors, "outcome": stop}
@@ -382,7 +392,8 @@ func _discover_suites(
 ## Every `test_*.gd` under `root`, as sorted paths relative to it (a
 ## top-level suite stays a bare file name). Skips hidden directories and any
 ## directory containing `.gdignore`, so fixture trees are never loaded as
-## suites. Static + pure so it can be pinned without loading any script.
+## suites, and directory links, so a link to an ancestor cannot loop.
+## Static + pure so it can be pinned without loading any script.
 static func collect_suite_paths(root: String) -> PackedStringArray:
 	var out := PackedStringArray()
 	_collect_suite_paths_into(root, "", out)
@@ -390,10 +401,18 @@ static func collect_suite_paths(root: String) -> PackedStringArray:
 	return out
 
 
-static func _collect_suite_paths_into(root: String, rel_dir: String, out: PackedStringArray) -> void:
+## Appends to `out` and returns "" when the walk completed, or the first
+## non-empty outcome of `checkpoint` (called before each directory is listed).
+static func _collect_suite_paths_into(
+	root: String, rel_dir: String, out: PackedStringArray, checkpoint: Callable = Callable()
+) -> String:
+	if checkpoint.is_valid():
+		var stop: String = checkpoint.call()
+		if not stop.is_empty():
+			return stop
 	var dir := DirAccess.open(root.path_join(rel_dir) if not rel_dir.is_empty() else root)
 	if dir == null:
-		return
+		return ""
 	dir.include_hidden = false
 	var subdirs := PackedStringArray()
 	dir.list_dir_begin()
@@ -401,14 +420,22 @@ static func _collect_suite_paths_into(root: String, rel_dir: String, out: Packed
 	while not entry.is_empty():
 		var rel := rel_dir.path_join(entry) if not rel_dir.is_empty() else entry
 		if dir.current_is_dir():
-			if not entry.begins_with(".") and not FileAccess.file_exists(root.path_join(rel).path_join(".gdignore")):
+			var sub_path := root.path_join(rel)
+			if (
+				not entry.begins_with(".")
+				and not dir.is_link(sub_path)
+				and not FileAccess.file_exists(sub_path.path_join(".gdignore"))
+			):
 				subdirs.append(rel)
 		elif entry.begins_with("test_") and entry.ends_with(".gd"):
 			out.append(rel)
 		entry = dir.get_next()
 	dir.list_dir_end()
 	for sub in subdirs:
-		_collect_suite_paths_into(root, sub, out)
+		var stop := _collect_suite_paths_into(root, sub, out, checkpoint)
+		if not stop.is_empty():
+			return stop
+	return ""
 
 
 ## Discovery-phase twin of McpTestRunner._checkpoint. Both delegate to the
