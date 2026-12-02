@@ -193,21 +193,25 @@ func test_refuses_non_scalar_unresolved_absolute_and_read_only_targets() -> void
 
 
 func test_refuses_invalid_numeric_keys_handles_and_native_time_collisions() -> void:
-	for key in [
+	var invalid_keys := [
 		{"time": -1.0, "value": 1.0},
 		{"time": true, "value": 1.0},
 		{"time": INF, "value": 1.0},
-		{"time": 1e40, "value": 1.0},
 		{"time": 0.0, "value": "1"},
 		{"time": 0.0, "value": NAN},
-		{"time": 0.0, "value": 1e40},
 		{"time": 0.0, "value": 1.0, "in_handle": [0.1, 0.0]},
 		{"time": 0.0, "value": 1.0, "out_handle": [-0.1, 0.0]},
-		{"time": 0.0, "value": 1.0, "in_handle": [0.0, 1e40]},
 		{"time": 0.0, "value": 1.0, "out_handle": [0.0]},
 		{"time": 0.0, "value": 1.0, "out_handle": "0,0"},
 		{"time": 0.0, "value": 1.0, "transition": 1},
-	]:
+	]
+	if not OS.has_feature("double"):
+		invalid_keys.append_array([
+			{"time": 1e40, "value": 1.0},
+			{"time": 0.0, "value": 1e40},
+			{"time": 0.0, "value": 1.0, "in_handle": [0.0, 1e40]},
+		])
+	for key in invalid_keys:
 		assert_is_error(_handler.add_bezier_track(_params([key])), ErrorCodes.VALUE_OUT_OF_RANGE, str(key))
 	assert_is_error(_handler.add_bezier_track(_params([{"time": 0}])), ErrorCodes.MISSING_REQUIRED_PARAM)
 	assert_is_error(_handler.add_bezier_track(_params([])), ErrorCodes.WRONG_TYPE)
@@ -222,9 +226,10 @@ func test_refuses_invalid_numeric_keys_handles_and_native_time_collisions() -> v
 
 
 func test_refuses_control_points_that_overflow_native_segments() -> void:
+	var large := 1e308 if OS.has_feature("double") else 3e38
 	for keys in [
-		[{"time": 0, "value": 3e38, "out_handle": [0.3, 3e38]}, {"time": 1, "value": 0.0}],
-		[{"time": 0, "value": 0.0}, {"time": 1, "value": -3e38, "in_handle": [-0.3, -3e38]}],
+		[{"time": 0, "value": large, "out_handle": [0.3, large]}, {"time": 1, "value": 0.0}],
+		[{"time": 0, "value": 0.0}, {"time": 1, "value": -large, "in_handle": [-0.3, -large]}],
 	]:
 		var result := _handler.add_bezier_track(_params(keys))
 		assert_is_error(result, ErrorCodes.VALUE_OUT_OF_RANGE)
