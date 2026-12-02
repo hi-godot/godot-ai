@@ -20,6 +20,7 @@ import pytest
 
 from godot_ai import __version__, orphan_reaper
 from godot_ai.attach import ensure as ensure_module
+from godot_ai.attach._tls import LOOPBACK_TLS
 from godot_ai.attach.ensure import (
     MAX_STATUS_RESPONSE_BYTES,
     AdvisoryFileLock,
@@ -46,6 +47,9 @@ from godot_ai.transport.capability import CapabilityRecord
 from tests.conftest import TEST_TRANSPORT_CAPABILITIES
 
 _HTTPX_ASYNC_CLIENT = httpx.AsyncClient
+# The backend's fixed loopback port and the probe's success status.
+ATTACH_PORT = 8000
+HTTP_OK = 200
 TEST_CAPABILITY_RECORD = CapabilityRecord(
     TEST_TRANSPORT_CAPABILITIES.http,
     TEST_TRANSPORT_CAPABILITIES.websocket,
@@ -614,6 +618,26 @@ async def test_probe_backend_accepts_valid_status_and_rejects_malformed_brand(
     with pytest.raises(AttachStartupError) as malformed:
         await probe_backend(8000)
     assert malformed.value.code == "NEW_CLIENT_SESSION_REQUIRED"
+
+
+async def test_probe_backend_uses_the_shared_tls_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_probe_response(
+        monkeypatch, response=httpx.Response(HTTP_OK, json=status_payload())
+    )
+    client_factory = ensure_module.httpx.AsyncClient
+    verify_arguments: list[object] = []
+
+    def recording_factory(**kwargs):
+        verify_arguments.append(kwargs.get("verify"))
+        return client_factory(**kwargs)
+
+    monkeypatch.setattr(ensure_module.httpx, "AsyncClient", recording_factory)
+
+    assert await probe_backend(ATTACH_PORT) is not None
+    assert len(verify_arguments) == 1
+    assert verify_arguments[0] is LOOPBACK_TLS
 
 
 async def test_probe_retries_once_only_when_the_atomic_record_rotates(monkeypatch) -> None:
