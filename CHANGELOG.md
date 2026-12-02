@@ -18,6 +18,16 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
 ### Fixed
 
+- When the editor-launched `uvx` launcher dies before the server starts (an
+  interpreter uv will not use, a dependency with no wheel under `--no-build`,
+  a proxy or cache failure), the dock and editor log can now show its first
+  meaningful line, for example
+  `Launcher reported: error: Failed to build pyyaml==6.0.3`, instead of only
+  `not_alive` capture attempts. The plugin finds it by re-running the same
+  launcher once with `--version`, bounded to 10 seconds; the line appears
+  only when that re-run also fails and prints something. The server's own
+  spawn, output and lifetime are unchanged
+  ([#1165](https://github.com/hi-godot/godot-ai/issues/1165)).
 - `filesystem_manage` move, rename and remove refusals now say which check
   refused. They still return `INVALID_PARAMS`, and `error.data.sub_code` now
   names the refusal, for example `MUTATION_DESTINATION_EXISTS`,
@@ -134,8 +144,8 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 ### Changed
 
 - Update the reviewed runtime dependency set to FastMCP/FastMCP-slim 4.2.6,
-  httpx 0.29.0, httpx2/httpcore2 2.16.2, AnyIO 4.16.0 and Pydantic 2.14.4,
-  with a new dependency upload cutoff.
+  httpx 0.29.0, httpx2/httpcore2 2.16.2, AnyIO 4.16.0, Pydantic 2.14.4 and
+  Uvicorn 0.55.0, with a new dependency upload cutoff.
 
 ## 4.4.2 (2026-11-16)
 

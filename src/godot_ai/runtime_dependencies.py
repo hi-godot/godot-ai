@@ -18,7 +18,7 @@ RUNTIME_DEPENDENCIES = {
     "pydantic": "2.14.4",
     "sniffio": "1.3.1",
     "starlette": "1.10.0",
-    "uvicorn": "0.54.0",
+    "uvicorn": "0.55.0",
     "websockets": "17.4",
 }
 
