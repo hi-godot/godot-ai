@@ -787,7 +787,7 @@ func _build_type_text_events(params: Dictionary) -> Dictionary:
 		elif cp == 9:  # '\t'
 			_append_key_tap(events, KEY_TAB, 0, false)
 			typed_count += 1
-		elif cp < 32 or cp == 127 or (cp >= 0xD800 and cp <= 0xDFFF):
+		elif cp < 32 or cp == 127 or (cp >= 0x80 and cp <= 0x9F) or (cp >= 0xD800 and cp <= 0xDFFF):
 			return {"reply": {"sent": false, "error": "Unsupported control character U+%04X in text" % cp}}
 		else:
 			var kc := _keycode_for_codepoint(cp)

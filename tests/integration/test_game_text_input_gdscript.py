@@ -161,6 +161,8 @@ func _run_checks() -> void:
 	_check(not bool(bad_empty.reply.get("sent", true)), "empty text must fail")
 	var bad_ctrl: Dictionary = helper._build_type_text_events({"text": "a\\u0007b"})
 	_check(not bool(bad_ctrl.reply.get("sent", true)), "control char must fail")
+	var bad_c1: Dictionary = helper._build_type_text_events({"text": "a\\u0085b"})
+	_check(not bool(bad_c1.reply.get("sent", true)), "C1 control char must fail")
 	var bad_key: Dictionary = helper._build_key_event({"key": "NotARealKey", "unicode": 97})
 	_check(not bool(bad_key.reply.get("sent", true)), "unknown key must fail even with unicode")
 	var bad_uni: Dictionary = helper._build_key_event({"key": "A", "unicode": "ab"})
