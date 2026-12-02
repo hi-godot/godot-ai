@@ -199,6 +199,9 @@ func test_yaml_reports_block_and_flow_env() -> void:
 		["    env: {FOO: bar, # note\n      PYTHONPATH: /x}\n", [McpClient.UNREADABLE_ENV_OVERRIDE]],
 		["    env: {FOO: bar,\n      # note\n      PYTHONPATH: /x}\n", [McpClient.UNREADABLE_ENV_OVERRIDE]],
 		["    env: {FOO: \"a #b\",\n      UV_INDEX_URL: x}\n", ["UV_INDEX_URL"]],
+		## A quoted value that wraps lines keeps its quote state, so a comment
+		## after it on the next line is still seen.
+		["    env: {FOO: \"hello\n      world\", # note\n      PYTHONPATH: /x}\n", [McpClient.UNREADABLE_ENV_OVERRIDE]],
 		["    env: {\"PYTH\\u004fNPATH\": /x}\n", [McpClient.UNREADABLE_ENV_OVERRIDE]],
 	]
 	for case in cases:
