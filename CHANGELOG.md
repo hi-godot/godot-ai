@@ -48,6 +48,17 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   - `animation_manage(op="add_audio_track")` checks a stream's type from the
     editor's filesystem before loading it, so a resource that is not an
     `AudioStream` is refused without being loaded.
+  - A `FASTMCP_HOST` variable left in the environment, for example by
+    another FastMCP project, no longer moves the HTTP server off loopback.
+    The server now passes its bind host explicitly: `127.0.0.1`, or the
+    wider bind that `--allow-host` asks for. It also pins the FastMCP
+    transport settings that `FASTMCP_STREAMABLE_HTTP_PATH`,
+    `FASTMCP_SSE_PATH`, `FASTMCP_STATELESS_HTTP`, `FASTMCP_JSON_RESPONSE` and
+    `FASTMCP_HTTP_HOST_ORIGIN_PROTECTION` could change. Without
+    `--allow-host`, HTTP requests must also come from a loopback address
+    (127.0.0.0/8, `::1` or IPv4-mapped loopback); other peers get 403.
+    `--allow-host` remains the way to reach the server from the LAN
+    ([#1316](https://github.com/hi-godot/godot-ai/issues/1316)).
 
 - Long-running `godot-ai attach` bridges no longer grow in memory while idle.
   On Windows they reached about 0.85 GiB each. The heartbeat, readiness probe

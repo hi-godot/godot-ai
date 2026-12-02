@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import fastmcp
 import uvicorn
 from fastmcp import FastMCP
 from fastmcp.tools import Tool
@@ -118,7 +117,11 @@ from godot_ai.transport.capability import (
     validate_launch_capabilities,
     write_capabilities,
 )
-from godot_ai.transport.origin_guard import IPNetwork, LocalhostOnlyHTTPMiddleware
+from godot_ai.transport.origin_guard import (
+    DEFAULT_HTTP_BIND_HOST,
+    IPNetwork,
+    LocalhostOnlyHTTPMiddleware,
+)
 from godot_ai.transport.security import BoundedHTTPMiddleware, CapabilityAuthMiddleware
 from godot_ai.transport.websocket import GodotWebSocketServer
 
@@ -141,6 +144,33 @@ class AppContext:
     leases: LeaseRegistry
 
 
+## #1316: FastMCP reads these HTTP transport settings from ``FASTMCP_*``
+## environment variables whenever a caller leaves them unset. Each one changes
+## how our transport behaves, so the server passes them explicitly:
+## - ``path``: ``BoundedHTTPMiddleware`` applies the MCP session cap to
+##   ``/mcp`` only, and every client entry and the attach bridge expect it
+##   (``FASTMCP_STREAMABLE_HTTP_PATH`` / ``FASTMCP_SSE_PATH``).
+## - ``stateless_http``: sessionless MCP cannot deliver out-of-request catalog
+##   notifications or session tracking (``FASTMCP_STATELESS_HTTP``).
+## - ``json_response``: changes the response framing (``FASTMCP_JSON_RESPONSE``).
+## - ``host_origin_protection``: ``LocalhostOnlyHTTPMiddleware`` is the Host
+##   and Origin authority; FastMCP's own guard would refuse the LAN Host
+##   headers ``--allow-host`` admits (``FASTMCP_HTTP_HOST_ORIGIN_PROTECTION``).
+## The bind host is pinned separately by ``origin_guard.http_bind_host``.
+_PINNED_HTTP_PATHS = {"sse": "/sse"}
+_DEFAULT_MCP_HTTP_PATH = "/mcp"
+
+
+def pinned_http_transport_kwargs(transport: str) -> dict[str, Any]:
+    """HTTP transport options the server never leaves to ``FASTMCP_*`` env vars."""
+    return {
+        "path": _PINNED_HTTP_PATHS.get(transport, _DEFAULT_MCP_HTTP_PATH),
+        "json_response": False,
+        "stateless_http": False,
+        "host_origin_protection": False,
+    }
+
+
 class GodotAIFastMCP(FastMCP):
     """FastMCP server with Godot AI's ASGI diagnostics for HTTP transports."""
 
@@ -154,8 +184,16 @@ class GodotAIFastMCP(FastMCP):
         return [tool for tool in tools if tool.name not in hidden]
 
     def http_app(self, *args: Any, **kwargs: Any):
-        app = super().http_app(*args, **kwargs)
         transport = kwargs.get("transport", "http")
+        ## #1316: anything the caller leaves unset would otherwise fall back to
+        ## a ``FASTMCP_*`` environment variable. Explicit caller values win.
+        pinned = pinned_http_transport_kwargs(transport)
+        if args:
+            pinned.pop("path")
+        for key, value in pinned.items():
+            if kwargs.get(key) is None:
+                kwargs[key] = value
+        app = super().http_app(*args, **kwargs)
         if transport in ("http", "streamable-http"):
             app = StaleMcpSessionDiagnosticMiddleware(app)
         app = BoundedHTTPMiddleware(app)
@@ -480,7 +518,9 @@ def listener_probe_host(
         if any(isinstance(net, ipaddress.IPv4Network) for net in allow_host_networks):
             return "127.0.0.1"
         return "::1"
-    host = (configured_host if configured_host is not None else fastmcp.settings.host).strip()
+    ## #1316: the bind never follows ``fastmcp.settings.host`` (FASTMCP_HOST),
+    ## so neither does the probe.
+    host = (configured_host if configured_host is not None else DEFAULT_HTTP_BIND_HOST).strip()
     if ":" in host:
         return "::1"
     return "127.0.0.1"
