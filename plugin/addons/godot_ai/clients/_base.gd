@@ -773,6 +773,22 @@ static func launch_values_mention_godot_ai(values: PackedStringArray) -> bool:
 	return false
 
 
+## Whether a stored launcher command matches the expected one, for every
+## strategy that reads `command` back from a config file. Windows accepts `/`
+## and `\` interchangeably and other tooling may rewrite one as the other, so
+## separators are unified there. Elsewhere a backslash is a legal filename
+## character and the comparison is exact. Launch arguments are never
+## normalized. `platform` is injectable so tests cover both rules on any OS.
+static func commands_equal(
+	stored: Variant, expected: Variant, platform: String = OS.get_name()
+) -> bool:
+	if not (stored is String and expected is String):
+		return false
+	if platform != "Windows":
+		return stored == expected
+	return stored.replace("\\", "/") == expected.replace("\\", "/")
+
+
 ## The launch-bearing fields of an entry, one value each, for the check
 ## above. The entry sits under our server name, so the name itself must not
 ## count.

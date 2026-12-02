@@ -60,7 +60,10 @@ system install). A disabled telemetry preference renders as
 `--disable-telemetry` on the attach argv — the env-injection path that covers
 plugin-spawned servers never runs for a client-spawned bridge or its backend
 (see docs/TELEMETRY.md). Package pins, command paths, ports, exclusions,
-telemetry, and required uv options are verified as launch drift. After an
+telemetry, and required uv options are verified as launch drift. In config
+files read back by the plugin, Windows treats `/` and `\` in the launcher
+command as the same; other platforms compare it exactly, and arguments are
+always compared exactly. After an
 update restarts the editor and the live tree verifies, the plugin repins
 configured clients automatically when exact old-launch readback matches. **Configure all** is manual
 remediation when that repin reports drift or failure, and remains the explicit

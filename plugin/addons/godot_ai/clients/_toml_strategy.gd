@@ -179,7 +179,9 @@ static func check_status_details(
 		var args_value := _decode_toml_string_array(_item_value(by_key["args"]))
 		if not bool(command_value.get("ok", false)) or not bool(args_value.get("ok", false)):
 			return mismatch
-		if str(command_value.get("value", "")) != str(launch.get("command", "")):
+		if not McpClient.commands_equal(
+			str(command_value.get("value", "")), str(launch.get("command", ""))
+		):
 			return mismatch
 		if not _string_arrays_equal(args_value.get("value", []), launch.get("args", [])):
 			return mismatch
