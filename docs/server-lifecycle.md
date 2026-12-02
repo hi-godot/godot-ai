@@ -128,6 +128,38 @@ server that holds `READY` for 60 seconds earns a fresh budget on its next loss.
 A failed recovery probe can leave the lifecycle blocked immediately; the five
 delays limit repeated disconnects, not retries of a single failed probe.
 
+The same budget bounds a start probe whose occupant is unproven: a
+godot-ai capability record names the port, yet the status probe through it did
+not complete, or a Windows listener table could not be read. The record proves
+nothing about who holds the port. The occupant may be a peer server slow to
+answer, one whose listener died, or an unrelated process behind a stale
+record, and nothing tells them apart. So the block keeps its probed reason,
+is re-probed on the five delays instead of blocking at once, and after the
+last attempt stays `BLOCKED` until the user frees the port or the occupant
+answers and clicks Restart. That evidence never makes the occupant
+replaceable, and an owned endpoint keeps its process grant through the
+re-probe, with every attempt re-checking the same identity. A foreign occupant
+that answers, a pre-v4 server, and an incompatible version still block at
+once.
+
+A backend whose HTTP listener is closed by the event loop after an accept
+failure (Windows reports `WinError 64` and the proactor stops accepting)
+shuts itself down, releasing both ports and its capability record so the
+next editor or bridge can start a fresh one. Two independent triggers share
+one exit: the loop's exception handler for the accept-failure report, and a
+listener probe that connects to the HTTP port on the listener's loopback
+address family (`::1` for IPv6-only binds, `127.0.0.1` otherwise) every poll
+interval. The probe arms after one successful connect, stops once an ordinary
+server shutdown begins so listener closure during request draining cannot force
+an early exit, and requires `PROBE_FAILURE_THRESHOLD` consecutive failed polls
+to request shutdown, so a single slow poll under load cannot kill a healthy
+server. The process sends itself `SIGINT` once.
+
+Only the CLI's non-reload HTTP transports arm these triggers
+(`create_server(exit_on_listener_loss=True)`), because the signal ends the
+whole process. In-process tests, embedding hosts, and `--reload` leave them
+off. The lifespan restores the previous loop exception handler on exit.
+
 Startup effects are `PROBE`, `LAUNCH`, and `PROVE`; control effects are
 `REPLACE` and `STOP`. Every effect carries the active episode ID. Completion
 for an older or cancelled episode is discarded, so a late worker cannot revive
@@ -159,9 +191,10 @@ in `BLOCKED`.
 Status probes share a three-second deadline during normal startup, recovery,
 and post-update adoption. The former 800 ms normal-start window could reject
 a healthy backend whose authenticated status took over a second. This gives
-slow responses a finite settling window; it does not retry a failed probe or
-eliminate concurrent-launch races. An unanswered bound endpoint can still
-leave startup blocked when that deadline expires.
+slow responses a finite settling window; it does not retry a failed probe on
+its own (an occupant left unproven joins the endpoint budget described above)
+or eliminate concurrent-launch races. An unanswered port with no record can
+still leave startup blocked when that deadline expires.
 
 1. Read the private per-port capability record.
 2. Probe `/godot-ai/status` with its HTTP bearer and enforce the 8 KiB response

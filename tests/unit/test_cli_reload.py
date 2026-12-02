@@ -510,3 +510,40 @@ def test_windows_ipv6_rejection_reaches_startup_report(monkeypatch, transport, r
     assert len(reported) == 1
     assert isinstance(reported[0], ValueError)
     assert "#1072" in str(reported[0])
+
+
+@pytest.mark.parametrize("transport", ["streamable-http", "sse"])
+def test_main_arms_listener_exit_for_a_served_http_transport(monkeypatch, transport):
+    server = StubServer(app=None)
+    calls: dict[str, object] = {}
+
+    def fake_create_server(**kwargs):
+        calls.update(kwargs)
+        return server
+
+    monkeypatch.setattr("godot_ai.server.create_server", fake_create_server)
+
+    http_port, ws_port = 8123, 9555
+    godot_ai.main(
+        ["--transport", transport, "--port", str(http_port), "--ws-port", str(ws_port)]
+    )
+
+    assert calls["exit_on_listener_loss"] is True
+
+
+def test_reload_factory_never_arms_listener_exit(monkeypatch):
+    ## The reloader supervises its worker: a SIGINT raised inside that worker
+    ## would end the worker and leave the supervisor over a dead process, so
+    ## the reload path builds its server without the exit triggers.
+    calls: dict[str, object] = {}
+
+    def fake_create_server(**kwargs):
+        calls.update(kwargs)
+        return StubServer(app=None)
+
+    monkeypatch.setenv(asgi.DEV_TRANSPORT_ENV, "streamable-http")
+    monkeypatch.setattr("godot_ai.server.create_server", fake_create_server)
+
+    asgi.create_app()
+
+    assert calls.get("exit_on_listener_loss") is None, "the default must stay off"

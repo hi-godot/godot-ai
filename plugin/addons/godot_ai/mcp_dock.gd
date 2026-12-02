@@ -858,7 +858,13 @@ func _update_status() -> void:
 			"Windows port discovery unavailable" if str(server_status.get("episode_reason", "")) == "port_occupancy_unknown"
 			else held_text
 		)
-		status_color = Color.RED
+		if bool(server_status.get("recovery_pending", false)):
+			## An occupant the probe could not identify is re-probed on the
+			## endpoint budget: show that wait in amber, the final block in red.
+			status_text += "; re-probing..."
+			status_color = COLOR_AMBER
+		else:
+			status_color = Color.RED
 	elif state == ServerStateScript.NO_COMMAND:
 		status_text = "No server command found"
 		status_color = Color.RED
