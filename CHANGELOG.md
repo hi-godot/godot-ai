@@ -18,6 +18,18 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
 ### Fixed
 
+- `filesystem_manage` move, rename and remove refusals now say which check
+  refused. They still return `INVALID_PARAMS`, and `error.data.sub_code` now
+  names the refusal, for example `MUTATION_DESTINATION_EXISTS`,
+  `MUTATION_SCENE_OPEN` or `MUTATION_PROJECT_SETTING_REFERENCE`. A move
+  blocked by a literal-path reference also names that reference's kind, such
+  as `MUTATION_PATH_REWRITE_EXT_RESOURCE` for an `ext_resource` header
+  without the target's UID or `MUTATION_PATH_REWRITE_SCRIPT_LITERAL` for a
+  `preload`/`load` path. Each such reference in `referenced_by` gains a
+  matching `via` field. Discovery failures already carry a sub-code
+  (`FILESYSTEM_DISCOVERY_FAILED`). Telemetry records these sub-codes for
+  `filesystem_manage` only, never paths, names or sizes
+  ([#1120](https://github.com/hi-godot/godot-ai/issues/1120)).
 - A backend whose HTTP listener stops accepting connections (for example after
   a Windows Proactor accept failure) now shuts itself down cleanly and frees
   its HTTP and WebSocket ports and capability record, instead of staying alive

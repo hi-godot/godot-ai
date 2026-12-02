@@ -502,9 +502,24 @@ which: `DISCOVERY_EXPIRED`, `DISCOVERY_CANCELLED`, `DISCOVERY_ENTRY_LIMIT`,
 `DISCOVERY_BINARY_UNREADABLE`, `DISCOVERY_LINKED_ENTRY`, `DISCOVERY_CHANGED`
 or `DISCOVERY_UID_UNRESOLVED`. A cancelled request's response is never
 delivered, so callers do not see `DISCOVERY_CANCELLED`; it exists for the
-discovery job itself. Semantic refusals remain `INVALID_PARAMS`.
-A mutation path that is itself linked is refused with `INVALID_PARAMS`,
-including when `force=true`. Engine metadata, VCS
+discovery job itself. Semantic refusals remain `INVALID_PARAMS`, with
+`data.sub_code` naming the refusal: `MUTATION_DIRECT_CALL_REQUIRED`,
+`MUTATION_BUSY`, `MUTATION_PROTECTED_PATH`, `MUTATION_SIDECAR_PATH`,
+`MUTATION_INVALID_NEW_NAME`, `MUTATION_SELF_OR_SUBTREE`,
+`MUTATION_DESTINATION_PARENT_MISSING`,
+`MUTATION_PERMANENT_DIRECTORY_UNSUPPORTED`, `MUTATION_LINKED_PATH`,
+`MUTATION_LINK_INSPECTION_UNAVAILABLE`, `MUTATION_SOURCE_EXCLUDED`,
+`MUTATION_TARGET_LIMIT`, `MUTATION_STILL_REFERENCED`,
+`MUTATION_DESTINATION_EXISTS`, `MUTATION_PROJECT_SETTING_REFERENCE`,
+`MUTATION_SCENE_OPEN` or `MUTATION_UID_NOT_AUTHORITATIVE`. A move blocked by
+a literal-path owner returns `MUTATION_PATH_REWRITE_<KIND>` for the first
+blocking reference, and each such entry in `referenced_by[].references` has a
+`via` of the same kind: `EXT_RESOURCE` (`ext_resource` header without the
+target's UID), `RESOURCE_STRING` (other string in a `.tscn`/`.tres`),
+`SCRIPT_LITERAL`, `SHADER_LITERAL`, `RELATIVE_LITERAL`, `BINARY_RESOURCE` or
+`OVERSIZED_BINARY` (dependency records of a binary owner too large to read).
+A mutation path that is itself linked is refused with `INVALID_PARAMS`
+(`MUTATION_LINKED_PATH`), including when `force=true`. Engine metadata, VCS
 internals and the loaded plugin implementation are excluded. Hidden folders and
 folders holding a `.gdignore`, which Godot neither imports nor tracks, are left
 out of discovery unless they hold or lie inside the mutation path; their
