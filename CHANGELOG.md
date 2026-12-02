@@ -65,7 +65,7 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
     resource behind a link that the editor could write back, such as a
     `.tres` material or an animation. Saving a scene also saves its modified
     external resources, and that write would follow the link. The error
-    names the resource
+    names the resource. Scripts from linked folders are not affected
     ([#1320](https://github.com/hi-godot/godot-ai/issues/1320)).
   - A coverage screenshot restores an orthographic or frustum 3D viewport to
     its own projection instead of leaving it in perspective.

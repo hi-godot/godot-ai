@@ -571,7 +571,10 @@ static func _external_resource_link_error(resource: Resource, checked: Dictionar
 		return null
 	checked[file] = true
 	var saved: Resource = ResourceLoader.get_cached_ref(file)
-	if saved == null or saved is PackedScene:
+	## MCP never edits a Script in memory (script tools write files, which
+	## carry their own link checks), so a script from a linked addon folder
+	## cannot be the modified resource this guards against.
+	if saved == null or saved is PackedScene or saved is Script:
 		return null
 	if not ResourceSaver.get_recognized_extensions(saved).has(file.get_extension().to_lower()):
 		return null

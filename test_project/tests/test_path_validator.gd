@@ -707,6 +707,21 @@ func test_scene_save_refuses_an_external_resource_behind_a_link() -> void:
 	var direct: Variant = SceneHandler.linked_external_resource_error(root)
 	root.remove_child(holder)
 	var after_removal: Variant = SceneHandler.linked_external_resource_error(root)
+	## A script from a linked addon folder is not refused: MCP never edits a
+	## Script in memory, so the scene save cannot write one back.
+	var script_file := FileAccess.open(_link_target.path_join("linked_script.gd"), FileAccess.WRITE)
+	script_file.store_string("extends Node\n")
+	script_file.close()
+	var linked_script := load(_LINK_PATH + "/linked_script.gd") as Script
+	var script_holder := Node.new()
+	script_holder.name = "_McpLinkedScriptHolder"
+	track(script_holder)
+	var with_script: Variant = "script did not load"
+	if linked_script != null:
+		script_holder.set_script(linked_script)
+		root.add_child(script_holder, true)
+		with_script = SceneHandler.linked_external_resource_error(root)
+		root.remove_child(script_holder)
 
 	for result: Dictionary in [saved, saved_as]:
 		assert_is_error(result, McpErrorCodes.VALUE_OUT_OF_RANGE)
@@ -717,6 +732,7 @@ func test_scene_save_refuses_an_external_resource_behind_a_link() -> void:
 	assert_false(state.saved_as, "save_as must not reach the editor save")
 	assert_true(direct is Dictionary, "a material nested in a node property is found")
 	assert_eq(after_removal, null, "the scene saves again once nothing behind the link is referenced")
+	assert_eq(with_script, null, "a script behind a link does not refuse the save")
 
 
 func test_mutation_callers_can_keep_their_own_link_contract() -> void:
