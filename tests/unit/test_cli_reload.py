@@ -23,6 +23,16 @@ def _transport_capabilities(monkeypatch):
     monkeypatch.setattr(godot_ai, "preflight_check_port", lambda *_args, **_kwargs: None)
 
 
+## #1316: the direct HTTP run passes these explicitly so FASTMCP_* env vars
+## cannot change the transport. Spelled out here to lock the values.
+PINNED_STREAMABLE_HTTP_KWARGS = {
+    "path": "/mcp",
+    "json_response": False,
+    "stateless_http": False,
+    "host_origin_protection": False,
+}
+
+
 class StubServer:
     def __init__(self, app):
         self.app = app
@@ -91,7 +101,7 @@ def test_run_with_reload_uses_uvicorn_factory(monkeypatch):
     assert calls["app"] == "godot_ai.asgi:create_app"
     assert calls["kwargs"] == {
         "factory": True,
-        "host": fastmcp.settings.host,
+        "host": "127.0.0.1",
         "port": 8123,
         "log_level": fastmcp.settings.log_level.lower(),
         "timeout_graceful_shutdown": 2,
@@ -157,7 +167,9 @@ def test_main_runs_server_directly_without_reload(monkeypatch):
     assert server.run_calls == [
         {
             "transport": "streamable-http",
+            "host": "127.0.0.1",
             "port": 8123,
+            **PINNED_STREAMABLE_HTTP_KWARGS,
             "uvicorn_config": asgi.hardened_uvicorn_config(access_log=False),
         }
     ]
@@ -178,7 +190,9 @@ def test_main_enables_access_log_when_env_truthy(monkeypatch):
     assert server.run_calls == [
         {
             "transport": "streamable-http",
+            "host": "127.0.0.1",
             "port": 8123,
+            **PINNED_STREAMABLE_HTTP_KWARGS,
             "uvicorn_config": asgi.hardened_uvicorn_config(access_log=True),
         }
     ]
@@ -285,10 +299,8 @@ def test_main_plumbs_allow_host_into_create_server(monkeypatch):
 def test_main_widens_http_bind_only_when_allow_host_set(monkeypatch):
     """The HTTP bind widens to 0.0.0.0 only with --allow-host on an HTTP
     transport; the guard (rebuilt with the same CIDRs) still gates requests."""
-    import fastmcp
-
-    monkeypatch.setattr("godot_ai.server.create_server", lambda **kw: StubServer(app=None))
-    monkeypatch.setattr(fastmcp.settings, "host", "127.0.0.1")
+    server = StubServer(app=None)
+    monkeypatch.setattr("godot_ai.server.create_server", lambda **kw: server)
 
     ## Explicit free ports: main()'s preflight probes both binds, so a live
     ## process holding the default WS 9500 (or the HTTP port) exits 98.
@@ -305,20 +317,121 @@ def test_main_widens_http_bind_only_when_allow_host_set(monkeypatch):
             "192.168.1.0/24",
         ]
     )
-    assert fastmcp.settings.host == "0.0.0.0"
+    assert [call["host"] for call in server.run_calls] == ["0.0.0.0"]
 
 
-def test_main_does_not_widen_bind_without_allow_host(monkeypatch):
-    import fastmcp
-
-    monkeypatch.setattr("godot_ai.server.create_server", lambda **kw: StubServer(app=None))
-    monkeypatch.setattr(fastmcp.settings, "host", "127.0.0.1")
+@pytest.mark.parametrize("transport", ["streamable-http", "sse"])
+def test_main_does_not_widen_bind_without_allow_host(monkeypatch, transport):
+    server = StubServer(app=None)
+    monkeypatch.setattr("godot_ai.server.create_server", lambda **kw: server)
 
     http_port, ws_port = 8123, 9555
     godot_ai.main(
-        ["--transport", "streamable-http", "--port", str(http_port), "--ws-port", str(ws_port)]
+        ["--transport", transport, "--port", str(http_port), "--ws-port", str(ws_port)]
     )
-    assert fastmcp.settings.host == "127.0.0.1"
+    assert [call["host"] for call in server.run_calls] == ["127.0.0.1"]
+
+
+@pytest.mark.parametrize("transport", ["streamable-http", "sse"])
+def test_fastmcp_env_cannot_move_bind_or_transport_settings(monkeypatch, transport):
+    """#1316: FASTMCP_HOST=0.0.0.0 (left over from another FastMCP project)
+    must not move the HTTP bind off loopback, and the other FASTMCP_*
+    transport settings must not reach server.run either."""
+    import fastmcp
+
+    server = StubServer(app=None)
+    preflight_hosts: list[str] = []
+    monkeypatch.setattr("godot_ai.server.create_server", lambda **kw: server)
+    monkeypatch.setattr(
+        godot_ai,
+        "preflight_check_port",
+        lambda *_a, host="127.0.0.1", **_kw: preflight_hosts.append(host),
+    )
+    monkeypatch.setenv("FASTMCP_HOST", "0.0.0.0")
+    monkeypatch.setenv("FASTMCP_STATELESS_HTTP", "true")
+    monkeypatch.setenv("FASTMCP_JSON_RESPONSE", "true")
+    monkeypatch.setenv("FASTMCP_STREAMABLE_HTTP_PATH", "/elsewhere")
+    monkeypatch.setenv("FASTMCP_HTTP_HOST_ORIGIN_PROTECTION", "true")
+    ## The settings object was read at import; mirror what a process started
+    ## with these variables would hold.
+    monkeypatch.setattr(fastmcp.settings, "host", "0.0.0.0")
+    monkeypatch.setattr(fastmcp.settings, "stateless_http", True)
+    monkeypatch.setattr(fastmcp.settings, "json_response", True)
+    monkeypatch.setattr(fastmcp.settings, "streamable_http_path", "/elsewhere")
+    monkeypatch.setattr(fastmcp.settings, "http_host_origin_protection", True)
+
+    godot_ai.main(["--transport", transport, "--port", "8123", "--ws-port", "9555"])
+
+    assert preflight_hosts == ["127.0.0.1", "127.0.0.1"]
+    [call] = server.run_calls
+    assert call["host"] == "127.0.0.1"
+    assert call["path"] == ("/sse" if transport == "sse" else "/mcp")
+    assert call["json_response"] is False
+    assert call["stateless_http"] is False
+    assert call["host_origin_protection"] is False
+
+
+@pytest.mark.parametrize(
+    ("transport", "path"), [("streamable-http", "/mcp"), ("http", "/mcp"), ("sse", "/sse")]
+)
+def test_http_app_pins_transport_settings_left_unset(monkeypatch, transport, path):
+    """#1316: create_app() (the reload factory) and embedders call http_app()
+    without these options, so FastMCP would read them from FASTMCP_* env.
+    The override fills unset ones with pinned values; explicit ones win."""
+    from fastmcp import FastMCP
+
+    from tests.conftest import create_test_server
+
+    seen: list[dict] = []
+
+    def fake_parent_http_app(self, *args, **kwargs):
+        seen.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(FastMCP, "http_app", fake_parent_http_app)
+    server = create_test_server(ws_port=9561)
+
+    server.http_app(transport=transport)
+    server.http_app(transport=transport, path=None, json_response=None, stateless_http=None)
+    server.http_app(transport=transport, json_response=True)
+
+    for kwargs in seen:
+        assert kwargs["path"] == path
+        assert kwargs["stateless_http"] is False
+        assert kwargs["host_origin_protection"] is False
+    assert [kwargs["json_response"] for kwargs in seen] == [False, False, True]
+
+    ## A path passed positionally is the caller's; the override must not add a
+    ## conflicting ``path`` keyword, while still pinning the other settings.
+    seen.clear()
+    server.http_app("/custom", transport=transport)
+    [kwargs] = seen
+    assert "path" not in kwargs
+    assert kwargs["stateless_http"] is False
+    assert kwargs["json_response"] is False
+
+
+def test_run_with_reload_ignores_fastmcp_host(monkeypatch):
+    """#1316: the reload path binds loopback even with FASTMCP_HOST set."""
+    import fastmcp
+
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(asgi.uvicorn, "run", lambda app, **kw: captured.update(kw))
+    monkeypatch.setenv(asgi.DEV_TRANSPORT_ENV, "")
+    monkeypatch.setenv(asgi.DEV_WS_PORT_ENV, "")
+    monkeypatch.setenv(asgi.DEV_EXCLUDE_DOMAINS_ENV, "")
+    monkeypatch.setenv(asgi.DEV_ALLOW_HOST_ENV, "")
+    monkeypatch.setenv("FASTMCP_HOST", "0.0.0.0")
+    monkeypatch.setattr(fastmcp.settings, "host", "0.0.0.0")
+
+    asgi.run_with_reload(
+        transport="streamable-http",
+        port=8123,
+        ws_port=9555,
+        capabilities=TEST_TRANSPORT_CAPABILITIES,
+    )
+
+    assert captured["host"] == "127.0.0.1"
 
 
 def test_main_rejects_invalid_allow_host(monkeypatch):

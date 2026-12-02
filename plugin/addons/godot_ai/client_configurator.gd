@@ -942,6 +942,14 @@ static func _client_status_sweep_entry(
 	var error_msg := str(details.get("error_msg", ""))
 	if not error_msg.is_empty():
 		entry["error"] = error_msg
+	## #1321: a configured entry whose `env` redirects interpreter or package
+	## resolution or trust still reads "configured"; name the variables.
+	var env_overrides: Variant = details.get("env_overrides", PackedStringArray())
+	if env_overrides is PackedStringArray and not env_overrides.is_empty():
+		var names: Array = []
+		for env_name in env_overrides:
+			names.append(String(env_name))
+		entry["env_overrides"] = names
 	return entry
 
 

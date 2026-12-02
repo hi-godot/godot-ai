@@ -86,7 +86,10 @@ def test_cli_checks_runtime_contract_before_importing_framework_paths() -> None:
     check = source.index("    verify_runtime_dependencies()")
 
     assert check < source.index("        from godot_ai.attach.main import main")
-    assert check < source.index("        import fastmcp")
+    ## The HTTP path's first framework import (#1316 dropped the bare
+    ## ``import fastmcp`` that used to mutate ``fastmcp.settings.host``).
+    assert check < source.index("        from godot_ai.asgi import run_with_reload")
+    assert check < source.index("    from godot_ai.server import create_server")
 
 
 def test_current_test_runtime_matches_release_contract() -> None:

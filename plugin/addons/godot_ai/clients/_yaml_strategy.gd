@@ -145,7 +145,7 @@ static func check_status_details(
 	## entry — never rewrite a file in a shape they did not produce.
 	var round_trips := _entry_round_trips(doc, target)
 	if round_trips and verify_entry(client, entry, server_url, launch):
-		return {"status": McpClient.Status.CONFIGURED, "error_msg": ""}
+		return McpClient.configured_details(_env_overrides(client, entry))
 	return {
 		"status": McpClient.Status.CONFIGURED_MISMATCH,
 		"error_msg": "",
@@ -155,6 +155,85 @@ static func check_status_details(
 			McpClient.entry_launch_values(_parsed_values(entry))
 		),
 	}
+
+
+## #1321: launch-affecting names in our command entry's `env`, which this
+## strategy keeps as RawLines: a block mapping (one `NAME: value` line per
+## variable) or a flow map (`env: {NAME: value}`). Any other form reports the
+## env itself as unreadable rather than as setting nothing.
+static func _env_overrides(client: McpClient, entry: Dictionary) -> PackedStringArray:
+	if client.command_shape == McpClient.CommandShape.NONE or not (entry.get("env") is RawLines):
+		return PackedStringArray()
+	var unreadable := PackedStringArray([McpClient.UNREADABLE_ENV_OVERRIDE])
+	var lines: PackedStringArray = (entry["env"] as RawLines).lines
+	if lines.is_empty():
+		return PackedStringArray()
+	var head := _split_key(lines[0].trim_suffix("\r"))
+	if head.is_empty():
+		return unreadable
+	var rest := String(head["rest"]).strip_edges()
+	if rest.is_empty() or rest.begins_with("#"):
+		var names := PackedStringArray()
+		var child_indent := -1
+		for i in range(1, lines.size()):
+			var line := lines[i].trim_suffix("\r")
+			if _is_blank_or_comment(line):
+				continue
+			var indent := _indent_of(line)
+			if child_indent < 0:
+				child_indent = indent
+			## Deeper lines continue a wrapped value; they name nothing.
+			if indent != child_indent:
+				continue
+			var kv := _split_key(line)
+			if kv.is_empty():
+				return unreadable
+			names.append(String(kv["key"]))
+		return McpClient.launch_env_overrides(names)
+	if rest == "null" or rest == "~":
+		return PackedStringArray()
+	var pieces := PackedStringArray([rest])
+	for i in range(1, lines.size()):
+		var piece := lines[i].strip_edges()
+		if not piece.is_empty():
+			pieces.append(piece)
+	## Joining a wrapped flow map would splice a comment into the next key, so
+	## any unquoted comment in a multi-line map makes the env unreadable. The
+	## scan carries quote state across lines, so a quoted value that wraps
+	## onto the next line is still read as quoted.
+	if pieces.size() > 1 and _has_unquoted_comment("\n".join(pieces)):
+		return unreadable
+	var text := " ".join(pieces)
+	## A trailing `# comment` after the closing brace is not part of the map.
+	var close := text.rfind("}")
+	if close >= 0 and text.substr(close + 1).strip_edges().begins_with("#"):
+		text = text.substr(0, close + 1)
+	var flow := McpClient.flow_mapping_keys(text, ":")
+	if not bool(flow.get("ok", false)):
+		return unreadable
+	return McpClient.launch_env_overrides(flow["keys"])
+
+
+## Whether `text` holds a YAML comment: a `#` outside quotes at the start or
+## after whitespace (including a line break). Quote state runs across the
+## whole text, so pass a wrapped flow map's lines joined with "\n".
+static func _has_unquoted_comment(line: String) -> bool:
+	var quote := ""
+	var i := 0
+	while i < line.length():
+		var c := line[i]
+		if not quote.is_empty():
+			if quote == "\"" and c == "\\":
+				i += 2
+				continue
+			if c == quote:
+				quote = ""
+		elif c == "\"" or c == "'":
+			quote = c
+		elif c == "#" and (i == 0 or line[i - 1] == " " or line[i - 1] == "\t" or line[i - 1] == "\n"):
+			return true
+		i += 1
+	return false
 
 
 static func remove(client: McpClient, server_name: String) -> Dictionary:
