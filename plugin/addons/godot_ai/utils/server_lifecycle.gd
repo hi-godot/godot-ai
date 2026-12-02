@@ -86,12 +86,19 @@ const ENDPOINT_RECOVERY_STABLE_MS := 60_000
 ## last attempt the block stays until the user acts. Every other block reason
 ## waits for the user at once.
 const TRANSIENT_PROBE_REASONS: Array[String] = ["occupied", "port_occupancy_unknown"]
+## Once the re-probe budget is spent, a slow read-only watch keeps checking
+## whether a provable godot-ai server came back (`godot-ai attach`, a restart
+## after a crash) and adopts it (#1294). It never launches, stops or replaces
+## anything, so it cannot reopen the spawn storms the budget prevents.
+const ADOPTION_WATCH_INTERVAL_SECONDS := 60.0
 
 var _endpoint_recovery_attempts := 0
 ## When the current READY began; a loss after a stable minute earns a fresh budget.
 var _ready_since_msec := 0
 ## The episode whose re-probe is scheduled; 0 when none is pending.
 var _endpoint_recovery_pending_episode := 0
+## The BLOCKED episode the adoption watch is attached to, or 0 (#1294).
+var _adoption_watch_episode := 0
 const MAX_STATUS_BODY_BYTES := 8 * 1024
 
 var _episode: Dictionary = _dormant_episode(0)
@@ -131,6 +138,7 @@ func start_server() -> void:
 
 func _begin_start_episode(existing_id := 0, probe := true) -> void:
 	_cancel_effect()
+	_adoption_watch_episode = 0
 	_replacement_authorization = null
 	_transport = null
 	var config_error := McpAllowHosts.configuration_error(str(_plan.get("allow_hosts", "")))
@@ -357,13 +365,18 @@ func _block_and_reprobe(reason: String, message: String, target: Dictionary = {}
 	var limit := ENDPOINT_RECOVERY_DELAYS_SECONDS.size()
 	if _endpoint_recovery_attempts >= limit:
 		_endpoint_recovery_pending_episode = 0
+		## Armed before the block publishes, so its one snapshot already
+		## reports the watch.
+		_adoption_watch_episode = int(_episode.get("id", 0))
 		_block(
 			reason,
-			"%s Automatic re-probing gave up after %d attempts; %s" % [
-				message, limit, _gave_up_next_step(reason),
+			"%s Automatic re-probing gave up after %d attempts; %s Still checking every %ds for a godot-ai server to adopt." % [
+				message, limit, _gave_up_next_step(reason), int(ADOPTION_WATCH_INTERVAL_SECONDS),
 			],
 			target,
 		)
+		if bool(_plan.get("automatic_effects", true)):
+			_adoption_watch_after(ADOPTION_WATCH_INTERVAL_SECONDS, _adoption_watch_episode)
 		return
 	_endpoint_recovery_attempts += 1
 	var delay := float(ENDPOINT_RECOVERY_DELAYS_SECONDS[_endpoint_recovery_attempts - 1])
@@ -426,6 +439,62 @@ func recover_lost_endpoint(episode_id: int) -> bool:
 	return str(_episode.get("state")) != BLOCKED
 
 
+## One read-only check of the adoption watch (#1294). Only the watched BLOCKED
+## episode, with no effect in flight, may run it; a Restart, Stop or newer
+## episode supersedes it. It requests a PROBE without leaving BLOCKED, and
+## `_complete_probe` adopts only a server the probe proves; anything else
+## keeps the block and schedules the next check. Returns whether a probe ran.
+func adoption_watch_tick(episode_id: int) -> bool:
+	if episode_id <= 0 or episode_id != _adoption_watch_episode:
+		return false
+	if episode_id != int(_episode.get("id", -1)) or str(_episode.get("state")) != BLOCKED 			or not _is_reprobe_reason(str(_episode.get("reason"))):
+		_adoption_watch_episode = 0
+		return false
+	if not _effect.is_empty() or not str(_episode.get("effect", "")).is_empty():
+		return false
+	_episode["watch_probe"] = true
+	_request_effect(PROBE, {
+		"http_port": int(_plan.http_port),
+		"expected_version": str(_plan.expected_version),
+		"expected_ws_port": int(_plan.ws_port),
+		"timeout_ms": int(_plan.probe_timeout_ms),
+		"grant": _process_grant,
+	})
+	return true
+
+
+func _adoption_watch_after(delay_seconds: float, episode_id: int) -> void:
+	var tree := Engine.get_main_loop()
+	if tree is SceneTree:
+		await (tree as SceneTree).create_timer(delay_seconds).timeout
+	if not is_instance_valid(self):
+		return
+	adoption_watch_tick(episode_id)
+
+
+## The result of a adoption watch probe. A compatible, provable server is
+## adopted (or, when this editor still holds the grant for that process,
+## owned again); every other outcome keeps the block exactly as it was and
+## waits for the next check. Never launches.
+func _complete_adoption_watch_probe(result: Dictionary) -> void:
+	if str(result.get("outcome", "")) == "compatible":
+		var transport = result.get("transport")
+		var disposition := str(result.get("owned_disposition", ""))
+		if transport != null and transport.is_valid():
+			if _process_grant != null and disposition == "owned":
+				_adoption_watch_episode = 0
+				_ready("owned", transport, str(result.get("version", "")))
+				return
+			if _process_grant == null or disposition in ["gone", "replaced"]:
+				_process_grant = null
+				_adoption_watch_episode = 0
+				_ready("adopted", transport, str(result.get("version", "")))
+				return
+	_publish()
+	if bool(_plan.get("automatic_effects", true)) and _adoption_watch_episode == int(_episode.get("id", 0)):
+		_adoption_watch_after(ADOPTION_WATCH_INTERVAL_SECONDS, _adoption_watch_episode)
+
+
 func _recover_lost_endpoint_after(delay_seconds: float, episode_id: int) -> void:
 	var tree := Engine.get_main_loop()
 	if tree is SceneTree:
@@ -458,6 +527,10 @@ func complete_effect(episode_id: int, effect: String, result: Dictionary) -> boo
 
 
 func _complete_probe(result: Dictionary) -> void:
+	if bool(_episode.get("watch_probe", false)):
+		_episode.erase("watch_probe")
+		_complete_adoption_watch_probe(result)
+		return
 	match str(result.get("outcome", "blocked")):
 		"compatible":
 			var transport = result.get("transport")
@@ -2186,6 +2259,11 @@ func get_status_dict() -> Dictionary:
 		"blocked_hint": str(_episode.get("blocked_target", {}).get("hint", "")),
 		"keep_alive": bool(_plan.get("keep_alive", false)),
 		"recovery_attempt": _endpoint_recovery_attempts,
+		"adoption_watch": (
+			state == BLOCKED
+			and _adoption_watch_episode > 0
+			and _adoption_watch_episode == int(_episode.get("id", 0))
+		),
 		"recovery_limit": ENDPOINT_RECOVERY_DELAYS_SECONDS.size(),
 	}
 

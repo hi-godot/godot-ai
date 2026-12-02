@@ -253,8 +253,8 @@ func test_update_status_renders_transport_phase_and_transient_reason() -> void:
 	assert_eq(_dock._status_label.text, "Connecting — attempt 2")
 	assert_eq(
 		_dock._status_label.tooltip_text,
-		"Server rejected the editor auth token.",
-		"the compact primary label should keep transient detail in its tooltip",
+		"Connecting — attempt 2\nServer rejected the editor auth token.",
+		"the clipped label's tooltip carries the full heading and the transient detail",
 	)
 
 
@@ -276,7 +276,7 @@ func test_update_status_hides_stale_transient_reason_while_connected() -> void:
 	assert_eq(_dock._status_label.text, "Server connected")
 	assert_eq(
 		_dock._status_label.tooltip_text,
-		"",
+		"Server connected",
 		"an OPEN connection must not show the previous peer's transient reason",
 	)
 
@@ -2813,7 +2813,7 @@ func test_endpoint_loss_status_distinguishes_pending_exhausted_and_connected() -
 	manager._episode["state"] = McpServerLifecycleManager.READY
 	manager.transport_lost("Only the editor socket closed again.")
 	dock._update_status()
-	assert_eq(dock._status_label.text, "Connection lost")
+	assert_eq(dock._status_label.text, "Connection lost; watching for the server...")
 	assert_eq(dock._status_icon.color, Color.RED)
 	assert_contains(dock._crash_output.get_parsed_text(), "gave up after 5 attempts")
 	dock.present_lifecycle_snapshot({"state": McpServerState.READY})
@@ -2852,7 +2852,7 @@ func test_unproven_occupant_status_distinguishes_pending_and_final_block() -> vo
 	assert_true(manager.recover_lost_endpoint(int(manager.get_status_dict().episode_id)))
 	assert_true(manager.complete_effect(manager.episode_snapshot().id, McpServerLifecycleManager.PROBE, unproven))
 	dock._update_status()
-	assert_eq(dock._status_label.text, "Port 8000 held by another process")
+	assert_eq(dock._status_label.text, "Port 8000 held by another process; watching...")
 	assert_eq(dock._status_icon.color, Color.RED)
 	assert_contains(dock._crash_output.get_parsed_text(), "gave up after 5 attempts")
 	dock.free()
@@ -2887,7 +2887,7 @@ func test_unknown_port_discovery_status_distinguishes_pending_and_final_block() 
 	assert_true(manager.recover_lost_endpoint(int(manager.get_status_dict().episode_id)))
 	assert_true(manager.complete_effect(manager.episode_snapshot().id, McpServerLifecycleManager.PROBE, unknown))
 	dock._update_status()
-	assert_eq(dock._status_label.text, "Windows port discovery unavailable")
+	assert_eq(dock._status_label.text, "Windows port discovery unavailable; watching...")
 	assert_eq(dock._status_icon.color, Color.RED)
 	assert_contains(dock._crash_output.get_parsed_text(), "gave up after 5 attempts")
 	dock.free()

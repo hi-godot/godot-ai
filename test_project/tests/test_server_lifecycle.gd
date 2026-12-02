@@ -293,6 +293,75 @@ func test_endpoint_reprobe_gives_up_after_its_budget() -> void:
 	assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED)
 
 
+## #1294: after the budget, a read-only watch keeps looking for a provable
+## server to adopt, without launching or leaving BLOCKED.
+func _exhaust_reprobe_budget(manager: McpServerLifecycleManager) -> void:
+	manager._endpoint_recovery_attempts = Lifecycle.ENDPOINT_RECOVERY_DELAYS_SECONDS.size()
+	_complete_adoption(manager)
+	manager.transport_lost("endpoint vanished")
+
+
+func test_adoption_watch_adopts_a_server_that_comes_back() -> void:
+	var manager := _manager()
+	_exhaust_reprobe_budget(manager)
+	var status := manager.get_status_dict()
+	assert_true(bool(status.adoption_watch), "the watch is armed once the budget is spent")
+	assert_contains(str(status.message), "Still checking every 60s")
+	var effects: Array[String] = []
+	manager.effect_requested.connect(func(_id: int, kind: String, _payload: Dictionary):
+		effects.append(kind)
+	)
+	var episode_id := int(manager.episode_snapshot().id)
+	assert_true(manager.adoption_watch_tick(episode_id))
+	assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED, "a watch probe does not leave BLOCKED")
+	assert_true(manager.complete_effect(episode_id, Lifecycle.PROBE,
+		{"outcome": "compatible", "version": VERSION, "transport": _transport()}))
+	assert_eq(manager.episode_snapshot().state, Lifecycle.READY)
+	assert_eq(manager.episode_snapshot().ready_kind, "adopted")
+	assert_false(bool(manager.get_status_dict().adoption_watch))
+	assert_eq(effects, [Lifecycle.PROBE])
+
+
+func test_adoption_watch_never_launches_or_changes_the_block() -> void:
+	for result in [
+		{"outcome": "free", "baseline_instance_id": ""},
+		{"outcome": "blocked", "reason": "occupied", "message": "still nothing"},
+		{"outcome": "compatible", "version": VERSION, "transport": null},
+	]:
+		var manager := _manager()
+		_exhaust_reprobe_budget(manager)
+		var before := manager.episode_snapshot()
+		var effects: Array[String] = []
+		manager.effect_requested.connect(func(_id: int, kind: String, _payload: Dictionary):
+			effects.append(kind)
+		)
+		var episode_id := int(before.id)
+		assert_true(manager.adoption_watch_tick(episode_id))
+		assert_true(manager.complete_effect(episode_id, Lifecycle.PROBE, result))
+		var after := manager.episode_snapshot()
+		assert_eq(after.state, Lifecycle.BLOCKED, "%s keeps the block" % result.outcome)
+		assert_eq(after.reason, before.reason)
+		assert_eq(after.message, before.message)
+		assert_eq(effects, [Lifecycle.PROBE], "the watch never launches, stops or replaces")
+		assert_true(bool(manager.get_status_dict().adoption_watch), "the watch stays armed")
+		assert_true(manager.adoption_watch_tick(episode_id), "the next check still runs")
+
+
+func test_adoption_watch_is_superseded_and_limited_to_reprobe_blocks() -> void:
+	var manager := _manager()
+	_exhaust_reprobe_budget(manager)
+	var old_episode := int(manager.episode_snapshot().id)
+	manager.start_server()
+	assert_false(manager.adoption_watch_tick(old_episode), "a Restart supersedes the watch")
+	assert_false(bool(manager.get_status_dict().adoption_watch))
+
+	var other := _manager()
+	other.start_server()
+	other._block("incompatible", "Server version mismatch.")
+	assert_false(bool(other.get_status_dict().adoption_watch), "only spent re-probe budgets arm the watch")
+	assert_false(other.adoption_watch_tick(int(other.episode_snapshot().id)))
+
+
 func test_endpoint_reprobe_budget_resets_once_the_server_holds() -> void:
 	var manager := _manager()
 	manager._endpoint_recovery_attempts = 3
