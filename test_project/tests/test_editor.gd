@@ -3555,6 +3555,26 @@ func test_debugger_plugin_foreign_session_cannot_settle_a_pending_reply() -> voi
 	conn.free()
 
 
+func test_debugger_plugin_reply_settles_from_the_session_it_was_sent_to() -> void:
+	## #1318 review: a request records the session it was sent to. When a
+	## second debugger session attaches and takes the binding, the in-flight
+	## request still settles from its own session, and the new session cannot
+	## settle it.
+	var plugin := McpDebuggerPlugin.new(McpLogBuffer.new())
+	_mark_game_live(plugin)
+	var conn := _StubConnection.new()
+	plugin._pending["rid-moved"] = {"kind": "eval", "connection": conn, "session_id": 3}
+	plugin._game_session_id = 5
+	assert_true(plugin._capture("mcp:eval_response", ["rid-moved", "1"], 5))
+	assert_true(plugin._pending.has("rid-moved"), "the newly bound session cannot settle another session's request")
+	plugin._capture("mcp:eval_response", ["rid-moved", "7"], 3)
+	assert_false(plugin._pending.has("rid-moved"), "the request settles from the session it was sent to")
+	assert_eq(conn.captured.size(), 1)
+	if conn.captured.size() == 1:
+		assert_eq(conn.captured[0].payload.data.result, 7)
+	conn.free()
+
+
 func test_debugger_plugin_unbound_run_still_accepts_any_session() -> void:
 	## Before a game is bound there is nothing to compare against: the first
 	## attach and held beacons (#891) depend on accepting the first session.

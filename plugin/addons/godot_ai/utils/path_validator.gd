@@ -366,9 +366,20 @@ static func linked_json_error(resource: Resource, param_name: String = "path") -
 ## True when the project resolves `user://` to a folder named by its own
 ## `application/config/custom_user_dir_name` instead of the default
 ## `app_userdata/<project name>` (#1317). Read live, as `OS.get_user_data_dir`
-## does: the setting can change during the session.
+## does: the setting can change during the session. Reads the effective value
+## as the engine does (GLOBAL_GET applies feature overrides such as
+## `use_custom_user_dir.windows`).
+## Load `path` for an MCP read or assign. `user://` JSON is always read from
+## disk, bypassing the resource cache (#1317 review): a cached copy could hold
+## data read while the project pointed `user://` somewhere else.
+static func load_for_read(path: String) -> Resource:
+	if path.begins_with("user://") and path.get_extension().to_lower() == "json":
+		return ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	return load(path)
+
+
 static func user_dir_is_custom() -> bool:
-	return bool(ProjectSettings.get_setting("application/config/use_custom_user_dir", false))
+	return bool(ProjectSettings.get_setting_with_override("application/config/use_custom_user_dir"))
 
 
 ## Just the link refusal, as a ready error dict or null. For writes whose

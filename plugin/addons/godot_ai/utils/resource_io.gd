@@ -163,6 +163,7 @@ static func save_to_disk(
 				details["disk_committed"] = false
 				if cleanup_err != OK:
 					details["staged_resource"] = save_path
+					commit_error.error["message"] += "; the staged file could not be removed: %s" % save_path
 				commit_error.error["data"] = details
 				return commit_error
 		replacement_fields = _replace_staged_file(save_path, resource_path, existed_before and OS.get_name() == "Windows", Callable(), overwrite)
@@ -215,7 +216,7 @@ static func _commit_refusal(result: Variant, label: String, resource_path: Strin
 			return result
 	return ErrorCodes.make(
 		ErrorCodes.INTERNAL_ERROR,
-		"Commit authorization for %s at %s returned a malformed result (%s); the staged file was discarded and the destination was not changed" % [label, resource_path, type_string(typeof(result))]
+		"Commit authorization for %s at %s returned a malformed result (%s); the destination was not changed" % [label, resource_path, type_string(typeof(result))]
 	)
 
 

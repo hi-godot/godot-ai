@@ -863,7 +863,7 @@ func _capture(message: String, data: Array, session_id: int) -> bool:
 	## keeps its own staleness branch below, which logs the drop. Nothing is
 	## dropped while no game is bound (`_game_session_id == -1`), so the first
 	## attach, held beacons (#891) and reload adoption work as before.
-	if message != "mcp:hello" and _is_foreign_session(session_id):
+	if message != "mcp:hello" and not _accepts_from_session(message, data, session_id):
 		if _log_buffer and message not in ["mcp:log_batch", "mcp:input_activity"]:
 			_log_buffer.log("[debug] ignored %s from debugger session %d (bound %d)" % [message, session_id, _game_session_id])
 		return true
@@ -1058,6 +1058,7 @@ func _send_take_screenshot(
 	var timeout_callable := func() -> void: _on_timeout(request_id)
 	timer.timeout.connect(timeout_callable)
 	_pending[request_id] = {
+		"session_id": _game_session_id,
 		"connection": connection,
 		"timer": timer,
 		"timeout_callable": timeout_callable,
@@ -1066,6 +1067,20 @@ func _send_take_screenshot(
 	session.send_message("mcp:take_screenshot", [request_id, max_resolution])
 	if _log_buffer:
 		_log_buffer.log("[debug] -> mcp:take_screenshot (%s)" % request_id)
+
+
+## Whether `_capture` takes `message` from `session_id` (#1318). A reply is
+## accepted from the session its request was sent to, recorded on the pending
+## entry, so a request in flight on one game still settles after a second
+## debugger session attaches and takes the binding. Game-wide traffic (log
+## batches, input activity) and replies with no recorded session follow the
+## bound session.
+func _accepts_from_session(message: String, data: Array, session_id: int) -> bool:
+	if message not in ["mcp:log_batch", "mcp:input_activity"] and not data.is_empty():
+		var pending: Variant = _pending.get(str(data[0]))
+		if pending is Dictionary and int(pending.get("session_id", -1)) >= 0:
+			return int(pending.session_id) == session_id
+	return not _is_foreign_session(session_id)
 
 
 ## True when a game is bound and `session_id` is some other debugger session.
@@ -1271,6 +1286,7 @@ func _settle_eval_ready(
 	## the not-ready path returns its actionable error before the 15s server-side
 	## command timeout fires an opaque TimeoutError. See EVAL_READY_WAIT_SEC.
 	_pending[request_id] = {
+		"session_id": _game_session_id,
 		"kind": "eval_ready_wait",
 		"connection": connection,
 		"run_token": run_token,
@@ -1340,6 +1356,7 @@ func _probe_then_eval(
 	var timeout_callable := func() -> void: _on_eval_liveness_timeout(request_id)
 	timer.timeout.connect(timeout_callable)
 	_pending[request_id] = {
+		"session_id": _game_session_id,
 		"kind": "eval_liveness",
 		"connection": connection,
 		"timer": timer,
@@ -1427,6 +1444,7 @@ func _send_eval(
 	grace.timeout.connect(grace_callable)
 
 	_pending[request_id] = {
+		"session_id": _game_session_id,
 		"kind": "eval",
 		"connection": connection,
 		"run_token": _game_run_token,
@@ -1782,6 +1800,7 @@ func _begin_game_debug_control(
 			_send_error_response(conn, request_id, err)
 	timer.timeout.connect(timeout_callable)
 	_pending[request_id] = {
+		"session_id": _game_session_id,
 		"kind": "game_debug_control",
 		"phase": "before",
 		"action": action,
@@ -1982,7 +2001,11 @@ static func direct_game_debug_message(action: String, desired_suspended: bool) -
 func _emit_game_debug_runtime_action(action: String, desired_suspended: bool) -> Dictionary:
 	var embed_action := EMBED_NEXT_FRAME if action == "next_frame" else EMBED_SUSPEND_TOGGLE
 	var base := EditorInterface.get_base_control()
-	if base != null:
+	## The Game View shortcut acts on whichever game is embedded, which may not
+	## be the bound one when several games are attached (#1318 review). Use it
+	## only while the bound session is the sole active one; otherwise send the
+	## control straight to the bound session below.
+	if base != null and _bound_session_is_sole_active():
 		var debuggers: Array[Node] = []
 		_collect_nodes_of_class(base, "ScriptEditorDebugger", debuggers)
 		for debugger in debuggers:
@@ -2003,6 +2026,16 @@ func _emit_game_debug_runtime_action(action: String, desired_suspended: bool) ->
 	## The direct debugger-session path works without embedding, but bypasses
 	## Game View's suspend button, so its visual pressed state is not synchronized.
 	return {"ok": true, "path": "direct_session", "game_view_ui_synced": false}
+
+
+func _bound_session_is_sole_active() -> bool:
+	if _game_session() == null:
+		return false
+	var active := 0
+	for session in get_sessions():
+		if session is EditorDebuggerSession and session.is_active():
+			active += 1
+	return active == 1
 
 
 func _fail_pending_game_debug_controls_not_ready(message: String) -> void:
@@ -2105,6 +2138,7 @@ func _send_game_command(
 			_log_buffer.log("[debug] !! game_command timeout (%s)" % request_id)
 	timer.timeout.connect(timeout_callable)
 	_pending[request_id] = {
+		"session_id": _game_session_id,
 		"connection": connection,
 		"timer": timer,
 		"timeout_callable": timeout_callable,

@@ -120,7 +120,7 @@ func load_resource(params: Dictionary) -> Dictionary:
 	if not ResourceLoader.exists(path):
 		return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Resource not found: %s" % path)
 
-	var res: Resource = load(path)
+	var res: Resource = McpPathValidator.load_for_read(path)
 	if res == null:
 		return ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Failed to load resource: %s" % path)
 	var json_link_err: Variant = McpPathValidator.linked_json_error(res, "path")
@@ -187,7 +187,7 @@ func assign_resource(params: Dictionary) -> Dictionary:
 	if not ResourceLoader.exists(resource_path):
 		return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Resource not found: %s" % resource_path)
 
-	var res: Resource = load(resource_path)
+	var res: Resource = McpPathValidator.load_for_read(resource_path)
 	if res == null:
 		return ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Failed to load resource: %s" % resource_path)
 	var json_link_err: Variant = McpPathValidator.linked_json_error(res, "resource_path")

@@ -596,6 +596,52 @@ func test_user_json_is_refused_while_the_project_uses_a_custom_user_dir() -> voi
 	assert_eq(default_result, null, "user:// JSON loads again under the default app_userdata dir")
 
 
+func test_custom_user_dir_follows_feature_overrides() -> void:
+	## #1317 review: the engine reads the setting with GLOBAL_GET, which applies
+	## feature overrides such as `.windows`, so the guard must too.
+	var base_key := "application/config/use_custom_user_dir"
+	var feature: String = OS.get_name().to_lower()
+	if not OS.has_feature(feature):
+		skip("no feature tag matches the OS name %s" % OS.get_name())
+		return
+	var override_key := "%s.%s" % [base_key, feature]
+	var prior_base: Variant = ProjectSettings.get_setting(base_key, false)
+	var had_override := ProjectSettings.has_setting(override_key)
+	var prior_override: Variant = ProjectSettings.get_setting(override_key, null)
+	ProjectSettings.set_setting(base_key, false)
+	ProjectSettings.set_setting(override_key, true)
+	var enabled_by_override := McpPathValidator.user_dir_is_custom()
+	ProjectSettings.set_setting(base_key, true)
+	ProjectSettings.set_setting(override_key, false)
+	var disabled_by_override := McpPathValidator.user_dir_is_custom()
+	ProjectSettings.set_setting(base_key, prior_base)
+	if had_override:
+		ProjectSettings.set_setting(override_key, prior_override)
+	else:
+		ProjectSettings.clear(override_key)
+	assert_true(enabled_by_override, "a feature override that enables the custom dir counts")
+	assert_false(disabled_by_override, "a feature override that disables the custom dir counts")
+
+
+func test_user_json_is_read_from_disk_not_the_cache() -> void:
+	## #1317 review: a cached JSON could hold data read while user:// pointed
+	## elsewhere, so MCP reads of user:// JSON bypass the resource cache.
+	var path := "user://_mcp_uncached_probe.json"
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string('{"value": 1}')
+	file.close()
+	var held := load(path) as JSON
+	file = FileAccess.open(path, FileAccess.WRITE)
+	file.store_string('{"value": 2}')
+	file.close()
+	var fresh := McpPathValidator.load_for_read(path) as JSON
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	assert_true(held != null and fresh != null, "both loads return JSON")
+	if held != null and fresh != null:
+		assert_false(is_same(held, fresh), "the MCP read must not reuse the cached instance")
+		assert_eq(int(fresh.data.get("value", 0)), 2, "the MCP read sees the current file")
+
+
 func test_resource_loader_reads_still_follow_links() -> void:
 	## Only reads that return file contents refuse links. The plain validator
 	## (used before ResourceLoader loads) is unchanged, as the editor itself
