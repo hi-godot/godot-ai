@@ -396,6 +396,7 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	_dispatcher.register_lazy("close_scene", "scene", &"close_scene")
 	_dispatcher.register_lazy("get_selection", "editor", &"get_selection")
 	_dispatcher.register_lazy("create_node", "node", &"create_node")
+	_dispatcher.register_lazy("instantiate_scene", "node", &"instantiate_scene")
 	_dispatcher.register_lazy("delete_node", "node", &"delete_node")
 	_dispatcher.register_lazy("reparent_node", "node", &"reparent_node")
 	_dispatcher.register_lazy("set_property", "node", &"set_property")
