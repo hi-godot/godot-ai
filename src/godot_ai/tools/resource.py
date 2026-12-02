@@ -71,7 +71,8 @@ Ops:
   • multimesh_set_instances(path, instances, mesh_path="", mesh_node_path="", scene_file="")
         Set all placements on a MultiMeshInstance3D in target-local space.
         Each row requires transform and may include color and custom_data
-        (four shader floats). Omitted channels retain values by index.
+        (four shader floats). Omitted channels default to white and four zeros.
+        The submitted and existing placements are limited to 4096 each.
         Reuse the current mesh, load a Mesh from mesh_path, or take the mesh
         of a MeshInstance3D at mesh_node_path. [] clears all placements.
         One scene undo restores the original MultiMesh, including sharing.

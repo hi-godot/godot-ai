@@ -814,15 +814,16 @@ or a model mesh configured to save to an external file.
 For each `transform`, supply
 `position` with optional rotation and scale, or supply the full `basis` and
 `origin` to represent a transform such as a sheared placement.
-Omitting `color` or `custom_data` preserves the previous value at that index.
-New rows default to white tint and four zero shader values. Pass `instances=[]`
+The request replaces all placements. A channel is enabled if any new row
+specifies it. Rows that omit an enabled channel receive white tint or four
+zero shader values. Both the request and the existing MultiMesh are limited
+to 4,096 instances. Pass `instances=[]`
 to clear the placements. A populated 2D MultiMesh and a scripted MultiMesh
 both require a different target.
 
 To display tints, enable vertex colors as albedo on the material or use a shader
 that reads `COLOR`. A spatial shader can read the four custom values through
-`INSTANCE_CUSTOM` in its vertex function. Godot's Compatibility renderer stores
-these channels at half precision. [Godot MultiMesh reference](https://docs.godotengine.org/en/stable/classes/class_multimesh.html)
+`INSTANCE_CUSTOM` in its vertex function. [Godot MultiMesh reference](https://docs.godotengine.org/en/stable/classes/class_multimesh.html)
 
 The result reports `path`, `instance_count`, `use_colors`, `use_custom_data`,
 `changed`, and `undoable`. One undo restores the original resource and its

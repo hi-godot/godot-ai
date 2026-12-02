@@ -8,9 +8,7 @@ const _TRANSFORM_FLOATS := 12
 const _CHANNEL_FLOATS := 4
 const _ZERO_CUSTOM_DATA := Color(0, 0, 0, 0)
 const _ROW_FIELDS := ["transform", "color", "custom_data"]
-## Godot's Compatibility renderer truncates these channels to half precision.
-## Values at or above this magnitude round to infinity on the GPU.
-const _COMPATIBILITY_CHANNEL_LIMIT := 65536.0
+const MAX_INSTANCES := 4096
 
 var _undo_redo: EditorUndoRedoManager
 var _connection
@@ -23,17 +21,13 @@ func _init(undo_redo: EditorUndoRedoManager, connection = null) -> void:
 
 func set_instances(params: Dictionary) -> Dictionary:
 	var request_id: String = params.get("_request_id", "")
+	if not is_instance_valid(_connection) or not _connection.is_inside_tree() or request_id.is_empty():
+		return ErrorCodes.make(ErrorCodes.INVALID_PARAMS, "MultiMesh placement requires a deferred editor request")
 	var job := _prepare_job(params, _undo_redo, _connection, request_id)
 	if job.has("error"):
 		return job
-	if _connection != null and not request_id.is_empty():
-		_drive_job(job, _connection)
-		return {"_deferred": true, "_deferred_timeout_ms": _DEFERRED_TIMEOUT_MS}
-	# In-process callers have no deferred reply channel. Batch commands explicitly
-	# decline this operation so WebSocket callers use the frame-budgeted path.
-	while not _step(job, -1):
-		pass
-	return job.result
+	_drive_job(job, _connection)
+	return {"_deferred": true, "_deferred_timeout_ms": _DEFERRED_TIMEOUT_MS}
 
 
 static func _prepare_job(
@@ -50,6 +44,8 @@ static func _prepare_job(
 	if not params.instances is Array:
 		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "instances must be an array")
 	var rows: Array = params.instances
+	if rows.size() > MAX_INSTANCES:
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "instances must contain at most %d rows" % MAX_INSTANCES)
 	var mesh_path: String = params.get("mesh_path", "")
 	var mesh_node_path: String = params.get("mesh_node_path", "")
 	if not mesh_path.is_empty() and not mesh_node_path.is_empty():
@@ -77,6 +73,8 @@ static func _prepare_job(
 		return write_error
 	var previous: MultiMesh = target.multimesh
 	if previous != null:
+		if previous.instance_count > MAX_INSTANCES:
+			return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "The existing MultiMesh exceeds the %d-instance edit limit" % MAX_INSTANCES)
 		if previous.get_script() != null:
 			return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "%s has a scripted MultiMesh; editing it would discard its script" % target_path)
 		if previous.transform_format == MultiMesh.TRANSFORM_2D and previous.instance_count > 0:
@@ -119,9 +117,8 @@ static func _prepare_job(
 		"mesh_path": mesh_path,
 		"mesh": mesh,
 		"rows": rows,
-		"half_precision_channels": DisplayServer.get_name() != "headless" and RenderingServer.get_current_rendering_method() == "gl_compatibility",
-		"use_colors": settings.get("use_colors", false),
-		"use_custom_data": settings.get("use_custom_data", false),
+		"use_colors": false,
+		"use_custom_data": false,
 		"phase": "channels",
 		"index": 0,
 		"result": {},
@@ -231,12 +228,6 @@ static func _step(job: Dictionary, budget_usec: int) -> bool:
 		if resize_error != OK:
 			return _finish(job, ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Could not allocate instance buffer: %s" % error_string(resize_error)))
 		job.buffer = buffer
-		job.old_stride = _stride(job.previous_settings.get("use_colors", false), job.previous_settings.get("use_custom_data", false))
-		job.old_count = job.previous_settings.get("instance_count", 0)
-		if job.previous_buffer.size() != int(job.old_stride) * int(job.old_count):
-			# In a headless editor a MultiMesh without an authored buffer can have
-			# a nonzero count but no channel data to copy.
-			job.old_count = 0
 		job.phase = "rows"
 		job.index = 0
 		work += 1
@@ -265,7 +256,7 @@ static func _step(job: Dictionary, budget_usec: int) -> bool:
 
 
 static func _frame_spent(start: int, budget_usec: int, work: int) -> bool:
-	return budget_usec >= 0 and work > 0 and Time.get_ticks_usec() - start >= budget_usec
+	return work > 0 and Time.get_ticks_usec() - start >= budget_usec
 
 
 static func _pack_row(job: Dictionary, raw_row: Variant, index: int) -> Dictionary:
@@ -301,20 +292,12 @@ static func _pack_row(job: Dictionary, raw_row: Variant, index: int) -> Dictiona
 		if not is_finite(buffer[component]):
 			return _row_error(ErrorCodes.VALUE_OUT_OF_RANGE, index, "transform", "does not fit the float32 buffer")
 	offset += _TRANSFORM_FLOATS
-	var previous_buffer: PackedFloat32Array = job.previous_buffer
-	var old_offset := index * int(job.old_stride) + _TRANSFORM_FLOATS
-	var has_previous := index < int(job.old_count)
-	var old_colors: bool = job.previous_settings.get("use_colors", false)
 	if job.use_colors:
 		if row.has("color"):
 			var color: Variant = McpJsonValues.parse_color(row.color)
 			if color == null or not _finite_color(color):
 				return _row_error(ErrorCodes.WRONG_TYPE, index, "color", "must be a finite Color")
-			if job.half_precision_channels and not _fits_compatibility_channel(color):
-				return _row_error(ErrorCodes.VALUE_OUT_OF_RANGE, index, "color", "must fit the Compatibility renderer's half-precision channel range")
 			_write_channel(buffer, offset, color)
-		elif has_previous and old_colors:
-			_copy_channel(buffer, offset, previous_buffer, old_offset)
 		else:
 			_write_channel(buffer, offset, Color.WHITE)
 		offset += _CHANNEL_FLOATS
@@ -323,11 +306,7 @@ static func _pack_row(job: Dictionary, raw_row: Variant, index: int) -> Dictiona
 			var custom: Variant = _parse_custom_data(row.custom_data)
 			if custom == null:
 				return _row_error(ErrorCodes.WRONG_TYPE, index, "custom_data", "must be an array of four finite shader values")
-			if job.half_precision_channels and not _fits_compatibility_channel(custom):
-				return _row_error(ErrorCodes.VALUE_OUT_OF_RANGE, index, "custom_data", "must fit the Compatibility renderer's half-precision channel range")
 			_write_channel(buffer, offset, custom)
-		elif has_previous and job.previous_settings.get("use_custom_data", false):
-			_copy_channel(buffer, offset, previous_buffer, old_offset + (_CHANNEL_FLOATS if old_colors else 0))
 		else:
 			_write_channel(buffer, offset, _ZERO_CUSTOM_DATA)
 	return {}
@@ -349,20 +328,11 @@ static func _finite_color(value: Color) -> bool:
 	return is_finite(value.r) and is_finite(value.g) and is_finite(value.b) and is_finite(value.a)
 
 
-static func _fits_compatibility_channel(value: Color) -> bool:
-	return maxf(maxf(absf(value.r), absf(value.g)), maxf(absf(value.b), absf(value.a))) < _COMPATIBILITY_CHANNEL_LIMIT
-
-
 static func _write_channel(buffer: PackedFloat32Array, offset: int, value: Color) -> void:
 	buffer[offset] = value.r
 	buffer[offset + 1] = value.g
 	buffer[offset + 2] = value.b
 	buffer[offset + 3] = value.a
-
-
-static func _copy_channel(to: PackedFloat32Array, to_offset: int, from: PackedFloat32Array, from_offset: int) -> void:
-	for component in _CHANNEL_FLOATS:
-		to[to_offset + component] = from[from_offset + component]
 
 
 static func _row_error(code: String, index: int, field: String, message: String) -> Dictionary:
@@ -403,8 +373,7 @@ static func _stage_candidate(job: Dictionary) -> Dictionary:
 		return ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Godot did not allocate the MultiMesh instance count")
 	if count > 0:
 		candidate.buffer = job.buffer
-	# Read back once. Compatibility stores color and custom channels at half
-	# precision, while the headless driver exposes full 32-bit values.
+	# Compare native buffers when deciding whether a property swap is necessary.
 	var candidate_buffer := _read_buffer(candidate)
 	if candidate_buffer.size() != count * int(job.stride):
 		return ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Godot did not retain the full MultiMesh instance buffer")

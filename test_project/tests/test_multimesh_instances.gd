@@ -96,7 +96,7 @@ func test_new_mesh_writes_ordered_transforms_and_all_channels() -> void:
 	])
 
 
-func test_grow_shrink_and_clear_preserve_settings_and_omitted_channels() -> void:
+func test_full_replacement_defaults_channels_and_preserves_resource_settings() -> void:
 	var original := _seed([
 		[0, 1, 0, 1, 7, 8, 9, 10],
 		[1, 0, 0, 0.5, -3, -4, -5, -6],
@@ -110,7 +110,7 @@ func test_grow_shrink_and_clear_preserve_settings_and_omitted_channels() -> void
 	_target.multimesh = original
 	var rows := [
 		{"transform": {"position": [3, 0, -2]}},
-		{"transform": {"position": [-4, 5, 6]}, "color": [0.25, 0.5, 0.75]},
+		{"transform": {"position": [-4, 5, 6]}, "color": [0.25, 0.5, 0.75], "custom_data": [2, 3, 4, 5]},
 		ORIGIN_ROW,
 	]
 	_success(_set_instances(rows), 3)
@@ -118,15 +118,17 @@ func test_grow_shrink_and_clear_preserve_settings_and_omitted_channels() -> void
 	_assert_preserved_settings(grown, original)
 	assert_eq(grown.visible_instance_count, 2)
 	_assert_buffer(grown, [
-		1, 0, 0, 3, 0, 1, 0, 0, 0, 0, 1, -2, 0, 1, 0, 1, 7, 8, 9, 10,
-		1, 0, 0, -4, 0, 1, 0, 5, 0, 0, 1, 6, 0.25, 0.5, 0.75, 1, -3, -4, -5, -6,
+		1, 0, 0, 3, 0, 1, 0, 0, 0, 0, 1, -2, 1, 1, 1, 1, 0, 0, 0, 0,
+		1, 0, 0, -4, 0, 1, 0, 5, 0, 0, 1, 6, 0.25, 0.5, 0.75, 1, 2, 3, 4, 5,
 		1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0,
 	])
 	_success(_set_instances([ORIGIN_ROW]), 1)
 	var shrunk := _target.multimesh
 	_assert_preserved_settings(shrunk, original)
 	assert_eq(shrunk.visible_instance_count, 1)
-	_assert_buffer(shrunk, IDENTITY_ROW + [0, 1, 0, 1, 7, 8, 9, 10])
+	assert_false(shrunk.use_colors)
+	assert_false(shrunk.use_custom_data)
+	_assert_buffer(shrunk, IDENTITY_ROW)
 	_success(_set_instances([]), 0)
 	var cleared := _target.multimesh
 	_assert_preserved_settings(cleared, original)
@@ -158,6 +160,25 @@ func test_empty_unassigned_slot_creates_no_resource_or_undo_action() -> void:
 	assert_is_error(_set_instances([ORIGIN_ROW]), McpErrorCodes.MISSING_REQUIRED_PARAM)
 	assert_eq(_target.multimesh, null)
 	assert_eq(_editor_state(), before)
+
+
+func test_row_limit_and_missing_deferred_context_leave_scene_unchanged() -> void:
+	var before := _editor_state()
+	var source := _add_source(BoxMesh.new())
+	var rows := []
+	rows.resize(Handler.MAX_INSTANCES)
+	rows.fill(ORIGIN_ROW)
+	var params := {"path": _path(_target), "mesh_node_path": _path(source), "instances": rows}
+	assert_is_error(_handler.set_instances(params), McpErrorCodes.INVALID_PARAMS)
+	rows.append(ORIGIN_ROW)
+	assert_is_error(_complete_job(params), McpErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_eq(_editor_state(), before)
+	rows.pop_back()
+	_success(_complete_job(params), Handler.MAX_INSTANCES)
+	var previous := _target.multimesh
+	previous.instance_count = Handler.MAX_INSTANCES + 1
+	assert_is_error(_set_instances([]), McpErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_true(_target.multimesh == previous)
 
 
 func test_populated_2d_multimesh_is_untouched() -> void:
@@ -202,7 +223,7 @@ func test_locked_mesh_source_is_readable_and_editable_target_persists() -> void:
 	var target := _fixture.get_node("Target") as MultiMeshInstance3D
 	var before := _editor_state()
 	var params := {"path": _path(target), "mesh_node_path": _path(source), "instances": [ORIGIN_ROW]}
-	var locked := _handler.set_instances(params)
+	var locked := _complete_job(params)
 	assert_is_error(locked, McpErrorCodes.INVALID_PARAMS)
 	assert_contains(locked.get("error", {}).get("message", ""), "Editable Children")
 	assert_eq(target.multimesh, null)
@@ -212,7 +233,7 @@ func test_locked_mesh_source_is_readable_and_editable_target_persists() -> void:
 	assert_true(_target.multimesh != null and _target.multimesh.mesh == source.mesh,
 		"a mesh on a locked instance remains available as a read-only source")
 	_root.set_editable_instance(_fixture, true)
-	_success(_handler.set_instances(params), 1)
+	_success(_complete_job(params), 1)
 	assert_true(target.multimesh != null and target.multimesh.mesh == source.mesh)
 	var packed := PackedScene.new()
 	assert_eq(packed.pack(_root), OK)
@@ -447,7 +468,16 @@ func _path(node: Node) -> String:
 func _set_instances(rows: Array, options := {}) -> Dictionary:
 	var params := {"path": _path(_target), "instances": rows}
 	params.merge(options)
-	return _handler.set_instances(params)
+	return _complete_job(params)
+
+
+func _complete_job(params: Dictionary) -> Dictionary:
+	var job := Handler._prepare_job(params, _undo, null, "")
+	if job.has("error"):
+		return job
+	while not Handler._step(job, Handler._FRAME_BUDGET_USEC):
+		pass
+	return job.result
 
 
 func _success(result: Dictionary, count: int, changed := true) -> Dictionary:
@@ -490,8 +520,6 @@ func _assert_buffer(resource: MultiMesh, expected: Array) -> void:
 func _assert_preserved_settings(actual: MultiMesh, original: MultiMesh) -> void:
 	assert_true(actual.mesh == original.mesh)
 	assert_eq(actual.transform_format, MultiMesh.TRANSFORM_3D)
-	assert_true(actual.use_colors)
-	assert_true(actual.use_custom_data)
 	assert_eq(actual.custom_aabb, BOUNDS)
 	assert_eq(actual.physics_interpolation_quality, MultiMesh.INTERP_QUALITY_HIGH)
 	assert_true(actual.resource_local_to_scene)
