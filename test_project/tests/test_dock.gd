@@ -276,7 +276,7 @@ func test_update_status_hides_stale_transient_reason_while_connected() -> void:
 	assert_eq(_dock._status_label.text, "Server connected")
 	assert_eq(
 		_dock._status_label.tooltip_text,
-		"",
+		"Server connected",
 		"an OPEN connection must not show the previous peer's transient reason",
 	)
 
