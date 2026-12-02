@@ -39,13 +39,35 @@ static func configure(
 	if not launch_error.is_empty():
 		return {"status": "error", "message": launch_error}
 	var config: Dictionary = read["data"]
-	var holder := _ensure_path(config, select_server_key_path(config, client))
+	var key_path := select_server_key_path(config, client)
+	var collision_error := _server_map_collision_error(client, config, key_path)
+	if not collision_error.is_empty():
+		return {"status": "error", "message": collision_error}
+	var legacy_shape := key_path == client.server_key_path_legacy
+	var holder := _ensure_path(config, key_path)
 	## Pass the existing entry through so `build_entry` can preserve user-mutable
 	## state (auto-approval lists, `disabled` toggles) instead of resetting it
 	## to descriptor defaults on every Configure click. See `entry_initial_fields`
-	## docs in `_base.gd`.
+	## docs in `_base.gd`. A version-gated shape change also reads the other
+	## shape's entry so user fields survive the migration.
 	var existing: Variant = holder.get(server_name, null)
-	holder[server_name] = build_entry(client, server_url, existing, launch)
+	var alternate_path := _alternate_server_key_path(client, key_path)
+	var alternate_holder: Variant = null
+	var alternate_entry: Variant = null
+	if not alternate_path.is_empty():
+		alternate_holder = _walk_path(config, alternate_path)
+		if alternate_holder is Dictionary:
+			alternate_entry = (alternate_holder as Dictionary).get(server_name, null)
+	if existing == null:
+		existing = alternate_entry
+	if legacy_shape and alternate_entry != null:
+		return {"status": "error", "message": _v1_existing_v2_error(client, alternate_holder, server_name)}
+	if alternate_entry != null:
+		var foreign_error := _foreign_alternate_error(client, alternate_entry, alternate_path)
+		if not foreign_error.is_empty():
+			return {"status": "error", "message": foreign_error}
+	holder[server_name] = build_entry(client, server_url, existing, launch, legacy_shape)
+	_remove_entry_at_path(config, alternate_path, server_name)
 
 	# F5: refuse to re-serialize a file whose parsed integers above 2^53 would
 	# lose precision. Editing by hand keeps those values intact.
@@ -92,33 +114,124 @@ static func _configure_merged(
 	var denylist_error := _denylist_error(client, tiers, server_name)
 	if not denylist_error.is_empty():
 		return {"status": "error", "message": denylist_error}
-	var target_index := 0
+	var gated := client.has_server_key_version_gate()
+	var legacy_shape := _merged_legacy_shape(client, tiers)
+	var active_path := client.server_key_path_legacy if legacy_shape else client.server_key_path
+	var alternate_path := _alternate_server_key_path(client, active_path) if gated else PackedStringArray()
+	var target_index := -1
+	var target_path := active_path
 	for index in range(tiers.size()):
 		var config: Dictionary = tiers[index]["data"]
-		var holder := _walk_path(config, select_server_key_path(config, client))
+		## Non-version-gated clients may keep the entry under one of their
+		## supported alias maps; use the same per-tier selector status uses.
+		var lookup_path := active_path if gated else select_server_key_path(config, client)
+		var holder := _walk_path(config, lookup_path)
 		if holder is Dictionary and holder.has(server_name):
 			target_index = index
+			target_path = lookup_path
 			## First-definition-wins clients keep the earliest defining tier;
 			## later tiers are dead, so updating one of those changes nothing.
 			if _first_wins(client):
 				break
+	if target_index < 0 and gated and not alternate_path.is_empty():
+		## A legacy entry in the other shape is the owner we are migrating.
+		## Choose the effective one with the client's merge order, so the new
+		## entry does not land in a lower-precedence file and create a second
+		## definition in the merge chain.
+		for index in range(tiers.size()):
+			var config: Dictionary = tiers[index]["data"]
+			var holder := _walk_path(config, alternate_path)
+			if holder is Dictionary and holder.has(server_name):
+				target_index = index
+				target_path = active_path
+				if _first_wins(client):
+					break
+	if target_index < 0:
+		target_index = 0
+		## No tier owns the entry, so this is a fresh install written to the
+		## first tier. Non-version-gated clients must reuse that tier's existing
+		## alias map, exactly as the single-file Configure path does; creating
+		## the canonical map can shadow the map the client actually reads
+		## (Pi resolves mcpServers ?? mcp-servers ?? servers).
+		if not gated:
+			target_path = select_server_key_path(tiers[target_index]["data"], client)
 	var tier: Dictionary = tiers[target_index]
 	if bool(tier.get("had_comments", false)):
 		return {"status": "error", "message": _commented_tier_write_error(str(tier["path"]), server_name)}
 	var config: Dictionary = tier["data"]
-	var holder := _ensure_path(config, select_server_key_path(config, client))
-	var existing: Variant = holder.get(server_name, null)
+	var collision_error := _server_map_collision_error(client, config, target_path)
+	if not collision_error.is_empty():
+		return {"status": "error", "message": collision_error}
+	var existing: Variant = null
+	var active_holder := _walk_path(config, target_path)
+	if active_holder is Dictionary and active_holder.has(server_name):
+		existing = active_holder[server_name]
+	var alternate_entry: Variant = null
+	var alternate_holder: Variant = null
+	if gated and not alternate_path.is_empty():
+		alternate_holder = _walk_path(config, alternate_path)
+		if alternate_holder is Dictionary:
+			alternate_entry = (alternate_holder as Dictionary).get(server_name, null)
+	if existing == null:
+		existing = alternate_entry
+	if legacy_shape and gated and not alternate_path.is_empty():
+		for other_tier in tiers:
+			var v2_error := _v1_existing_v2_error(
+				client, _walk_path(other_tier["data"], alternate_path), server_name
+			)
+			if not v2_error.is_empty():
+				return {"status": "error", "message": v2_error}
+	if alternate_entry != null:
+		var foreign_error := _foreign_alternate_error(client, alternate_entry, alternate_path)
+		if not foreign_error.is_empty():
+			return {"status": "error", "message": foreign_error}
+	if gated:
+		_remove_entry_at_path(config, alternate_path, server_name)
+	var holder := _ensure_path(config, target_path)
 	var disabled_error := _disabled_entry_error(client, tiers, server_name, existing, str(tier["path"]))
 	if not disabled_error.is_empty():
 		return {"status": "error", "message": disabled_error}
-	holder[server_name] = build_entry(client, server_url, existing, launch)
+	holder[server_name] = build_entry(client, server_url, existing, launch, legacy_shape)
+
+	var writes: Array[Dictionary] = []
+	if gated and not alternate_path.is_empty():
+		for index in range(tiers.size()):
+			if index == target_index:
+				continue
+			var other: Dictionary = tiers[index]
+			var other_config: Dictionary = other["data"]
+			var other_holder := _walk_path(other_config, alternate_path)
+			if not (other_holder is Dictionary and other_holder.has(server_name)):
+				continue
+			if bool(other.get("had_comments", false)):
+				return {"status": "error", "message": _commented_tier_write_error(str(other["path"]), server_name)}
+			var foreign_error := _foreign_alternate_error(
+				client, (other_holder as Dictionary)[server_name], alternate_path
+			)
+			if not foreign_error.is_empty():
+				return {"status": "error", "message": foreign_error}
+			var original_text := str(other["original_text"])
+			var updated := _text_remove_server_entry(original_text, alternate_path, server_name)
+			if updated != original_text:
+				writes.append({
+					"path": str(other["path"]),
+					"text": updated,
+					"original_text": original_text,
+				})
+
 	var path := str(tier["path"])
 	# F5: refuse to re-serialize a tier whose parsed integers above 2^53 would
 	# lose precision. The same check guards the simple `configure` path.
 	if _has_lossy_numbers(config):
 		return {"status": "error", "message": "Refusing to rewrite %s: contains integers above 2^53 that Godot's JSON parser would re-emit imprecise. Edit the file by hand." % path}
-	if not McpAtomicWrite.write(path, JSON.stringify(_narrow_integral_numbers(config), "\t", false)):
-		return {"status": "error", "message": "Cannot write to %s" % path}
+	writes.append({
+		"path": path,
+		"text": JSON.stringify(_narrow_integral_numbers(config), "\t", false),
+		"original_text": str(tier["original_text"]),
+	})
+	var written := _write_transaction(writes)
+	if not written.get("ok", false):
+		return {"status": "error", "message": str(written.get("error", "Cannot write configuration"))}
 	# Codex F1 caveat: when we wrote a global tier but couldn't find any project
 	# override in the roots we probed AND the user hasn't told us where Pi (or any
 	# external cwd client) actually runs from, we can't prove this write is the
@@ -169,13 +282,75 @@ static func check_status_details(
 	if not read["ok"]:
 		return {"status": McpClient.Status.ERROR, "error_msg": String(read["error"])}
 	var config: Dictionary = read["data"]
-	var holder := _walk_path(config, select_server_key_path(config, client))
-	if not (holder is Dictionary) or not holder.has(server_name):
-		return {"status": McpClient.Status.NOT_CONFIGURED, "error_msg": ""}
-	return _entry_status_details(client, holder[server_name], server_url, launch)
+	var key_path := select_server_key_path(config, client)
+	var legacy_shape := key_path == client.server_key_path_legacy
+	var holder := _walk_path(config, key_path)
+	var alternate_path := _alternate_server_key_path(client, key_path)
+	var alternate_holder: Variant = null
+	if not alternate_path.is_empty():
+		alternate_holder = _walk_path(config, alternate_path)
+	var has_active: bool = (holder is Dictionary and (holder as Dictionary).has(server_name))
+	var has_alternate: bool = (
+		alternate_holder is Dictionary and (alternate_holder as Dictionary).has(server_name)
+	)
+	## The active entry owns the status when both shapes are present. A stale
+	## legacy entry must not lend its `owned` flag to a foreign active entry.
+	if has_active:
+		var details := _entry_status_details(client, (holder as Dictionary)[server_name], server_url, launch, legacy_shape)
+		if has_alternate:
+			## Post-update cleanup may remove the duplicate only when both the
+			## active entry verifies and the duplicate is ours; a foreign
+			## duplicate must take the soft "foreign" path, not a hard Configure
+			## failure that would block startup.
+			if (
+				details.get("status") == McpClient.Status.CONFIGURED
+				and _entry_is_owned(client, (alternate_holder as Dictionary)[server_name])
+			):
+				details["owned"] = true
+			details["status"] = McpClient.Status.CONFIGURED_MISMATCH
+			details["error_msg"] = _alternate_shape_migration_message(client, alternate_path, key_path)
+		return details
+	if has_alternate:
+		var alternate_entry: Variant = (alternate_holder as Dictionary)[server_name]
+		var alternate_details := _entry_status_details(
+			client,
+			alternate_entry,
+			server_url,
+			launch,
+			not legacy_shape,
+		)
+		if alternate_details.get("status") == McpClient.Status.CONFIGURED:
+			alternate_details["owned"] = _entry_is_owned(client, alternate_entry)
+		alternate_details["status"] = McpClient.Status.CONFIGURED_MISMATCH
+		alternate_details["error_msg"] = _alternate_shape_migration_message(client, alternate_path, key_path)
+		return alternate_details
+	return {"status": McpClient.Status.NOT_CONFIGURED, "error_msg": ""}
 
 
 ## Verify the effective definition after applying the client's merge order.
+static func _merged_legacy_shape(client: McpClient, tiers: Array, allow_probe: bool = true) -> bool:
+	if not client.has_server_key_version_gate():
+		return false
+	var version := McpClientVersionGate.version_for(
+		client.server_key_path_version_cli,
+		client.server_key_path_version_args,
+		allow_probe,
+	)
+	if not version.is_empty():
+		return not McpClientVersionGate.at_least(version, client.server_key_path_version_min)
+	# Unknown version: an existing canonical map wins, then a legacy map.
+	# A V1 server literally named `servers` is a direct server definition, not
+	# the V2 envelope, so it must not select V2.
+	for tier in tiers:
+		var canonical := _walk_path(tier["data"], client.server_key_path)
+		if canonical != null and not McpClient.looks_like_direct_server(canonical):
+			return false
+	for tier in tiers:
+		if _walk_path(tier["data"], client.server_key_path_legacy) != null:
+			return true
+	return false
+
+
 static func _check_status_merged(
 	client: McpClient,
 	server_name: String,
@@ -190,11 +365,20 @@ static func _check_status_merged(
 	var loaded := _load_merge_tiers(client, allow_comments)
 	if not loaded.get("ok", false):
 		return {"status": McpClient.Status.ERROR, "error_msg": str(loaded.get("error", "Cannot read merged config tiers"))}
+	var tiers: Array = loaded.get("tiers", [])
+	var gated := client.has_server_key_version_gate()
+	var legacy_shape := _merged_legacy_shape(client, tiers)
+	var canonical_path := client.server_key_path_legacy if legacy_shape else client.server_key_path
+	var alternate_path := _alternate_server_key_path(client, canonical_path)
 	var effective: Variant = null
 	var effective_path := ""
-	for tier in loaded.get("tiers", []):
+	## Resolve the active entry first: its ownership decides whether a
+	## post-update migration may repin the entry. A stale entry in the other
+	## shape must never lend its `owned` flag to a foreign active entry.
+	for tier in tiers:
 		var config: Dictionary = tier["data"]
-		var holder := _walk_path(config, select_server_key_path(config, client))
+		var lookup_path := canonical_path if gated else select_server_key_path(config, client)
+		var holder := _walk_path(config, lookup_path)
 		if holder is Dictionary and holder.has(server_name):
 			effective = holder[server_name]
 			effective_path = str(tier["path"])
@@ -202,12 +386,58 @@ static func _check_status_merged(
 			## client actually reads; stop instead of overwriting with a dead one.
 			if _first_wins(client):
 				break
+	var alternate_entry: Variant = null
+	var alternate_entry_path := ""
+	var alternate_has_comments := false
+	if gated and not alternate_path.is_empty():
+		for tier in tiers:
+			var config: Dictionary = tier["data"]
+			var alternate_holder := _walk_path(config, alternate_path)
+			if alternate_holder is Dictionary and alternate_holder.has(server_name):
+				alternate_entry = alternate_holder[server_name]
+				alternate_entry_path = str(tier["path"])
+				alternate_has_comments = bool(tier.get("had_comments", false))
+				if _first_wins(client):
+					break
+	var has_alternate := not alternate_entry_path.is_empty()
+	if effective != null and has_alternate:
+		var details := _entry_status_details(client, effective, server_url, launch, legacy_shape)
+		var alternate_removable := _entry_is_owned(client, alternate_entry) and not alternate_has_comments
+		if not alternate_removable:
+			## Configure refuses a foreign or commented alternate. Report a soft
+			## foreign mismatch so the post-update repin defers instead of
+			## blocking startup on a refusal.
+			details["owned"] = false
+		elif details.get("status") == McpClient.Status.CONFIGURED:
+			details["owned"] = true
+		details["status"] = McpClient.Status.CONFIGURED_MISMATCH
+		details["error_msg"] = _alternate_shape_migration_message(client, alternate_path, canonical_path)
+		return details
+	if effective == null and has_alternate:
+		var details := _entry_status_details(
+			client,
+			alternate_entry,
+			server_url,
+			launch,
+			not legacy_shape,
+		)
+		if details.get("status") == McpClient.Status.CONFIGURED:
+			## A verifying V1 entry is the common major-update state; it must be
+			## owned so the repin runs, not filed as the user's own server.
+			details["owned"] = _entry_is_owned(client, alternate_entry)
+		if alternate_has_comments:
+			## Configure cannot migrate a commented tier; route the post-update
+			## repin to the soft foreign path instead of a startup-blocking error.
+			details["owned"] = false
+		details["status"] = McpClient.Status.CONFIGURED_MISMATCH
+		details["error_msg"] = _alternate_shape_migration_message(client, alternate_path, canonical_path)
+		return details
 	var project := _load_project_definitions(client, server_name, project_roots, allow_comments)
 	if not project.get("ok", false):
 		return {"status": McpClient.Status.ERROR, "error_msg": str(project.get("error", "Cannot inspect project config tiers"))}
 	var project_tiers: Array = project.get("tiers", [])
 	if effective != null or not project_tiers.is_empty():
-		var denylist_error := _denylist_error(client, loaded.get("tiers", []), server_name)
+		var denylist_error := _denylist_error(client, tiers, server_name)
 		if not denylist_error.is_empty():
 			return {"status": McpClient.Status.CONFIGURED_MISMATCH, "error_msg": denylist_error}
 	if not project_tiers.is_empty():
@@ -220,10 +450,10 @@ static func _check_status_merged(
 		# only the file the user actually has to edit.
 		var effective_index := 0 if _first_wins(client) else project_tiers.size() - 1
 		var effective_tier: Dictionary = project_tiers[effective_index]
-		var disabled_error := _disabled_entry_error(client, loaded.get("tiers", []), server_name, effective_tier["entry"], str(effective_tier["path"]))
+		var disabled_error := _disabled_entry_error(client, tiers, server_name, effective_tier["entry"], str(effective_tier["path"]))
 		if not disabled_error.is_empty():
 			return {"status": McpClient.Status.CONFIGURED_MISMATCH, "error_msg": disabled_error}
-		var details := _entry_status_details(client, effective_tier["entry"], server_url, launch)
+		var details := _entry_status_details(client, effective_tier["entry"], server_url, launch, legacy_shape)
 		if details.get("status") != McpClient.Status.CONFIGURED:
 			## Keep `owned` from the effective entry: the post-update migration
 			## decides from it whether this mismatch is ours to repin.
@@ -235,10 +465,10 @@ static func _check_status_merged(
 		return details
 	if effective == null:
 		return {"status": McpClient.Status.NOT_CONFIGURED, "error_msg": ""}
-	var disabled_error := _disabled_entry_error(client, loaded.get("tiers", []), server_name, effective, effective_path)
+	var disabled_error := _disabled_entry_error(client, tiers, server_name, effective, effective_path)
 	if not disabled_error.is_empty():
 		return {"status": McpClient.Status.CONFIGURED_MISMATCH, "error_msg": disabled_error}
-	return _entry_status_details(client, effective, server_url, launch)
+	return _entry_status_details(client, effective, server_url, launch, legacy_shape)
 
 
 static func _entry_status_details(
@@ -246,18 +476,19 @@ static func _entry_status_details(
 	entry: Variant,
 	server_url: String,
 	launch: Dictionary,
+	legacy_shape: bool = false,
 ) -> Dictionary:
 	if not (entry is Dictionary):
 		return {"status": McpClient.Status.NOT_CONFIGURED, "error_msg": ""}
 	var launch_error := command_launch_error(client, launch)
 	if not launch_error.is_empty():
 		return {"status": McpClient.Status.ERROR, "error_msg": launch_error}
-	if verify_entry(client, entry, server_url, launch):
+	if verify_entry(client, entry, server_url, launch, legacy_shape):
 		return McpClient.configured_details(entry_env_overrides(client, entry))
 	return {
 		"status": McpClient.Status.CONFIGURED_MISMATCH,
 		"error_msg": "",
-		"owned": McpClient.launch_values_mention_godot_ai(McpClient.entry_launch_values(entry)),
+		"owned": _entry_is_owned(client, entry),
 	}
 
 
@@ -300,7 +531,11 @@ static func remove(
 	var config: Dictionary = file_read.get("data", {})
 	var key_path := select_server_key_path(config, client)
 	var original_text: String = str(file_read.get("original_text", ""))
-	var updated: String = _text_remove_server_entry(original_text, key_path, server_name)
+	var updated := original_text
+	updated = _text_remove_server_entry(updated, key_path, server_name)
+	var alternate_path := _alternate_server_key_path(client, key_path)
+	if not alternate_path.is_empty():
+		updated = _text_remove_server_entry(updated, alternate_path, server_name)
 	if updated == original_text:
 		return {"status": "ok", "message": "Not configured"}
 	if not McpAtomicWrite.write(path, updated):
@@ -329,23 +564,42 @@ static func _remove_merged(
 	var loaded := _load_merge_tiers(client)
 	if not loaded.get("ok", false):
 		return {"status": "error", "message": str(loaded.get("error", "Cannot read merged config tiers"))}
+	var tiers: Array = loaded.get("tiers", [])
+	var gated := client.has_server_key_version_gate()
+	var legacy_shape := _merged_legacy_shape(client, tiers)
+	var active_path := client.server_key_path_legacy if legacy_shape else client.server_key_path
+	var alternate_path := _alternate_server_key_path(client, active_path) if gated else PackedStringArray()
 	var writes: Array[Dictionary] = []
-	for tier in loaded.get("tiers", []):
+	for tier in tiers:
 		if not tier.get("exists", false):
 			continue
-		var key_path := select_server_key_path(tier["data"], client)
-		var parsed_holder: Variant = _walk_path(tier["data"], key_path)
-		if not (parsed_holder is Dictionary and parsed_holder.has(server_name)):
+		var original: String = str(tier.get("original_text", ""))
+		var updated := original
+		var owns_entry := false
+		var lookup_paths: Array[PackedStringArray] = []
+		if gated:
+			lookup_paths.append(active_path)
+			if not alternate_path.is_empty():
+				lookup_paths.append(alternate_path)
+		else:
+			lookup_paths.append(select_server_key_path(tier["data"], client))
+		for key_path in lookup_paths:
+			if key_path.is_empty():
+				continue
+			var parsed_holder: Variant = _walk_path(tier["data"], key_path)
+			if not (parsed_holder is Dictionary and parsed_holder.has(server_name)):
+				continue
+			owns_entry = true
+			# Token-preserving removal (F5): edit `original` textually instead of
+			# re-serialising the parsed config. This preserves every byte outside
+			# the entry block, so unrelated integers (including those above the
+			# IEEE-754 exact-int range that `_narrow_integral_numbers` cannot
+			# round-trip) keep their original literals.
+			updated = _text_remove_server_entry(updated, key_path, server_name)
+		if not owns_entry:
 			continue  # entry not in this tier; never scan a tier we would not change
 		if bool(tier.get("had_comments", false)):
 			return {"status": "error", "message": _commented_tier_write_error(str(tier["path"]), server_name)}
-		var original: String = str(tier.get("original_text", ""))
-		# Token-preserving removal (F5): edit `original` textually instead of
-		# re-serialising the parsed config. This preserves every byte outside
-		# the entry block, so unrelated integers (including those above the
-		# IEEE-754 exact-int range that `_narrow_integral_numbers` cannot
-		# round-trip) keep their original literals.
-		var updated: String = _text_remove_server_entry(original, key_path, server_name)
 		if updated == original:
 			continue  # entry not in this tier; skip
 		writes.append({
@@ -361,6 +615,33 @@ static func _remove_merged(
 	return {"status": "ok", "message": "%s configuration removed" % client.display_name}
 
 
+static func _command_extra_fields(client: McpClient, legacy_shape: bool) -> Dictionary:
+	var fields: Variant = (
+		client.get("command_extra_fields_legacy")
+		if legacy_shape
+		else client.get("command_extra_fields")
+	)
+	return fields if fields is Dictionary else {}
+
+
+static func _command_initial_fields(client: McpClient, legacy_shape: bool) -> Dictionary:
+	var fields: Variant = (
+		client.get("command_initial_fields_legacy")
+		if legacy_shape
+		else client.get("command_initial_fields")
+	)
+	return fields if fields is Dictionary else {}
+
+
+static func _command_legacy_keys(client: McpClient, legacy_shape: bool) -> PackedStringArray:
+	var keys: Variant = (
+		client.get("command_legacy_keys_legacy")
+		if legacy_shape
+		else client.get("command_legacy_keys")
+	)
+	return keys if keys is PackedStringArray else PackedStringArray()
+
+
 ## Synthesize the entry dict the strategy writes under
 ## `server_key_path[server_name]`. Both URL and command entries deep-copy the
 ## existing dict before overwriting strategy-owned fields, preserving unknown
@@ -370,6 +651,7 @@ static func build_entry(
 	server_url: String,
 	existing: Variant = null,
 	launch: Dictionary = {},
+	legacy_shape: bool = false,
 ) -> Dictionary:
 	if _is_supported_command_shape(client.command_shape):
 		var command_entry: Dictionary = (existing as Dictionary).duplicate(true) if existing is Dictionary else {}
@@ -384,10 +666,24 @@ static func build_entry(
 			command_entry["args"] = _array_copy(launch.get("args", []))
 		if not client.command_transport_key.is_empty():
 			command_entry[client.command_transport_key] = client.command_transport_value
-		for key in client.command_initial_fields:
+		var extra_fields := _command_extra_fields(client, legacy_shape)
+		for key in extra_fields:
+			command_entry[key] = extra_fields[key]
+		if not legacy_shape:
+			_apply_legacy_field_migrations(command_entry, client.get("command_legacy_field_migrations"))
+			var timeout: Variant = command_entry.get("timeout")
+			if timeout is int or timeout is float:
+				var timeout_keys: Variant = client.get("command_timeout_object_keys")
+				if timeout_keys is PackedStringArray and not (timeout_keys as PackedStringArray).is_empty():
+					var expanded := {}
+					for key in timeout_keys:
+						expanded[String(key)] = int(timeout)
+					command_entry["timeout"] = expanded
+		var initial_fields := _command_initial_fields(client, legacy_shape)
+		for key in initial_fields:
 			if not command_entry.has(key):
-				command_entry[key] = client.command_initial_fields[key]
-		for key in client.command_legacy_keys:
+				command_entry[key] = initial_fields[key]
+		for key in _command_legacy_keys(client, legacy_shape):
 			command_entry.erase(String(key))
 		_remove_legacy_env_keys(command_entry, client.command_env_legacy_keys)
 		return command_entry
@@ -420,11 +716,16 @@ static func verify_entry(
 	entry: Dictionary,
 	server_url: String,
 	launch: Dictionary = {},
+	legacy_shape: bool = false,
 ) -> bool:
 	if client.command_shape != McpClient.CommandShape.NONE:
 		if not _is_supported_command_shape(client.command_shape) or not bool(launch.get("ok", false)):
 			return false
-		for key in client.command_legacy_keys:
+		var extra_fields := _command_extra_fields(client, legacy_shape)
+		for key in extra_fields:
+			if entry.get(key) != extra_fields[key]:
+				return false
+		for key in _command_legacy_keys(client, legacy_shape):
 			if entry.has(String(key)):
 				if not client.command_legacy_key_exceptions.has(String(key)):
 					return false
@@ -480,6 +781,22 @@ static func _launch_argv(launch: Dictionary) -> Array:
 	var argv: Array = [str(launch.get("command", ""))]
 	argv.append_array(_array_copy(launch.get("args", [])))
 	return argv
+
+
+static func _apply_legacy_field_migrations(entry: Dictionary, migrations: Variant) -> void:
+	if not (migrations is Dictionary):
+		return
+	for old_key in migrations:
+		if not entry.has(String(old_key)):
+			continue
+		var spec: Variant = migrations[old_key]
+		if not (spec is Dictionary):
+			continue
+		var target := str(spec.get("target", ""))
+		if target.is_empty() or entry.has(target):
+			continue
+		var value: Variant = entry[String(old_key)]
+		entry[target] = (not bool(value)) if bool(spec.get("invert", false)) else value
 
 
 static func _remove_legacy_env_keys(entry: Dictionary, legacy_keys: PackedStringArray) -> void:
@@ -723,19 +1040,134 @@ static func _walk_path(root: Dictionary, key_path: PackedStringArray) -> Variant
 ## higher-precedence canonical map that shadows an existing legacy map. A
 ## non-null scalar still wins, matching nullish-coalescing parsers; Configure's
 ## `_ensure_path` then repairs it using the strategy's existing behavior.
-static func select_server_key_path(root: Dictionary, client: McpClient) -> PackedStringArray:
-	var candidates: Array[PackedStringArray] = [client.server_key_path]
-	# Dynamic access keeps mixed-snapshot self-updates parse-safe when a new
-	# strategy is briefly loaded with an older McpClient base (#398/#736).
-	var aliases = client.get("server_key_path_aliases")
-	if aliases is Array:
-		for alias in aliases:
-			if alias is PackedStringArray:
-				candidates.append(alias)
+static func select_server_key_path(
+	root: Dictionary, client: McpClient, allow_probe: bool = true
+) -> PackedStringArray:
+	# A version-gated descriptor resolves the shape the installed client reads;
+	# aliases are only useful while the canonical shape is active. Keeping the
+	# legacy path out of the alias list is what lets Configure migrate an old
+	# `mcp.<name>` entry into `mcp.servers` instead of rewriting it in place.
+	var active := client.resolved_server_key_path(root, allow_probe)
+	var candidates: Array[PackedStringArray] = [active]
+	if active == client.server_key_path:
+		# Dynamic access keeps mixed-snapshot self-updates parse-safe when a new
+		# strategy is briefly loaded with an older McpClient base (#398/#736).
+		var aliases = client.get("server_key_path_aliases")
+		if aliases is Array:
+			for alias in aliases:
+				if alias is PackedStringArray:
+					candidates.append(alias)
 	for key_path in candidates:
 		if _walk_path(root, key_path) != null:
 			return key_path
-	return client.server_key_path
+	return active
+
+
+static func _alternate_shape_migration_message(
+	client: McpClient, alternate_path: PackedStringArray, active_path: PackedStringArray
+) -> String:
+	return "%s has an entry under `%s` outside the active `%s` map. Run Configure to migrate it." % [
+		client.display_name,
+		".".join(alternate_path),
+		".".join(active_path),
+	]
+
+
+## A V1 server can literally be named `servers`, which makes `mcp.servers`
+## a single server definition instead of the V2 envelope. Writing into it would
+## corrupt that user entry, so refuse and name the collision.
+static func _server_map_collision_message(client: McpClient, key_path: PackedStringArray) -> String:
+	return "%s has a V1 server definition under `%s`, not the V2 server map. Rename that server before configuring, or use the OpenCode 1.x CLI." % [
+		client.display_name,
+		".".join(key_path),
+	]
+
+
+static func _server_map_collision_error(
+	client: McpClient, root: Dictionary, key_path: PackedStringArray
+) -> String:
+	if not client.has_server_key_version_gate() or key_path != client.server_key_path:
+		return ""
+	if McpClient.looks_like_direct_server(_walk_path(root, key_path)):
+		return _server_map_collision_message(client, key_path)
+	return ""
+
+
+## The V2 map cannot be downgraded automatically: OpenCode 1.x reads every
+## `mcp` member as a server. Refuse and name the one manual fix.
+static func _v1_existing_v2_error(
+	client: McpClient, holder: Variant, server_name: String
+) -> String:
+	if not (holder is Dictionary) or McpClient.looks_like_direct_server(holder):
+		return ""
+	if not (holder as Dictionary).has(server_name):
+		return ""
+	return "Refusing to configure %s for OpenCode 1.x: the V2 `mcp.servers` entry for %s already exists. Remove it manually or upgrade OpenCode." % [
+		client.display_name,
+		server_name,
+	]
+
+
+static func _entry_is_owned(client: McpClient, entry: Variant) -> bool:
+	return entry is Dictionary and McpClient.launch_values_mention_godot_ai(
+		McpClient.entry_launch_values(entry)
+	)
+
+
+## The pre-attach plugin wrote exactly `{type: "remote", url: <local>, enabled}`
+## with no headers. Recognize only that shape for the user-clicked Configure
+## migration; status keeps URL entries foreign so a major-update repin cannot
+## rewrite a user's local proxy automatically.
+static func _entry_is_legacy_plugin_url(client: McpClient, entry: Variant) -> bool:
+	if not client.has_server_key_version_gate() or not (entry is Dictionary):
+		return false
+	if entry.has("command") or entry.has("headers"):
+		return false
+	var url_field := client.entry_url_field
+	if url_field.is_empty() or not entry.has(url_field):
+		return false
+	var url := str(entry[url_field]).to_lower()
+	if not (
+		url.begins_with("http://127.0.0.1:")
+		or url.begins_with("http://localhost:")
+		or url.begins_with("http://[::1]:")
+	):
+		return false
+	if not url.ends_with("/mcp"):
+		return false
+	var type_key := String(client.get("command_transport_key"))
+	return type_key.is_empty() or str(entry.get(type_key, "")) == "remote"
+
+
+static func _foreign_alternate_error(
+	client: McpClient, entry: Variant, alternate_path: PackedStringArray
+) -> String:
+	if entry == null or _entry_is_owned(client, entry) or _entry_is_legacy_plugin_url(client, entry):
+		return ""
+	return "Refusing to remove the %s entry under `%s`: it launches something other than Godot AI. Rename or remove it manually, then run Configure again." % [
+		client.display_name,
+		".".join(alternate_path),
+	]
+
+
+## The other shape's map path for a version-gated descriptor, or an empty
+## array when the descriptor is single-shape.
+static func _alternate_server_key_path(client: McpClient, active_path: PackedStringArray) -> PackedStringArray:
+	if active_path == client.server_key_path and not client.server_key_path_legacy.is_empty():
+		return client.server_key_path_legacy
+	if active_path == client.server_key_path_legacy and not client.server_key_path.is_empty():
+		return client.server_key_path
+	return PackedStringArray()
+
+
+static func _remove_entry_at_path(root: Dictionary, key_path: PackedStringArray, server_name: String) -> bool:
+	if key_path.is_empty():
+		return false
+	var holder := _walk_path(root, key_path)
+	if not (holder is Dictionary) or not holder.has(server_name):
+		return false
+	holder.erase(server_name)
+	return true
 
 
 static func _uses_merge_tiers(client: McpClient) -> bool:
@@ -862,6 +1294,7 @@ static func _load_project_definitions(
 	server_name: String,
 	project_roots: PackedStringArray,
 	allow_comments: bool = false,
+	allow_probe: bool = true,
 ) -> Dictionary:
 	var tiers: Array[Dictionary] = []
 	for path in _project_candidate_paths(client, project_roots):
@@ -869,8 +1302,15 @@ static func _load_project_definitions(
 		if not read.get("ok", false):
 			return {"ok": false, "error": "Cannot inspect project config %s: %s" % [path, read.get("error", "invalid JSON")]}
 		var config: Dictionary = read["data"]
-		var key_path := select_server_key_path(config, client)
+		var key_path := select_server_key_path(config, client, allow_probe)
 		var holder := _walk_path(config, key_path)
+		if not (holder is Dictionary and holder.has(server_name)):
+			var alternate_path := _alternate_server_key_path(client, key_path)
+			if not alternate_path.is_empty():
+				var alternate_holder := _walk_path(config, alternate_path)
+				if alternate_holder is Dictionary and alternate_holder.has(server_name):
+					key_path = alternate_path
+					holder = alternate_holder
 		if holder is Dictionary and holder.has(server_name):
 			tiers.append({
 				"path": path,
@@ -981,7 +1421,9 @@ static func authoritative_tier_path(
 	if not _uses_merge_tiers(client):
 		return ""
 	var allow_comments := _status_allows_comments(client)
-	var project := _load_project_definitions(client, server_name, project_roots, allow_comments)
+	## Open/Reveal is a dock read on the main thread: never probe the client
+	## CLI here. A cache miss falls back to the file shape.
+	var project := _load_project_definitions(client, server_name, project_roots, allow_comments, false)
 	if not bool(project.get("ok", false)):
 		return ""
 	var project_tiers: Array = project.get("tiers", [])
@@ -1000,14 +1442,29 @@ static func authoritative_tier_path(
 	# `selected_path` on every match (Pi's [mcp.json, .mcp.json] order then
 	# leaves the higher-precedence `.mcp.json`); first-wins clients stop at
 	# the first match, which is the file the client actually reads.
+	var gated := client.has_server_key_version_gate()
+	var legacy_shape := _merged_legacy_shape(client, tiers, false)
+	var active_path := client.server_key_path_legacy if legacy_shape else client.server_key_path
+	var alternate_path := _alternate_server_key_path(client, active_path) if gated else PackedStringArray()
 	var selected_path: String = ""
+	var found_active := false
 	for tier in tiers:
 		var data: Dictionary = tier.get("data", {})
-		var holder: Variant = _walk_path(data, select_server_key_path(data, client))
+		var lookup_path := active_path if gated else select_server_key_path(data, client, false)
+		var holder: Variant = _walk_path(data, lookup_path)
 		if holder is Dictionary and holder.has(server_name):
 			selected_path = str(tier.get("path", ""))
+			found_active = true
 			if _first_wins(client):
 				break
+	if not found_active and gated and not alternate_path.is_empty():
+		for tier in tiers:
+			var data: Dictionary = tier.get("data", {})
+			var alternate_holder: Variant = _walk_path(data, alternate_path)
+			if alternate_holder is Dictionary and alternate_holder.has(server_name):
+				selected_path = str(tier.get("path", ""))
+				if _first_wins(client):
+					break
 	return selected_path
 
 
@@ -1023,7 +1480,9 @@ static func manual_target_details(
 	# "Target inspection failed" for the file its own client ships.
 	var allow_comments := _status_allows_comments(client)
 	if _uses_merge_tiers(client):
-		var project := _load_project_definitions(client, server_name, project_roots, allow_comments)
+		## Manual instructions are built on the dock's main thread; use the
+		## cached version only and fall back to the file shape on a miss.
+		var project := _load_project_definitions(client, server_name, project_roots, allow_comments, false)
 		if not project.get("ok", false):
 			return {"ok": false, "error": project.get("error", "Cannot inspect project config tiers")}
 		var project_tiers: Array = project.get("tiers", [])
@@ -1035,35 +1494,75 @@ static func manual_target_details(
 				"ok": true,
 				"path": selected_project["path"],
 				"key_path": selected_project["key_path"],
+				"legacy_shape": selected_project["key_path"] == client.server_key_path_legacy,
 			}
 		var loaded := _load_merge_tiers(client, allow_comments)
 		if not loaded.get("ok", false):
 			return {"ok": false, "error": loaded.get("error", "Cannot read merged config tiers")}
 		var tiers: Array = loaded.get("tiers", [])
+		var gated := client.has_server_key_version_gate()
+		var legacy_shape := _merged_legacy_shape(client, tiers, false)
+		var active_path := client.server_key_path_legacy if legacy_shape else client.server_key_path
+		var alternate_path := _alternate_server_key_path(client, active_path) if gated else PackedStringArray()
 		var selected: Variant = tiers[0] if not tiers.is_empty() else null
+		var selected_key_path := active_path
+		## Prefer a tier that owns the active shape, matching Configure. An
+		## alternate entry redirects the instructions only when no active entry
+		## exists anywhere; otherwise a dead legacy entry in a later tier would
+		## move the manual target away from the file Configure edits.
+		var found_active := false
 		for tier in tiers:
 			var config: Dictionary = tier["data"]
-			var holder := _walk_path(config, select_server_key_path(config, client))
+			var lookup_path := active_path if gated else select_server_key_path(config, client, false)
+			var holder := _walk_path(config, lookup_path)
 			if holder is Dictionary and holder.has(server_name):
 				selected = tier
+				selected_key_path = lookup_path
+				found_active = true
 				## First-wins clients read the earliest defining tier; later
 				## matches are dead and must not redirect the manual flow.
 				if _first_wins(client):
 					break
+		if not found_active and gated and not alternate_path.is_empty():
+			for tier in tiers:
+				var config: Dictionary = tier["data"]
+				var alternate_holder := _walk_path(config, alternate_path)
+				if alternate_holder is Dictionary and alternate_holder.has(server_name):
+					## The legacy owner's file is where the user must migrate,
+					## but the instruction must name the active destination shape.
+					selected = tier
+					selected_key_path = active_path
+					if _first_wins(client):
+						break
+		var alternate_file := ""
+		if gated and not alternate_path.is_empty():
+			for tier in tiers:
+				var alternate_holder := _walk_path(tier["data"], alternate_path)
+				if alternate_holder is Dictionary and alternate_holder.has(server_name):
+					alternate_file = str(tier["path"])
+					if _first_wins(client):
+						break
 		if selected != null:
 			var config: Dictionary = selected["data"]
+			if not gated:
+				selected_key_path = select_server_key_path(config, client, false)
 			return {
 				"ok": true,
 				"path": selected["path"],
-				"key_path": select_server_key_path(config, client),
+				"key_path": selected_key_path,
+				"legacy_shape": selected_key_path == client.server_key_path_legacy,
+				"alternate_file": alternate_file,
+				"alternate_path": alternate_path,
 			}
 	var read := _read_or_init(fallback_path, allow_comments)
 	if not read.get("ok", false):
 		return {"ok": false, "error": "Cannot inspect %s: %s" % [fallback_path, read.get("error", "invalid JSON")]}
+	var fallback_key_path := select_server_key_path(read["data"], client, false)
 	return {
 		"ok": true,
 		"path": fallback_path,
-		"key_path": select_server_key_path(read["data"], client),
+		"key_path": fallback_key_path,
+		"legacy_shape": fallback_key_path == client.server_key_path_legacy,
 	}
 
 

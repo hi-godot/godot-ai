@@ -24,6 +24,10 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
 ### Fixed
 
+- OpenCode auto-configuration now writes the V2 `mcp.servers` shape with the
+  required `protocol: "legacy"` pin, migrates an existing top-level
+  `mcp.godot-ai` entry, and keeps the V1 shape for older installs
+  ([#1241](https://github.com/hi-godot/godot-ai/issues/1241)).
 - After the editor's automatic re-probing gives up, it keeps checking every
   60 seconds, read-only, for a godot-ai server it can prove, and adopts it.
   A server that comes back later (`godot-ai attach`, a restart after a crash)

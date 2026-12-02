@@ -158,8 +158,24 @@ var _config_path_warning_mutex := Mutex.new()
 ## Path inside the config object where the per-server map lives.
 ## Cursor / Claude Desktop / most others: ["mcpServers"]
 ## VS Code:                                ["servers"]
-## OpenCode:                               ["mcp"]
+## OpenCode:                               ["mcp", "servers"] (V2); V1 used ["mcp"]
 var server_key_path: PackedStringArray = PackedStringArray()
+
+## Optional alternate server-map path for clients whose config shape changed
+## across releases. When `server_key_path_version_min` is set, the strategies
+## probe `server_key_path_version_cli` and write:
+##   - `server_key_path` at/above the minimum version
+##   - `server_key_path_legacy` below it
+## When the installed version cannot be determined, an existing map in the
+## config wins; with no existing map the canonical `server_key_path` is used.
+var server_key_path_legacy: PackedStringArray = PackedStringArray()
+
+## CLI names and arguments used by the optional version gate above. Empty
+## `server_key_path_version_min` disables the gate.
+var server_key_path_version_cli: PackedStringArray = PackedStringArray()
+var server_key_path_version_args: PackedStringArray = PackedStringArray(["--version"])
+var server_key_path_version_min: String = ""
+
 ## Alternative server-map paths accepted by the client, in precedence order
 ## after `server_key_path`. JSON strategy operations select the first non-null
 ## existing path so Configure, status, and Remove agree with the client parser.
@@ -243,9 +259,33 @@ var command_legacy_key_exceptions: Dictionary = {}
 ## user-owned and survive Configure. Currently consumed by the JSON strategy.
 var command_env_legacy_keys: PackedStringArray = PackedStringArray()
 
+## Optional value-preserving migrations for keys in `command_legacy_keys`.
+## Each entry is `{old_key: {"target": new_key, "invert": bool}}`. When the old
+## key is present and the target is not, Configure writes the mapped value
+## before scrubbing the old key. OpenCode maps V1 `enabled: false` to V2
+## `disabled: true`. Only applied to the current (non-legacy) shape.
+var command_legacy_field_migrations: Dictionary = {}
+
+## V1's single integer `timeout` expands to these keys when writing a modern
+## command entry. Empty means the client has no object-form timeout.
+var command_timeout_object_keys: PackedStringArray = PackedStringArray()
+
+## Required fields for command entries, written on every Configure and
+## verified by the default verifier. Unlike `command_initial_fields`, these are
+## not user-mutable state - use them for transport/schema pins such as
+## OpenCode V2's `protocol: "legacy"`.
+var command_extra_fields: Dictionary = {}
+
+## Legacy-shape variants of the command fields above. Strategies select these
+## when the descriptor's version gate says the installed client predates the
+## current config shape. Empty dictionaries/lists mean "none".
+var command_extra_fields_legacy: Dictionary = {}
+var command_legacy_keys_legacy: PackedStringArray = PackedStringArray()
+
 ## Defaults seeded only for a new entry. Reconfigure preserves user values.
 ## Codex uses this for enabled/startup/tool timeout defaults.
 var command_initial_fields: Dictionary = {}
+var command_initial_fields_legacy: Dictionary = {}
 
 ## Declarative documentation of fields owned by the user and timeout fields
 ## supported by this client. Strategies preserve these values and tests pin
@@ -315,6 +355,73 @@ var toml_legacy_section_aliases: PackedStringArray = PackedStringArray()
 ## Lines (without the [header]) emitted under the section, with `{url}`
 ## tokens. Substituted at call time.
 var toml_body_template: PackedStringArray = PackedStringArray()
+
+
+## Whether this descriptor declares a version-gated config shape.
+func has_server_key_version_gate() -> bool:
+	return not server_key_path_legacy.is_empty() and not server_key_path_version_min.is_empty()
+
+
+## Whether the installed client uses the legacy config shape. A known version
+## is authoritative. When the probe fails, an existing map in `root` is the
+## fallback; with neither signal the canonical (current) shape wins.
+func uses_legacy_server_key_path(root: Dictionary = {}, allow_probe: bool = true) -> bool:
+	if not has_server_key_version_gate():
+		return false
+	var version := McpClientVersionGate.version_for(
+		server_key_path_version_cli,
+		server_key_path_version_args,
+		allow_probe,
+	)
+	if not version.is_empty():
+		return not McpClientVersionGate.at_least(version, server_key_path_version_min)
+	if not root.is_empty():
+		var canonical := _dictionary_path_value(root, server_key_path)
+		## A null canonical value is absent; an empty object is a present map.
+		## A direct server definition (OpenCode's V1 server literally named
+		## `servers`) is not the nested map the V2 client reads.
+		if canonical != null and not looks_like_direct_server(canonical):
+			return false
+		if _dictionary_path_value(root, server_key_path_legacy) != null:
+			return true
+	return false
+
+
+func resolved_server_key_path(root: Dictionary = {}, allow_probe: bool = true) -> PackedStringArray:
+	if uses_legacy_server_key_path(root, allow_probe):
+		return server_key_path_legacy
+	return server_key_path
+
+
+static func _dictionary_path_value(root: Dictionary, key_path: PackedStringArray) -> Variant:
+	var current: Variant = root
+	for key in key_path:
+		if not (current is Dictionary) or not current.has(key):
+			return null
+		current = current[key]
+	return current
+
+
+## Mirrors OpenCode's `isDirectServer`: an object carrying a scalar/null
+## `type` or `enabled` member is one server definition, not a server map. The
+## distinction matters because a V1 server can literally be named `servers`,
+## which otherwise looks like the V2 `mcp.servers` envelope.
+static func looks_like_direct_server(value: Variant) -> bool:
+	if not (value is Dictionary):
+		return false
+	var record: Dictionary = value
+	for key in ["type", "enabled"]:
+		if not record.has(key):
+			continue
+		var member: Variant = record[key]
+		if member == null or (not (member is Dictionary) and not (member is Array)):
+			return true
+	## V1 entries written before the launch/shape migration may omit `type`.
+	## `command`/`url` are scalar/array fields of a server, never a map key.
+	var command: Variant = record.get("command")
+	if command is String or command is Array:
+		return true
+	return record.get("url") is String
 
 
 ## Resolved absolute config path for this client on the current OS. Exact-file

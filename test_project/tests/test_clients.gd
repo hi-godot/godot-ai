@@ -100,6 +100,8 @@ func setup() -> void:
 
 func teardown() -> void:
 	McpPathTemplate._set_flatpak_info_for_test(null)
+	McpClientVersionGate.clear_version_for_test()
+	OS.unset_environment("OPENCODE_CONFIG_TEST")
 
 
 # ----- registry sanity -----
@@ -526,11 +528,19 @@ func test_invalidate_cli_cache_clears_all_entries() -> void:
 	var miss := McpCliFinder.find(["mcp_test_definitely_no_such_cli_xyz"])
 	assert_eq(miss, "")
 	assert_true(McpCliFinder._searched.size() > 0)
+	McpClientVersionGate.clear_cache()
+	McpClientVersionGate.version_for(PackedStringArray(["mcp_test_definitely_no_such_opencode_cli_xyz"]))
+	assert_true(McpClientVersionGate._cache.size() > 0, "the version probe must populate its cache first")
 
 	McpClientConfigurator.invalidate_cli_cache()
 
 	assert_eq(McpCliFinder._cache.size(), 0)
 	assert_eq(McpCliFinder._searched.size(), 0, "Without dropping _searched, the next find() short-circuits on the stale negative")
+	assert_eq(
+		McpClientVersionGate._cache.size(),
+		0,
+		"a client update must clear the version-gate cache so the next shape decision re-probes",
+	)
 
 
 func test_server_launch_mode_returns_known_string() -> void:
@@ -3415,6 +3425,694 @@ func test_opencode_declares_exact_config_file_override() -> void:
 	var client := McpClientRegistry.get_by_id("opencode")
 	assert_true(client != null, "opencode must be registered")
 	assert_eq(client.config_file_env, "OPENCODE_CONFIG")
+
+
+func test_opencode_v2_shape_descriptor() -> void:
+	var client := McpClientRegistry.get_by_id("opencode")
+	assert_true(client != null, "opencode must be registered")
+	assert_eq(client.server_key_path, PackedStringArray(["mcp", "servers"]))
+	assert_eq(client.server_key_path_legacy, PackedStringArray(["mcp"]))
+	assert_eq(client.server_key_path_version_min, "2.0.0")
+	assert_eq(client.command_extra_fields.get("protocol"), "legacy")
+	assert_false(client.command_initial_fields.has("enabled"))
+	assert_true(client.command_legacy_keys.has("enabled"), "V2 must scrub a leftover V1 enabled flag")
+	assert_eq(client.command_initial_fields_legacy.get("enabled"), true)
+	assert_true(
+		client.command_legacy_keys_legacy.has("protocol"),
+		"V1 must not receive the V2 protocol pin",
+	)
+
+
+func test_opencode_v2_configure_migrates_v1_entry() -> void:
+	var path := _scratch_dir.path_join("opencode_v2_migrate.json")
+	_remove_if_exists(path)
+	_write_text(path, JSON.stringify({
+		"theme": "dark",
+		"mcp": {
+			"godot-ai": {
+				"type": "local",
+				"command": ["godot-ai", "attach", "--port", "8000"],
+				"enabled": false,
+				"environment": {"KEEP": "1"},
+				"timeout": 30000,
+			},
+			"other": {"command": ["other"]},
+		},
+	}, "\t", false))
+	var client := _make_opencode_shape_client(PackedStringArray([path]))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var launch := _test_attach_launch()
+	var configured := McpJsonStrategy.configure(client, "godot-ai", "http://unused", launch)
+	assert_eq(configured.get("status"), "ok", str(configured))
+	var parsed: Dictionary = JSON.parse_string(_read_text(path))
+	assert_eq(parsed.get("theme"), "dark")
+	assert_false(parsed["mcp"].has("godot-ai"), "V1 top-level entry must be migrated away")
+	assert_true(parsed["mcp"].has("other"), "an unrelated legacy sibling must survive")
+	var entry: Dictionary = parsed["mcp"]["servers"]["godot-ai"]
+	assert_eq(entry.get("type"), "local")
+	assert_eq(entry.get("protocol"), "legacy")
+	assert_false(entry.has("enabled"), "enabled is invalid in the V2 servers shape")
+	assert_eq(entry.get("disabled"), true, "V1 enabled=false must become V2 disabled=true")
+	assert_false(entry.has("args"), "the command array is the argv")
+	assert_eq(entry.get("environment"), {"KEEP": "1"})
+	var timeout: Dictionary = entry.get("timeout", {})
+	assert_eq(int(timeout.get("startup", 0)), 30000, "V1's integer timeout must expand to startup")
+	assert_eq(int(timeout.get("catalog", 0)), 30000, "V1's integer timeout must expand to catalog")
+	assert_eq(int(timeout.get("execution", 0)), 30000, "V1's integer timeout must expand to execution")
+	assert_eq(
+		McpJsonStrategy.check_status(client, "godot-ai", "http://unused", launch),
+		McpClient.Status.CONFIGURED,
+	)
+	var removed := McpJsonStrategy.remove(client, "godot-ai")
+	assert_eq(removed.get("status"), "ok", str(removed))
+	var after: Dictionary = JSON.parse_string(_read_text(path))
+	assert_false(after["mcp"]["servers"].has("godot-ai"))
+	assert_eq(after.get("theme"), "dark")
+
+
+func test_opencode_v1_version_keeps_legacy_shape() -> void:
+	var path := _scratch_dir.path_join("opencode_v1_shape.json")
+	_remove_if_exists(path)
+	var client := _make_opencode_shape_client(PackedStringArray([path]))
+	McpClientVersionGate.set_version_for_test("1.19.5")
+	var launch := _test_attach_launch()
+	var configured := McpJsonStrategy.configure(client, "godot-ai", "http://unused", launch)
+	assert_eq(configured.get("status"), "ok", str(configured))
+	var parsed: Dictionary = JSON.parse_string(_read_text(path))
+	assert_true(parsed["mcp"].has("godot-ai"), "V1 gets the top-level mcp.<name> shape")
+	assert_false(parsed["mcp"].has("servers"), "V1 must not receive the V2 map")
+	var entry: Dictionary = parsed["mcp"]["godot-ai"]
+	assert_eq(entry.get("enabled"), true)
+	assert_false(entry.has("protocol"), "V1 has no protocol field")
+	assert_eq(
+		McpJsonStrategy.check_status(client, "godot-ai", "http://unused", launch),
+		McpClient.Status.CONFIGURED,
+	)
+	var removed := McpJsonStrategy.remove(client, "godot-ai")
+	assert_eq(removed.get("status"), "ok", str(removed))
+	var after: Dictionary = JSON.parse_string(_read_text(path))
+	assert_false(after["mcp"].has("godot-ai"))
+
+
+func test_opencode_v2_status_flags_legacy_and_enabled_drift() -> void:
+	var path := _scratch_dir.path_join("opencode_v2_status.json")
+	_remove_if_exists(path)
+	var launch := _test_attach_launch()
+	var client := _make_opencode_shape_client(PackedStringArray([path]))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	_write_text(path, JSON.stringify({
+		"mcp": {
+			"godot-ai": {"type": "local", "command": ["old"], "enabled": true},
+		},
+	}, "\t", false))
+	var legacy_status := McpJsonStrategy.check_status_details(client, "godot-ai", "http://unused", launch)
+	assert_eq(legacy_status.get("status"), McpClient.Status.CONFIGURED_MISMATCH)
+	assert_contains(str(legacy_status.get("error_msg", "")), "migrate")
+	assert_false(bool(legacy_status.get("owned", true)), "a foreign legacy entry must stay unowned")
+
+	_write_text(path, JSON.stringify({
+		"mcp": {
+			"godot-ai": {
+				"type": "local",
+				"command": ["godot-ai", "attach", "--port", "8000"],
+				"enabled": true,
+			},
+		},
+	}, "\t", false))
+	var owned_status := McpJsonStrategy.check_status_details(client, "godot-ai", "http://unused", launch)
+	assert_eq(owned_status.get("status"), McpClient.Status.CONFIGURED_MISMATCH)
+	assert_true(
+		bool(owned_status.get("owned", false)),
+		"the legacy mismatch must keep its launch-ownership flag for post-update migration",
+	)
+
+	_write_text(path, JSON.stringify({
+		"mcp": {
+			"servers": {
+				"godot-ai": {
+					"type": "local",
+					"protocol": "legacy",
+					"command": [launch["command"]] + launch["args"],
+					"enabled": true,
+				},
+			},
+		},
+	}, "\t", false))
+	assert_eq(
+		McpJsonStrategy.check_status(client, "godot-ai", "http://unused", launch),
+		McpClient.Status.CONFIGURED_MISMATCH,
+		"a leftover V1 enabled flag must surface as drift",
+	)
+
+
+func test_opencode_v2_migration_refuses_commented_alternate_tier() -> void:
+	var json_path := _scratch_dir.path_join("opencode_merge_commented/opencode.json")
+	var jsonc_path := _scratch_dir.path_join("opencode_merge_commented/opencode.jsonc")
+	_remove_if_exists(json_path)
+	_remove_if_exists(jsonc_path)
+	_write_text(json_path, JSON.stringify({
+		"mcp": {
+			"servers": {
+				"godot-ai": {
+					"type": "local",
+					"protocol": "legacy",
+					"command": ["new"],
+				},
+			},
+		},
+	}, "\t", false))
+	var commented := (
+		"{\n"
+		+ "\t\"mcp\": {\n"
+		+ "\t\t\"godot-ai\": /* keep this migration note */ {\n"
+		+ "\t\t\t\"type\": \"local\",\n"
+		+ "\t\t\t\"command\": [\"old\"]\n"
+		+ "\t\t}\n"
+		+ "\t}\n"
+		+ "}\n"
+	)
+	_write_text(jsonc_path, commented)
+	var client := _make_opencode_shape_client(PackedStringArray([json_path, jsonc_path]))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var result := McpJsonStrategy.configure(client, "godot-ai", "http://unused", _test_attach_launch())
+	assert_eq(result.get("status"), "error", "a commented alternate tier must fail closed")
+	assert_contains(str(result.get("message", "")), "contains comments")
+	assert_eq(_read_text(jsonc_path), commented, "the commented alternate tier must stay byte-identical")
+
+
+func test_opencode_manual_target_uses_configure_shape() -> void:
+	var json_path := _scratch_dir.path_join("opencode_manual_shape/opencode.json")
+	var jsonc_path := _scratch_dir.path_join("opencode_manual_shape/opencode.jsonc")
+	_remove_if_exists(json_path)
+	_remove_if_exists(jsonc_path)
+	_write_text(json_path, JSON.stringify({
+		"mcp": {"godot-ai": {"type": "local", "command": ["old"], "enabled": true}},
+	}, "\t", false))
+	_write_text(jsonc_path, JSON.stringify({"mcp": {"servers": {}}}, "\t", false))
+	var client := _make_opencode_shape_client(PackedStringArray([json_path, jsonc_path]))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var target := McpJsonStrategy.manual_target_details(client, "godot-ai", json_path)
+	assert_true(bool(target.get("ok", false)), str(target))
+	assert_eq(target.get("path"), json_path, "manual instructions must name the legacy owner's file")
+	assert_eq(target.get("key_path"), PackedStringArray(["mcp", "servers"]))
+	assert_false(bool(target.get("legacy_shape", true)))
+	var entry := McpJsonStrategy.build_entry(
+		client, "http://unused", null, _test_attach_launch(), bool(target.get("legacy_shape", false))
+	)
+	assert_eq(entry.get("protocol"), "legacy", "manual instructions must match Configure's V2 shape")
+
+
+func test_opencode_v2_merged_configure_migrates_legacy_tier() -> void:
+	var json_path := _scratch_dir.path_join("opencode_merge/opencode.json")
+	var jsonc_path := _scratch_dir.path_join("opencode_merge/opencode.jsonc")
+	_remove_if_exists(json_path)
+	_remove_if_exists(jsonc_path)
+	_write_text(json_path, JSON.stringify({
+		"mcp": {"godot-ai": {"type": "local", "command": ["godot-ai", "attach", "--port", "8000"], "enabled": true}},
+	}, "\t", false))
+	_write_text(jsonc_path, JSON.stringify({
+		"mcp": {
+			"servers": {
+				"godot-ai": {
+					"type": "local",
+					"protocol": "legacy",
+					"command": ["godot-ai", "attach", "--port", "8000"],
+					"enabled": true,
+				},
+				"penpot": {"type": "remote", "url": "https://design.penpot.app/mcp/stream"},
+			},
+		},
+	}, "\t", false))
+	var client := _make_opencode_shape_client(PackedStringArray([json_path, jsonc_path]))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var launch := _test_attach_launch()
+	var configured := McpJsonStrategy.configure(client, "godot-ai", "http://unused", launch)
+	assert_eq(configured.get("status"), "ok", str(configured))
+	var lower: Dictionary = JSON.parse_string(_read_text(json_path))
+	assert_false(lower["mcp"].has("godot-ai"), "the legacy tier entry must be removed")
+	var winning: Dictionary = JSON.parse_string(_read_text(jsonc_path))
+	var entry: Dictionary = winning["mcp"]["servers"]["godot-ai"]
+	assert_eq(entry.get("protocol"), "legacy")
+	assert_false(entry.has("enabled"))
+	assert_true(winning["mcp"]["servers"].has("penpot"), "unrelated servers must survive")
+	assert_eq(
+		McpJsonStrategy.check_status(client, "godot-ai", "http://unused", launch),
+		McpClient.Status.CONFIGURED,
+	)
+
+
+func test_version_gate_parses_cli_version_output() -> void:
+	assert_eq(McpClientVersionGate.parse_version("opencode v2.4.3\n"), "2.4.3")
+	assert_eq(McpClientVersionGate.parse_version("2.4.3"), "2.4.3")
+	assert_eq(McpClientVersionGate.parse_version("opencode 1.0.0-rc1"), "1.0.0")
+	assert_eq(McpClientVersionGate.parse_version("no version here"), "")
+
+
+func test_version_gate_at_least_compares_semantic_versions() -> void:
+	assert_true(McpClientVersionGate.at_least("2.4.3", "2.0.0"))
+	assert_true(McpClientVersionGate.at_least("2.0.0", "2.0.0"))
+	assert_false(McpClientVersionGate.at_least("1.19.5", "2.0.0"))
+	assert_false(McpClientVersionGate.at_least("2.0.0", "2.4.3"))
+	assert_false(McpClientVersionGate.at_least("", "2.0.0"))
+	assert_false(McpClientVersionGate.at_least("not-a-version", "2.0.0"))
+
+
+func test_version_gate_missing_cli_caches_empty_result() -> void:
+	McpClientVersionGate.clear_cache()
+	McpClientVersionGate.reset_probe_count_for_test()
+	var cli_names := PackedStringArray(["mcp_test_definitely_no_such_opencode_cli_xyz"])
+	assert_eq(McpClientVersionGate.version_for(cli_names), "", "a missing CLI resolves to an empty version")
+	assert_true(McpClientVersionGate._cache.size() > 0, "the failed probe must be cached")
+	assert_eq(McpClientVersionGate.get_probe_count_for_test(), 1)
+	assert_eq(
+		McpClientVersionGate.version_for(cli_names),
+		"",
+		"the cached failure must not spawn another probe",
+	)
+	assert_eq(
+		McpClientVersionGate.get_probe_count_for_test(),
+		1,
+		"a cached miss must skip the probe entirely",
+	)
+
+
+func test_opencode_unknown_version_prefers_existing_v2_map() -> void:
+	var path := _scratch_dir.path_join("opencode_unknown_v2.json")
+	_remove_if_exists(path)
+	var client := _make_opencode_shape_client(PackedStringArray([path]))
+	var launch := _test_attach_launch()
+	var entry := McpJsonStrategy.build_entry(client, "http://unused", null, launch)
+	_write_text(path, JSON.stringify({"mcp": {"servers": {"godot-ai": entry}}}, "\t", false))
+	McpClientVersionGate.set_version_for_test("")
+	assert_eq(
+		McpJsonStrategy.check_status(client, "godot-ai", "http://unused", launch),
+		McpClient.Status.CONFIGURED,
+		"an existing mcp.servers entry selects V2 when the CLI is unknown",
+	)
+	assert_eq(
+		McpJsonStrategy.configure(client, "godot-ai", "http://unused", launch).get("status"),
+		"ok",
+	)
+	var parsed: Dictionary = JSON.parse_string(_read_text(path))
+	assert_false(parsed["mcp"].has("godot-ai"), "the legacy top-level entry must stay absent")
+	assert_true(parsed["mcp"]["servers"].has("godot-ai"))
+
+
+func test_opencode_unknown_version_merged_fallback_scans_all_tiers() -> void:
+	var path := _scratch_dir.path_join("opencode_unknown_tiers.json")
+	var client := _make_opencode_shape_client(PackedStringArray([path]))
+	McpClientVersionGate.set_version_for_test("")
+	var legacy_tier := {"data": {"mcp": {"godot-ai": {"type": "local", "command": ["godot-ai"]}}}}
+	var canonical_tier := {"data": {"mcp": {"servers": {}}}}
+	assert_false(
+		McpJsonStrategy._merged_legacy_shape(client, [legacy_tier, canonical_tier], false),
+		"a canonical map in a later tier must select V2",
+	)
+	assert_false(
+		McpJsonStrategy._merged_legacy_shape(client, [canonical_tier, legacy_tier], false),
+		"a canonical map in an earlier tier must select V2",
+	)
+	assert_true(
+		McpJsonStrategy._merged_legacy_shape(client, [legacy_tier, legacy_tier], false),
+		"legacy maps in every tier select V1",
+	)
+
+
+func test_opencode_unknown_version_keeps_existing_v1_map() -> void:
+	var path := _scratch_dir.path_join("opencode_unknown_v1.json")
+	_remove_if_exists(path)
+	var client := _make_opencode_shape_client(PackedStringArray([path]))
+	var launch := _test_attach_launch()
+	var entry := McpJsonStrategy.build_entry(client, "http://unused", null, launch, true)
+	_write_text(path, JSON.stringify({"mcp": {"godot-ai": entry}}, "\t", false))
+	McpClientVersionGate.set_version_for_test("")
+	assert_eq(
+		McpJsonStrategy.check_status(client, "godot-ai", "http://unused", launch),
+		McpClient.Status.CONFIGURED,
+		"an existing legacy entry selects V1 when the CLI is unknown",
+	)
+	assert_eq(
+		McpJsonStrategy.configure(client, "godot-ai", "http://unused", launch).get("status"),
+		"ok",
+	)
+	var parsed: Dictionary = JSON.parse_string(_read_text(path))
+	assert_false(parsed["mcp"].has("servers"), "V1 must not gain the V2 map")
+	assert_true(parsed["mcp"].has("godot-ai"))
+	assert_eq(parsed["mcp"]["godot-ai"].get("enabled"), true)
+
+
+func test_opencode_unknown_version_defaults_to_v2_on_empty_config() -> void:
+	var path := _scratch_dir.path_join("opencode_unknown_empty.json")
+	_remove_if_exists(path)
+	var client := _make_opencode_shape_client(PackedStringArray([path]))
+	var launch := _test_attach_launch()
+	McpClientVersionGate.set_version_for_test("")
+	assert_eq(
+		McpJsonStrategy.configure(client, "godot-ai", "http://unused", launch).get("status"),
+		"ok",
+	)
+	var parsed: Dictionary = JSON.parse_string(_read_text(path))
+	assert_false(parsed["mcp"].has("godot-ai"), "an empty config defaults to the V2 map")
+	var entry: Dictionary = parsed["mcp"]["servers"]["godot-ai"]
+	assert_eq(entry.get("protocol"), "legacy")
+	assert_false(entry.has("enabled"))
+
+
+func test_opencode_merged_status_ownership_follows_active_entry() -> void:
+	## A stale legacy entry owned by Godot AI must not authorize a post-update
+	## migration to overwrite a foreign entry in the active map.
+	var json_path := _scratch_dir.path_join("opencode_ownership/opencode.json")
+	var jsonc_path := _scratch_dir.path_join("opencode_ownership/opencode.jsonc")
+	_remove_if_exists(json_path)
+	_remove_if_exists(jsonc_path)
+	_write_text(json_path, JSON.stringify({
+		"mcp": {
+			"godot-ai": {
+				"type": "local",
+				"command": ["godot-ai", "attach", "--port", "8000"],
+				"enabled": true,
+			},
+		},
+	}, "\t", false))
+	_write_text(jsonc_path, JSON.stringify({
+		"mcp": {
+			"servers": {
+				"godot-ai": {
+					"type": "local",
+					"protocol": "legacy",
+					"command": ["someone-else"],
+				},
+			},
+		},
+	}, "\t", false))
+	var client := _make_opencode_shape_client(PackedStringArray([json_path, jsonc_path]))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var details := McpJsonStrategy.check_status_details(
+		client, "godot-ai", "http://unused", _test_attach_launch()
+	)
+	assert_eq(details.get("status"), McpClient.Status.CONFIGURED_MISMATCH)
+	assert_false(
+		bool(details.get("owned", true)),
+		"the active foreign entry owns the mismatch, not the legacy entry",
+	)
+	assert_contains(str(details.get("error_msg", "")), "migrate")
+
+
+func test_opencode_manual_target_prefers_active_owner() -> void:
+	var json_path := _scratch_dir.path_join("opencode_manual_owner/opencode.json")
+	var jsonc_path := _scratch_dir.path_join("opencode_manual_owner/opencode.jsonc")
+	_remove_if_exists(json_path)
+	_remove_if_exists(jsonc_path)
+	var launch := _test_attach_launch()
+	var client := _make_opencode_shape_client(PackedStringArray([json_path, jsonc_path]))
+	_write_text(json_path, JSON.stringify({
+		"mcp": {
+			"servers": {
+				"godot-ai": McpJsonStrategy.build_entry(client, "http://unused", null, launch),
+			},
+		},
+	}, "\t", false))
+	_write_text(jsonc_path, JSON.stringify({
+		"mcp": {
+			"godot-ai": {
+				"type": "local",
+				"command": ["old"],
+				"enabled": true,
+			},
+		},
+	}, "\t", false))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var target := McpJsonStrategy.manual_target_details(client, "godot-ai", json_path)
+	assert_true(bool(target.get("ok", false)), str(target))
+	assert_eq(target.get("path"), json_path, "manual instructions must name the active owner's file")
+	assert_eq(target.get("key_path"), PackedStringArray(["mcp", "servers"]))
+	assert_false(bool(target.get("legacy_shape", true)))
+	assert_eq(
+		McpJsonStrategy.authoritative_tier_path(client, "godot-ai", PackedStringArray()),
+		json_path,
+		"Open/Reveal must follow the same active owner as manual instructions",
+	)
+	var manual := McpManualCommand.build(client, "godot-ai", "http://unused", json_path, launch)
+	assert_contains(manual, jsonc_path, "manual instructions must name the old-shape entry's file")
+	assert_contains(manual, "old-shape", "manual instructions must tell the user to remove the old entry")
+
+
+func test_opencode_unknown_version_ignores_legacy_server_named_servers() -> void:
+	var path := _scratch_dir.path_join("opencode_unknown_servers_collision.json")
+	_remove_if_exists(path)
+	var client := _make_opencode_shape_client(PackedStringArray([path]))
+	var launch := _test_attach_launch()
+	var legacy := McpJsonStrategy.build_entry(client, "http://unused", null, launch, true)
+	_write_text(path, JSON.stringify({
+		"mcp": {
+			"servers": {"type": "local", "command": ["some-other-server"]},
+			"godot-ai": legacy,
+		},
+	}, "\t", false))
+	McpClientVersionGate.set_version_for_test("")
+	assert_eq(
+		McpJsonStrategy.check_status(client, "godot-ai", "http://unused", launch),
+		McpClient.Status.CONFIGURED,
+		"a V1 server literally named `servers` must not select the V2 shape",
+	)
+	assert_eq(
+		McpJsonStrategy.configure(client, "godot-ai", "http://unused", launch).get("status"),
+		"ok",
+	)
+	var parsed: Dictionary = JSON.parse_string(_read_text(path))
+	assert_true(parsed["mcp"].has("godot-ai"), "V1 stays on the top-level map")
+	assert_eq(
+		parsed["mcp"]["servers"].get("command"),
+		["some-other-server"],
+		"the legacy server named `servers` must survive untouched",
+	)
+
+
+func test_opencode_v2_configure_refuses_server_named_servers_collision() -> void:
+	var path := _scratch_dir.path_join("opencode_v2_servers_collision.json")
+	_remove_if_exists(path)
+	var original := JSON.stringify({
+		"mcp": {"servers": {"type": "local", "command": ["some-other-server"]}},
+	}, "\t", false)
+	_write_text(path, original)
+	var client := _make_opencode_shape_client(PackedStringArray([path]))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var result := McpJsonStrategy.configure(client, "godot-ai", "http://unused", _test_attach_launch())
+	assert_eq(result.get("status"), "error")
+	assert_contains(str(result.get("message", "")), "V1 server definition")
+	assert_eq(_read_text(path), original, "the colliding legacy server must not be rewritten")
+
+
+func test_opencode_v1_refuses_existing_v2_entry() -> void:
+	var path := _scratch_dir.path_join("opencode_v1_existing_v2.json")
+	_remove_if_exists(path)
+	var original := JSON.stringify({
+		"mcp": {
+			"servers": {
+				"godot-ai": {
+					"type": "local",
+					"protocol": "legacy",
+					"command": ["godot-ai", "attach", "--port", "8000"],
+				},
+				"penpot": {"type": "remote", "url": "https://design.penpot.app/mcp/stream"},
+			},
+		},
+	}, "\t", false)
+	_write_text(path, original)
+	var client := _make_opencode_shape_client(PackedStringArray([path]))
+	McpClientVersionGate.set_version_for_test("1.19.5")
+	var result := McpJsonStrategy.configure(client, "godot-ai", "http://unused", _test_attach_launch())
+	assert_eq(result.get("status"), "error")
+	assert_contains(str(result.get("message", "")), "Remove it manually or upgrade OpenCode")
+	assert_eq(_read_text(path), original, "a refused downgrade must leave the file untouched")
+
+
+func test_opencode_v2_configure_migrates_legacy_url_entry() -> void:
+	var path := _scratch_dir.path_join("opencode_v2_legacy_url.json")
+	_remove_if_exists(path)
+	_write_text(path, JSON.stringify({
+		"mcp": {
+			"godot-ai": {
+				"type": "remote",
+				"url": "http://127.0.0.1:8000/mcp",
+				"enabled": true,
+			},
+		},
+	}, "\t", false))
+	var client := _make_opencode_shape_client(PackedStringArray([path]))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var result := McpJsonStrategy.configure(client, "godot-ai", "http://unused", _test_attach_launch())
+	assert_eq(result.get("status"), "ok", str(result))
+	var parsed: Dictionary = JSON.parse_string(_read_text(path))
+	assert_false(parsed["mcp"].has("godot-ai"), "the plugin's own legacy URL entry must migrate")
+	var entry: Dictionary = parsed["mcp"]["servers"]["godot-ai"]
+	assert_eq(entry.get("type"), "local")
+	assert_eq(entry.get("protocol"), "legacy")
+	assert_false(entry.has("url"))
+
+
+func test_opencode_single_file_v1_verifying_entry_is_owned() -> void:
+	var path := _scratch_dir.path_join("opencode_single_v1_owned.json")
+	_remove_if_exists(path)
+	var launch := _test_attach_launch()
+	var client := _make_opencode_shape_client(PackedStringArray([path]))
+	var legacy := McpJsonStrategy.build_entry(client, "http://unused", null, launch, true)
+	_write_text(path, JSON.stringify({"mcp": {"godot-ai": legacy}}, "\t", false))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var details := McpJsonStrategy.check_status_details(client, "godot-ai", "http://unused", launch)
+	assert_eq(details.get("status"), McpClient.Status.CONFIGURED_MISMATCH)
+	assert_true(
+		bool(details.get("owned", false)),
+		"a verifying V1 entry must be owned so the major-update repin runs",
+	)
+
+
+func test_opencode_merged_v1_verifying_entry_is_owned() -> void:
+	var json_path := _scratch_dir.path_join("opencode_merged_owned/opencode.json")
+	var jsonc_path := _scratch_dir.path_join("opencode_merged_owned/opencode.jsonc")
+	_remove_if_exists(json_path)
+	_remove_if_exists(jsonc_path)
+	var launch := _test_attach_launch()
+	var client := _make_opencode_shape_client(PackedStringArray([json_path, jsonc_path]))
+	var legacy := McpJsonStrategy.build_entry(client, "http://unused", null, launch, true)
+	_write_text(json_path, JSON.stringify({"mcp": {"godot-ai": legacy}}, "\t", false))
+	_write_text(jsonc_path, JSON.stringify({"mcp": {"servers": {}}}, "\t", false))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var details := McpJsonStrategy.check_status_details(client, "godot-ai", "http://unused", launch)
+	assert_eq(details.get("status"), McpClient.Status.CONFIGURED_MISMATCH)
+	assert_true(
+		bool(details.get("owned", false)),
+		"a verifying V1 entry in a merge tier must be owned for the repin",
+	)
+
+
+func test_opencode_legacy_url_entry_stays_foreign() -> void:
+	var path := _scratch_dir.path_join("opencode_legacy_url_foreign.json")
+	_remove_if_exists(path)
+	var client := _make_opencode_shape_client(PackedStringArray([path]))
+	_write_text(path, JSON.stringify({
+		"mcp": {
+			"godot-ai": {
+				"type": "remote",
+				"url": "http://127.0.0.1:8000/mcp",
+				"enabled": true,
+			},
+		},
+	}, "\t", false))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var details := McpJsonStrategy.check_status_details(client, "godot-ai", "http://unused", _test_attach_launch())
+	assert_eq(details.get("status"), McpClient.Status.CONFIGURED_MISMATCH)
+	assert_false(
+		bool(details.get("owned", true)),
+		"a localhost URL entry must not be rewritten automatically",
+	)
+
+
+func test_opencode_v2_status_soft_defers_commented_duplicate() -> void:
+	var json_path := _scratch_dir.path_join("opencode_commented_dup/opencode.json")
+	var jsonc_path := _scratch_dir.path_join("opencode_commented_dup/opencode.jsonc")
+	_remove_if_exists(json_path)
+	_remove_if_exists(jsonc_path)
+	var launch := _test_attach_launch()
+	var client := _make_opencode_shape_client(PackedStringArray([json_path, jsonc_path]))
+	_write_text(json_path, JSON.stringify({
+		"mcp": {
+			"servers": {
+				"godot-ai": McpJsonStrategy.build_entry(client, "http://unused", null, launch),
+			},
+		},
+	}, "\t", false))
+	_write_text(jsonc_path, (
+		"{\n  // keep my note\n"
+		+ "  \"mcp\": {\"godot-ai\": {\"type\": \"local\", \"command\": [\"godot-ai\", \"attach\"], \"enabled\": true}}\n"
+		+ "}\n"
+	))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var details := McpJsonStrategy.check_status_details(client, "godot-ai", "http://unused", launch)
+	assert_eq(details.get("status"), McpClient.Status.CONFIGURED_MISMATCH)
+	assert_false(
+		bool(details.get("owned", false)),
+		"a commented duplicate must defer to the soft path, not block startup",
+	)
+
+
+func test_opencode_dock_lookups_do_not_probe_the_cli() -> void:
+	var low_path := _scratch_dir.path_join("opencode_dock_probe_low.json")
+	var high_path := _scratch_dir.path_join("opencode_dock_probe_high.jsonc")
+	_remove_if_exists(low_path)
+	_remove_if_exists(high_path)
+	_write_text(low_path, JSON.stringify({"mcp": {"servers": {}}}, "\t", false))
+	_write_text(high_path, JSON.stringify({"mcp": {}}, "\t", false))
+	var client := _make_opencode_shape_client(PackedStringArray([low_path, high_path]))
+	McpClientVersionGate.clear_version_for_test()
+	McpClientVersionGate.clear_cache()
+	McpClientVersionGate.reset_probe_count_for_test()
+	McpJsonStrategy.authoritative_tier_path(client, "godot-ai", PackedStringArray())
+	assert_eq(
+		McpClientVersionGate.get_probe_count_for_test(),
+		0,
+		"Open/Reveal must not spawn a CLI probe on the main thread",
+	)
+	McpManualCommand.build(client, "godot-ai", "http://unused", low_path, _test_attach_launch())
+	assert_eq(
+		McpClientVersionGate.get_probe_count_for_test(),
+		0,
+		"manual instructions must not spawn a CLI probe on the main thread",
+	)
+
+
+func test_opencode_v2_status_does_not_claim_foreign_duplicate() -> void:
+	var json_path := _scratch_dir.path_join("opencode_duplicate/opencode.json")
+	var jsonc_path := _scratch_dir.path_join("opencode_duplicate/opencode.jsonc")
+	_remove_if_exists(json_path)
+	_remove_if_exists(jsonc_path)
+	var launch := _test_attach_launch()
+	var client := _make_opencode_shape_client(PackedStringArray([json_path, jsonc_path]))
+	_write_text(json_path, JSON.stringify({
+		"mcp": {
+			"servers": {
+				"godot-ai": McpJsonStrategy.build_entry(client, "http://unused", null, launch),
+			},
+		},
+	}, "\t", false))
+	_write_text(jsonc_path, JSON.stringify({
+		"mcp": {
+			"godot-ai": {
+				"type": "local",
+				"command": ["someone-else"],
+				"enabled": true,
+			},
+		},
+	}, "\t", false))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var details := McpJsonStrategy.check_status_details(client, "godot-ai", "http://unused", launch)
+	assert_eq(details.get("status"), McpClient.Status.CONFIGURED_MISMATCH)
+	assert_false(
+		bool(details.get("owned", false)),
+		"a foreign duplicate must not authorize automatic removal",
+	)
+
+
+func test_opencode_v2_configure_refuses_foreign_legacy_entry() -> void:
+	var path := _scratch_dir.path_join("opencode_v2_foreign_legacy.json")
+	_remove_if_exists(path)
+	var original := JSON.stringify({
+		"mcp": {
+			"godot-ai": {
+				"type": "local",
+				"command": ["someone-else"],
+				"enabled": true,
+			},
+		},
+	}, "\t", false)
+	_write_text(path, original)
+	var client := _make_opencode_shape_client(PackedStringArray([path]))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var result := McpJsonStrategy.configure(client, "godot-ai", "http://unused", _test_attach_launch())
+	assert_eq(result.get("status"), "error")
+	assert_contains(str(result.get("message", "")), "launches something other than Godot AI")
+	assert_eq(_read_text(path), original, "a foreign legacy entry must never be deleted")
+	assert_false(_read_text(path).contains("mcp.servers"))
 
 
 # ----- JSON strategy round-trip -----
@@ -7742,6 +8440,29 @@ func _make_test_json_client(path: String) -> McpClient:
 	# entry_url_field defaults to "url"; entry_extra_fields stays empty
 	# → strategy synthesises `{"url": <url>}`, matching the pre-refactor
 	# entry_builder lambda.
+	return c
+
+
+## A real OpenCode descriptor aimed at scratch files. Used to exercise the
+## version-gated V1/V2 shape without touching the developer's ~/.config.
+func _make_opencode_shape_client(paths: PackedStringArray) -> McpClient:
+	var c: McpClient = load("res://addons/godot_ai/clients/opencode.gd").new()
+	c.config_file_env = ""
+	c.path_template = {
+		"darwin": paths[0],
+		"windows": paths[0],
+		"linux": paths[0],
+		"unix": paths[0],
+	}
+	if paths.size() > 1:
+		c.config_merge_path_templates = {
+			"darwin": paths,
+			"windows": paths,
+			"linux": paths,
+			"unix": paths,
+		}
+	else:
+		c.config_merge_path_templates = {}
 	return c
 
 
