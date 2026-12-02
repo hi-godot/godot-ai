@@ -267,8 +267,9 @@ static func command_launch_error(client: McpClient, launch: Dictionary) -> Strin
 ## url matches. Extra keys (headers, enabled, tools) are user-mutable and
 ## intentionally NOT checked (mirrors json entry_initial_fields).
 ##
-## Command mode: every launch-affecting value must match exactly and legacy
-## URL-transport keys must be gone — their presence is migration drift.
+## Command mode: every launch-affecting value must match exactly (the launcher
+## command follows `McpClient.commands_equal`) and legacy URL-transport keys
+## must be gone — their presence is migration drift.
 static func verify_entry(
 	client: McpClient,
 	entry: Dictionary,
@@ -281,7 +282,7 @@ static func verify_entry(
 		for key in client.command_legacy_keys:
 			if entry.has(String(key)):
 				return false
-		if entry.get("command") != launch.get("command"):
+		if not McpClient.commands_equal(entry.get("command"), launch.get("command")):
 			return false
 		if not _arrays_equal(entry.get("args", null), launch.get("args", null)):
 			return false

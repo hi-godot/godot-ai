@@ -326,7 +326,7 @@ Calls take the form:
 | `camera_manage` | `create`, `configure`, `set_limits_2d`, `set_damping_2d`, `follow_2d`, `get`, `list`, `check_framing`, `apply_preset` |
 | `signal_manage` | `list`, `connect`, `disconnect` |
 | `input_map_manage` | `list`, `add_action`, `ensure_action`, `remove_action`, `bind_event`, `ensure_binding` |
-| `game_manage` | `get_scene_tree`, `get_node_info`, `get_ui_elements`, `suspend`, `resume`, `next_frame`, `debug_status`, `input_key`, `input_mouse`, `input_gamepad`, `input_action`, `input_sequence`, `input_state` |
+| `game_manage` | `get_scene_tree`, `get_node_info`, `get_ui_elements`, `suspend`, `resume`, `next_frame`, `debug_status`, `input_key`, `type_text`, `input_mouse`, `input_gamepad`, `input_action`, `input_sequence`, `input_state` |
 | `autoload_manage` | `list`, `add`, `remove` |
 | `filesystem_manage` | `read_text`, `write_text`, `import_get`, `import_set`, `reimport`, `scan`, `search`, `move`, `rename`, `remove` |
 | `theme_manage` | `create`, `set_color`, `set_constant`, `set_font_size`, `set_stylebox_flat`, `set_stylebox_texture`, `set_font`, `set_icon`, `stylebox_override`, `apply` |
@@ -551,6 +551,32 @@ array (each step's `at_frame`/`action`/`pressed`), and `actions_pressed_at_end`
 — the last so you know which actions are still held (a press with no matching
 release stays down) and must be released before the next check. Follow with `get_node_info` / `get_scene_tree` to assert the
 resulting world state.
+
+`game_manage(op="input_key", params={"key": "", "pressed": True, "echo": False, "unicode": None})`
+accepts an optional `unicode` parameter — either an integer Unicode scalar
+codepoint (`0`–`0x10FFFF`, excluding UTF-16 surrogates `0xD800`–`0xDFFF`) or a
+single-character string (normalized to its integer codepoint). Populating
+`InputEventKey.unicode` is required for `LineEdit`, `TextEdit`, and other
+text controls to insert characters. `key` may be omitted when a non-zero
+`unicode` value is provided (`keycode`, `physical_keycode`, and `key_label`
+stay `KEY_NONE`), while omitting `unicode` or passing `unicode=0` still
+requires a valid `key`. When `unicode` is supplied, the reply includes the
+resolved `unicode` integer.
+
+`game_manage(op="type_text", params={"text": ..., "submit": False})` types a
+non-empty string (ASCII, CJK/Unicode, `\n`, `\r`, `\t`) into the running
+game's currently focused `Control` (`LineEdit`, `TextEdit`, etc.) by injecting
+paired press/release `InputEventKey` events with `unicode` codepoints
+populated. Payloads are capped at 4,096 characters; UTF-16 surrogates and
+control characters other than `\n`, `\r`, and `\t` are refused with
+`INVALID_PARAMS`. `\r\n` collapses to a single `KEY_ENTER` tap (standalone
+`\r`/`\n` also emits `KEY_ENTER`, and `\t` emits `KEY_TAB`); printable ASCII
+maps to its Godot `Key` constant with `shift_pressed` preserved across press
+and release for `A`–`Z`, while non-ASCII characters use `KEY_NONE` with
+`unicode` set. Setting `submit=True` appends a `KEY_ENTER` tap after typing.
+The reply reports `sent`, `text`, `characters_typed`, `events_sent`,
+`submitted`, and `focus_owner` (the runtime path of the focused `Control`, or
+`""` if none).
 
 Every rolled-up tool also accepts an optional top-level `session_id` for
 per-call multi-editor routing (sibling of `op` and `params`, *not* nested

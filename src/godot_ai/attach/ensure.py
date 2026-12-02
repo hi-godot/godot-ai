@@ -21,6 +21,7 @@ from typing import Any, Awaitable, Callable, Protocol
 import httpx
 
 from godot_ai import __version__
+from godot_ai.attach._tls import LOOPBACK_TLS
 from godot_ai.protocol.attach import (
     ATTACH_PROTOCOL_VERSION,
     ATTACH_SPAWNED_ENV,
@@ -342,7 +343,7 @@ async def probe_backend(
             # This fixed loopback HTTP endpoint never uses TLS or follows redirects.
             # Loading CA roots here can exhaust the probe budget on Windows.
             async with httpx.AsyncClient(
-                timeout=timeout, trust_env=False, verify=False,
+                timeout=timeout, trust_env=False, verify=LOOPBACK_TLS,
             ) as client:
                 for attempt in range(2):
                     try:

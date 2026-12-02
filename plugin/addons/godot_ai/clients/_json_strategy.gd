@@ -394,7 +394,9 @@ static func build_url_entry(client: McpClient, server_url: String, existing: Var
 
 
 ## Default verifier for a stored entry. Command entries must match every
-## launch-affecting value exactly; legacy URL or env keys are migration drift.
+## launch-affecting value exactly, except that Windows treats the separators in
+## the launcher command as interchangeable; legacy URL or env keys are
+## migration drift.
 ## For URL clients, assert `entry[entry_url_field] == url` AND every
 ## key in `entry_extra_fields` matches verbatim. Type-pinning for Cline /
 ## Roo / Kilo (`type: "streamable-http"` etc.) falls out of this — pre-fix
@@ -422,12 +424,12 @@ static func verify_entry(
 				if env.has(String(key)):
 					return false
 		if client.command_shape == McpClient.CommandShape.COMMAND_ARRAY:
-			if not _arrays_equal(entry.get("command", null), _launch_argv(launch)):
+			if not _command_arrays_equal(entry.get("command", null), _launch_argv(launch)):
 				return false
 			if entry.has("args"):
 				return false
 		else:
-			if entry.get("command") != launch.get("command"):
+			if not McpClient.commands_equal(entry.get("command"), launch.get("command")):
 				return false
 			if not _arrays_equal(entry.get("args", null), launch.get("args", null)):
 				return false
@@ -502,6 +504,27 @@ static func _arrays_equal(left: Variant, right: Variant) -> bool:
 		if left_array[i] != right_array[i]:
 			return false
 	return true
+
+
+## Array-shaped command entries compare the executable (first element) with the
+## same rule as the flat shape (`McpClient.commands_equal`); the remaining
+## arguments must match exactly so a changed argument still fails verification.
+static func _command_arrays_equal(
+	stored: Variant, expected: Variant, platform: String = OS.get_name()
+) -> bool:
+	if not (stored is Array or stored is PackedStringArray):
+		return false
+	if not (expected is Array or expected is PackedStringArray):
+		return false
+	var stored_items := _array_copy(stored)
+	var expected_items := _array_copy(expected)
+	if stored_items.size() != expected_items.size():
+		return false
+	if stored_items.is_empty():
+		return true
+	if not McpClient.commands_equal(stored_items[0], expected_items[0], platform):
+		return false
+	return _arrays_equal(stored_items.slice(1), expected_items.slice(1))
 
 
 ## Read a config file once and parse the captured text. Returns

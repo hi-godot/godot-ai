@@ -7,6 +7,15 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
 ## Unreleased
 
+### Added
+
+- `game_manage(op="type_text")` types a string into the running game's
+  focused control (LineEdit, TextEdit, chat boxes) as paired key events
+  carrying Unicode codepoints, including non-ASCII text, newlines and tabs,
+  with an optional Enter afterwards. It caps text at 4,096 characters and
+  refuses control characters. `input_key` also takes a `unicode` value
+  ([#1295](https://github.com/hi-godot/godot-ai/issues/1295)).
+
 ### Fixed
 
 - Hardening from the pre-release security audit:
@@ -16,7 +25,9 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
     as `CompressedTexture2D.load_path`. Playing the animation in the editor
     would set them with no undo. Track paths, and the targets of animation
     presets, must now resolve inside the edited scene, and absolute track
-    paths are refused.
+    paths are refused. Paths that pass through a Node-valued property are
+    checked on each property they reach, and paths that reach an object
+    through a Dictionary or Array entry are refused.
   - Writes now also refuse a file whose `.uid` or `.import` sidecar path is a
     symlink or junction. The editor writes that sidecar after scanning the
     new file, and the write would follow the link.
@@ -27,6 +38,23 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   - `animation_manage(op="add_audio_track")` checks a stream's type from the
     editor's filesystem before loading it, so a resource that is not an
     `AudioStream` is refused without being loaded.
+
+- Long-running `godot-ai attach` bridges no longer grow in memory while idle.
+  On Windows they reached about 0.85 GiB each. The heartbeat, readiness probe
+  and proxy now share one loopback TLS context instead of building one per
+  request ([#1304](https://github.com/hi-godot/godot-ai/issues/1304)).
+
+- On Windows, a client entry whose launcher path differs from the expected
+  one only by `/` versus `\` no longer shows as misconfigured. Other
+  platforms still compare the path exactly, and arguments are always
+  compared exactly
+  ([#1293](https://github.com/hi-godot/godot-ai/issues/1293)).
+
+- Editor readiness now stays `importing` after a filesystem scan until Godot
+  has registered the project's script classes, so `project_run` and writes
+  no longer start against classes that are not registered yet. If the
+  editor never reports the end of that window, readiness clears after 30
+  seconds ([#1296](https://github.com/hi-godot/godot-ai/issues/1296)).
 
 - On Windows, the dock now explains a `Port 8000 held by another process`
   block caused by an AI client packaged as an MSIX app, such as the Claude
