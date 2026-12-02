@@ -1,7 +1,7 @@
 """MCP tools for scene authoring.
 
 Top-level: ``scene_get_hierarchy`` (core read), ``scene_open``, ``scene_save``.
-Everything else (create, instantiate, save_as, close, get_roots) collapses into ``scene_manage``.
+Use ``scene_manage`` to create, inherit, instantiate, save as, close, or list open scenes.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from godot_ai.tools import DEFER_META
 from godot_ai.tools._meta_tool import register_manage_tool
 
 _DESCRIPTION = """\
-Scene authoring (create, instantiate a saved scene, save_as, close a scene tab, list open roots).
+Scene authoring (create, inherit, instantiate, save_as, close a scene tab, list open roots).
 
 Resource form: ``godot://scene/current`` and ``godot://scene/hierarchy``
 — prefer for active-session reads.
@@ -25,6 +25,10 @@ Ops:
         defaults to filename basename when empty. This initial root is written
         immediately, but later node_create/node_set_property mutations remain
         in editor memory until scene_save or save_as is called.
+  • inherit(base_path, path)
+        Create a native inherited .tscn from a saved .tscn base. Save any open
+        edits to the base first. The destination must be a fresh res:// .tscn
+        in an existing directory. Creating the file is not undoable.
   • instantiate(scene_path, parent_path="", name="", scene_file="", space="local",
                 position?, rotation_degrees?, scale?)
         Place a linked .tscn instance under parent_path (default: edited root).
@@ -132,6 +136,7 @@ def register_scene_tools(mcp: FastMCP, *, include_non_core: bool = True) -> None
         description=_DESCRIPTION,
         ops={
             "create": scene_handlers.scene_create,
+            "inherit": scene_handlers.scene_inherit,
             "instantiate": scene_handlers.scene_instantiate,
             "save_as": scene_handlers.scene_save_as,
             "close": scene_handlers.scene_close,
