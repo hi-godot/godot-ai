@@ -161,6 +161,8 @@ async def test_type_text_forwards_submit_true():
         ("hello\x00world", False, "control character"),
         ("bell\x07", False, "control character"),
         ("del\x7f", False, "control character"),
+        ("a\x85b", False, "control character"),
+        ("nel\x9f", False, "control character"),
         ("ok", "true", "boolean"),
     ],
 )

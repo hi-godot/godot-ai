@@ -107,6 +107,9 @@ SURROGATE_MAX = 0xDFFF
 # ASCII C0 control block and DEL, chart U0000
 ASCII_CONTROL_MAX = 32  # https://www.unicode.org/charts/PDF/U0000.pdf
 DEL_CODEPOINT = 127  # https://www.unicode.org/charts/PDF/U0000.pdf
+# C1 control block, chart U0080: not printable, not accepted in type_text
+C1_CONTROL_MIN = 0x80  # https://www.unicode.org/charts/PDF/U0080.pdf
+C1_CONTROL_MAX = 0x9F  # https://www.unicode.org/charts/PDF/U0080.pdf
 
 
 def _normalize_unicode(unicode: int | str) -> int:
@@ -166,7 +169,7 @@ async def game_type_text(
     for ch in text:
         cp = ord(ch)
         is_bad_ctrl = (cp < ASCII_CONTROL_MAX and ch not in ("\n", "\r", "\t")) or (
-            cp == DEL_CODEPOINT
+            cp == DEL_CODEPOINT or (C1_CONTROL_MIN <= cp <= C1_CONTROL_MAX)
         )
         if is_bad_ctrl or (SURROGATE_MIN <= cp <= SURROGATE_MAX):
             raise _invalid_params(f"Unsupported control character U+{cp:04X} in text")
