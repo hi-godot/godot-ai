@@ -149,7 +149,7 @@ adopted, or owned again when this editor still holds that process's grant.
 Every other result keeps the block unchanged. The watch never launches, stops
 or replaces a process, so a server that comes back later, for example from
 `godot-ai attach` or a restart after a crash, is picked up without a spawn
-storm. Restart, Stop or any new episode ends it. `readopt_watch` in the status
+storm. Restart, Stop or any new episode ends it. `adoption_watch` in the status
 reports it, and the dock adds "watching..." to the blocked heading.
 
 A backend whose HTTP listener is closed by the event loop after an accept

@@ -379,6 +379,11 @@ func _build_ui() -> void:
 	# spinning up.
 	_status_label.text = "Starting server…"
 	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	## A long heading must not widen a narrow dock: trim it with an ellipsis
+	## and keep the full text in the tooltip.
+	_status_label.clip_text = true
+	_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_status_label.mouse_filter = Control.MOUSE_FILTER_PASS
 	status_row.add_child(_status_label)
 
 	_redock_btn = Button.new()
@@ -834,7 +839,7 @@ func _update_status() -> void:
 		status_text = "Connection lost; reconnecting..." if recovery_pending else "Connection lost"
 		## #1294: after the budget, a read-only watch still adopts a server
 		## that comes back; the block itself stays red until then.
-		if not recovery_pending and bool(server_status.get("readopt_watch", false)):
+		if not recovery_pending and bool(server_status.get("adoption_watch", false)):
 			status_text = "Connection lost; watching for the server..."
 		status_color = COLOR_AMBER if recovery_pending else Color.RED
 	elif state == ServerStateScript.CRASHED:
@@ -868,7 +873,7 @@ func _update_status() -> void:
 			status_text += "; re-probing..."
 			status_color = COLOR_AMBER
 		else:
-			if bool(server_status.get("readopt_watch", false)):
+			if bool(server_status.get("adoption_watch", false)):
 				status_text += "; watching..."
 			status_color = Color.RED
 	elif state == ServerStateScript.NO_COMMAND:
@@ -926,6 +931,7 @@ func _update_status() -> void:
 	_last_status_tooltip = status_tooltip
 	_status_icon.color = status_color
 	_status_label.text = status_text
+	_status_label.tooltip_text = status_text
 	_status_label.tooltip_text = status_tooltip
 	if just_connected:
 		## #739: the server just came up. If the startup uv probe failed
