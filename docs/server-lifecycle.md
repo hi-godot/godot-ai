@@ -142,6 +142,16 @@ re-probe, with every attempt re-checking the same identity. A foreign occupant
 that answers, a pre-v4 server, and an incompatible version still block at
 once.
 
+Once either budget is spent, a read-only watch runs every 60 seconds (#1294).
+Each check repeats the start probe without leaving `BLOCKED`. Only a server
+the probe proves (an authenticated record that matches the live status) is
+adopted, or owned again when this editor still holds that process's grant.
+Every other result keeps the block unchanged. The watch never launches, stops
+or replaces a process, so a server that comes back later, for example from
+`godot-ai attach` or a restart after a crash, is picked up without a spawn
+storm. Restart, Stop or any new episode ends it. `readopt_watch` in the status
+reports it, and the dock adds "watching..." to the blocked heading.
+
 A backend whose HTTP listener is closed by the event loop after an accept
 failure (Windows reports `WinError 64` and the proactor stops accepting)
 shuts itself down, releasing both ports and its capability record so the

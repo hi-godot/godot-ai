@@ -18,6 +18,12 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
 ### Fixed
 
+- After the editor's automatic re-probing gives up, it keeps checking every
+  60 seconds, read-only, for a godot-ai server it can prove, and adopts it.
+  A server that comes back later (`godot-ai attach`, a restart after a crash)
+  no longer leaves the session dead until Restart. The check never launches,
+  stops or replaces a process; the dock shows "watching..." while it runs
+  ([#1294](https://github.com/hi-godot/godot-ai/issues/1294)).
 - When the editor-launched `uvx` launcher dies before the server starts (an
   interpreter uv will not use, a dependency with no wheel under `--no-build`,
   a proxy or cache failure), the dock and editor log can now show its first

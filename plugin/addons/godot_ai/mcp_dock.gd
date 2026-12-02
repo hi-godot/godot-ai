@@ -832,6 +832,10 @@ func _update_status() -> void:
 	elif state == ServerStateScript.CRASHED and str(server_status.get("reason", "")) == "endpoint_lost":
 		var recovery_pending := bool(server_status.get("recovery_pending", false))
 		status_text = "Connection lost; reconnecting..." if recovery_pending else "Connection lost"
+		## #1294: after the budget, a read-only watch still adopts a server
+		## that comes back; the block itself stays red until then.
+		if not recovery_pending and bool(server_status.get("readopt_watch", false)):
+			status_text = "Connection lost; watching for the server..."
 		status_color = COLOR_AMBER if recovery_pending else Color.RED
 	elif state == ServerStateScript.CRASHED:
 		var exit_ms: int = server_status.get("exit_ms", 0)
@@ -864,6 +868,8 @@ func _update_status() -> void:
 			status_text += "; re-probing..."
 			status_color = COLOR_AMBER
 		else:
+			if bool(server_status.get("readopt_watch", false)):
+				status_text += "; watching..."
 			status_color = Color.RED
 	elif state == ServerStateScript.NO_COMMAND:
 		status_text = "No server command found"
