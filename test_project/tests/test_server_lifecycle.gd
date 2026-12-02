@@ -863,6 +863,33 @@ func test_launcher_failure_suffix_quotes_a_launcher_that_refuses_to_start() -> v
 	assert_eq(suffix, " Launcher reported: error: no interpreter for args --version")
 
 
+func test_launcher_recheck_uses_the_launch_source_environment() -> void:
+	## A dev launch from a worktree prepends its src to PYTHONPATH; the
+	## re-check must import the same tree, and the editor's own environment
+	## must be restored afterwards.
+	var payload := {"worktree_src": "C:/wt/src" if OS.get_name() == "Windows" else "/wt/src", "ambient_pythonpath": ""}
+	var environment := Lifecycle.source_environment(payload)
+	assert_eq(environment, {"PYTHONPATH": str(payload.worktree_src)})
+	payload["ambient_pythonpath"] = "old"
+	var separator := ";" if OS.get_name() == "Windows" else ":"
+	assert_eq(Lifecycle.source_environment(payload), {"PYTHONPATH": str(payload.worktree_src) + separator + "old"})
+	assert_eq(Lifecycle.source_environment({}), {}, "a production launch adds nothing")
+
+	var command := _fake_launcher(
+		"lifecycle_fake_launcher_pythonpath",
+		"echo error: path %PYTHONPATH% 1>&2\r\nexit /b 1\r\n",
+		"printf 'error: path %s\\n' \"$PYTHONPATH\" >&2\nexit 1\n",
+	)
+	var had_pythonpath := OS.has_environment("PYTHONPATH")
+	var before := OS.get_environment("PYTHONPATH")
+	var pid := _exited_child_pid()
+	var suffix := Lifecycle.launcher_failure_suffix(command, "", pid, {"PYTHONPATH": "mcp_recheck_src"})
+	_remove_fake_launcher(command)
+	assert_eq(suffix, " Launcher reported: error: path mcp_recheck_src")
+	assert_eq(OS.has_environment("PYTHONPATH"), had_pythonpath, "the editor environment is restored")
+	assert_eq(OS.get_environment("PYTHONPATH"), before, "the editor environment is restored")
+
+
 func test_launcher_failure_suffix_stays_silent_when_it_has_nothing_to_explain() -> void:
 	var healthy := _fake_launcher(
 		"lifecycle_fake_launcher_healthy",

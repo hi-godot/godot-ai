@@ -969,13 +969,7 @@ func _effect_launch(payload: Dictionary) -> Dictionary:
 		environment["GODOT_AI_NO_IDLE_EXIT"] = "1"
 	if bool(payload.get("disable_telemetry", false)):
 		environment["GODOT_AI_DISABLE_TELEMETRY"] = "true"
-	var worktree_src := str(payload.get("worktree_src", ""))
-	if not worktree_src.is_empty():
-		var old_pythonpath := str(payload.get("ambient_pythonpath", ""))
-		var separator := ";" if OS.get_name() == "Windows" else ":"
-		environment["PYTHONPATH"] = (
-			worktree_src if old_pythonpath.is_empty() else worktree_src + separator + old_pythonpath
-		)
+	environment.merge(source_environment(payload), true)
 	var pid_file := str(payload.get("pid_file", ""))
 	if not pid_file.is_empty() and FileAccess.file_exists(pid_file):
 		DirAccess.remove_absolute(pid_file)
@@ -1018,7 +1012,7 @@ func _effect_launch(payload: Dictionary) -> Dictionary:
 			_launch_unproven_message(
 				pid, attempts, Time.get_ticks_msec() - capture_started, snapshot_diagnostics
 			)
-			+ launcher_failure_suffix(server_command, startup_report, pid)
+			+ launcher_failure_suffix(server_command, startup_report, pid, source_environment(payload))
 			if fingerprint.is_empty()
 			else ""
 		),
@@ -1301,7 +1295,10 @@ func _effect_prove(payload: Dictionary) -> Dictionary:
 			"The launched server process exited or changed identity before publishing capabilities."
 			+ startup_report_summary(str(payload.get("startup_report", "")))
 			+ launcher_failure_suffix(
-				payload.get("server_command", []), str(payload.get("startup_report", "")), launch_pid
+				payload.get("server_command", []),
+				str(payload.get("startup_report", "")),
+				launch_pid,
+				source_environment(payload),
 			)
 		)
 		if launch_disposition == "gone":
@@ -1654,6 +1651,8 @@ func _prove_payload() -> Dictionary:
 		"pid_file": str(_plan.get("pid_file", "")),
 		"startup_report": str(_plan.get("startup_report", "")),
 		"server_command": _plan.get("server_command", []),
+		"worktree_src": str(_plan.get("worktree_src", "")),
+		"ambient_pythonpath": str(_plan.get("ambient_pythonpath", "")),
 		"http_capability": str(launch.get("http_capability", "")),
 		"ws_capability": str(launch.get("ws_capability", "")),
 		"baseline_instance_id": str(launch.get("baseline_instance_id", "")),
@@ -1957,8 +1956,28 @@ static func startup_report_summary(path: String, max_chars := 600) -> String:
 ## port. The re-check runs bounded and killed on timeout through McpCliExec,
 ## with the same uv environment isolation as the launch and no capability
 ## in its environment; only its first meaningful line is quoted.
+## The source-selection environment a launch adds: a dev launch from a
+## worktree prepends its `src` to PYTHONPATH so `python -m godot_ai` imports
+## that tree. The launcher re-check needs the same, or it would import a
+## different install and could exit 0 where the launch failed. Never carries
+## capabilities.
+static func source_environment(payload: Dictionary) -> Dictionary:
+	var worktree_src := str(payload.get("worktree_src", ""))
+	if worktree_src.is_empty():
+		return {}
+	var old_pythonpath := str(payload.get("ambient_pythonpath", ""))
+	var separator := ";" if OS.get_name() == "Windows" else ":"
+	return {
+		"PYTHONPATH": worktree_src if old_pythonpath.is_empty() else worktree_src + separator + old_pythonpath
+	}
+
+
 static func launcher_failure_suffix(
-	server_command: Array, startup_report: String, pid: int, timeout_ms := LAUNCHER_RECHECK_TIMEOUT_MS
+	server_command: Array,
+	startup_report: String,
+	pid: int,
+	environment: Dictionary = {},
+	timeout_ms := LAUNCHER_RECHECK_TIMEOUT_MS,
 ) -> String:
 	if server_command.is_empty() or pid <= 1 or OS.is_process_running(pid):
 		return ""
@@ -1975,6 +1994,7 @@ static func launcher_failure_suffix(
 		true,
 		Callable(),
 		UvResolution.is_production_command(server_command),
+		environment,
 	)
 	if (
 		bool(result.get("spawn_failed", false))

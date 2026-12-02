@@ -20,11 +20,12 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
 - When the editor-launched `uvx` launcher dies before the server starts (an
   interpreter uv will not use, a dependency with no wheel under `--no-build`,
-  a proxy or cache failure), the dock and editor log now show its first
+  a proxy or cache failure), the dock and editor log can now show its first
   meaningful line, for example
   `Launcher reported: error: Failed to build pyyaml==6.0.3`, instead of only
   `not_alive` capture attempts. The plugin finds it by re-running the same
-  launcher once with `--version`, bounded to 10 seconds. The server's own
+  launcher once with `--version`, bounded to 10 seconds; the line appears
+  only when that re-run also fails and prints something. The server's own
   spawn, output and lifetime are unchanged
   ([#1165](https://github.com/hi-godot/godot-ai/issues/1165)).
 - A backend whose HTTP listener stops accepting connections (for example after
