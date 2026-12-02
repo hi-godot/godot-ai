@@ -9,6 +9,25 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
 ### Fixed
 
+- Hardening from the pre-release security audit:
+  - Animation property tracks can no longer key `script`, a resource's
+    `resource_path`, `resource_name`, `resource_local_to_scene` or
+    `resource_scene_unique_id`, or any property that holds a file path, such
+    as `CompressedTexture2D.load_path`. Playing the animation in the editor
+    would set them with no undo. Track paths, and the targets of animation
+    presets, must now resolve inside the edited scene, and absolute track
+    paths are refused.
+  - Writes now also refuse a file whose `.uid` or `.import` sidecar path is a
+    symlink or junction. The editor writes that sidecar after scanning the
+    new file, and the write would follow the link.
+  - `project_run` with `autosave` (the default) refuses when an unsaved open
+    scene sits behind a link, since saving before running would write through
+    it. `scene_save` already refused that scene. Pass `autosave=false` to run
+    without saving.
+  - `animation_manage(op="add_audio_track")` checks a stream's type from the
+    editor's filesystem before loading it, so a resource that is not an
+    `AudioStream` is refused without being loaded.
+
 - On Windows, the dock now explains a `Port 8000 held by another process`
   block caused by an AI client packaged as an MSIX app, such as the Claude
   desktop app. The server that client starts can publish its private

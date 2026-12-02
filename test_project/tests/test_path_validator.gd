@@ -381,12 +381,18 @@ const ResourceHandler := preload("res://addons/godot_ai/handlers/resource_handle
 const VisualShaderHandler := preload("res://addons/godot_ai/handlers/visual_shader_handler.gd")
 const _LINK_PATH := "res://_mcp_link_probe"
 const _FILE_LINK_PATH := "res://_mcp_link_probe_scene.tscn"
+## Links planted where the editor writes a sidecar beside a new file. A
+## directory junction stands in for a file symlink on Windows: the guard only
+## asks whether the path is a link.
+const _SIDECAR_LINKS: Array[String] = ["res://_mcp_sidecar_probe.gd.uid", "res://_mcp_sidecar_probe.png.import"]
 var _link_target := ""
 
 
 func teardown() -> void:
 	_remove_link(_LINK_PATH)
 	_remove_link(_FILE_LINK_PATH)
+	for sidecar: String in _SIDECAR_LINKS:
+		_remove_link(sidecar)
 	if not _link_target.is_empty():
 		for file_name: String in DirAccess.get_files_at(_link_target):
 			DirAccess.remove_absolute(_link_target.path_join(file_name))
@@ -406,9 +412,9 @@ func _make_outside_dir() -> String:
 ## `ln -s` elsewhere. "Created" is decided without `is_link`, which is what the
 ## guard relies on, so a broken `is_link` fails these tests instead of skipping
 ## them.
-func _make_dir_link() -> bool:
+func _make_dir_link(res_path: String = _LINK_PATH) -> bool:
 	var target := _make_outside_dir()
-	var link := ProjectSettings.globalize_path(_LINK_PATH)
+	var link := ProjectSettings.globalize_path(res_path)
 	var rc := -1
 	if OS.get_name() == "Windows":
 		rc = OS.execute("cmd", ["/c", "mklink", "/J", link.replace("/", "\\"), target.replace("/", "\\")])
@@ -553,6 +559,51 @@ func test_write_beside_a_link_is_still_allowed() -> void:
 		skip("could not create a symlink or junction on this platform")
 		return
 	assert_eq(McpPathValidator.validate_resource_path("res://_mcp_link_probe_sibling/ok.gd", true), "")
+
+
+func test_write_refuses_a_file_whose_sidecar_path_is_a_link() -> void:
+	## The editor writes `<file>.uid` or `<file>.import` after a new file is
+	## scanned, and FileAccess follows a link there, so a link planted at the
+	## sidecar path would receive that write.
+	for sidecar: String in _SIDECAR_LINKS:
+		if not _make_dir_link(sidecar):
+			skip("could not create a symlink or junction on this platform")
+			return
+		var file_path := sidecar.get_basename()
+		var err := McpPathValidator.validate_resource_path(file_path, true)
+		assert_contains(err, "filesystem link", "a linked sidecar must refuse the write: %s" % sidecar)
+		assert_contains(err, sidecar)
+	var result := FilesystemHandler.new().write_file({"path": "res://_mcp_sidecar_probe.gd", "content": "extends Node\n"})
+	assert_true(result.has("error"), "write_text must fail when its sidecar path is a link")
+	assert_false(FileAccess.file_exists("res://_mcp_sidecar_probe.gd"), "the file must not be created")
+	assert_eq(DirAccess.get_files_at(_link_target).size(), 0, "nothing may be written outside the project")
+	assert_eq(McpPathValidator.validate_resource_path("res://_mcp_sidecar_probe_sibling.gd", true), "", "files without linked sidecars still write")
+
+
+func test_project_run_autosave_refuses_an_unsaved_scene_behind_a_link() -> void:
+	## Saving before running writes each unsaved scene to its own path, which
+	## would get past scene_save's link refusal.
+	if not _make_dir_link():
+		skip("could not create a symlink or junction on this platform")
+		return
+	var handler := preload("res://addons/godot_ai/handlers/project_handler.gd").new()
+	var settings := EditorInterface.get_editor_settings()
+	var key := "run/auto_save/save_before_running"
+	var prior: Variant = settings.get_setting(key) if settings.has_setting(key) else null
+	settings.set_setting(key, true)
+	var linked_scene := _LINK_PATH + "/level.tscn"
+	var refused: Variant = handler._autosave_link_error(PackedStringArray(["res://main.tscn", linked_scene]))
+	assert_true(refused is Dictionary, "an unsaved scene behind a link must refuse the autosave")
+	if refused is Dictionary:
+		assert_contains(refused.error.message, "filesystem link")
+		assert_contains(refused.error.message, "autosave=false")
+	assert_eq(handler._autosave_link_error(PackedStringArray(["res://main.tscn", ""])), null, "ordinary unsaved scenes still autosave")
+	settings.set_setting(key, false)
+	assert_eq(handler._autosave_link_error(PackedStringArray([linked_scene])), null, "nothing is saved when the editor does not save before running")
+	if prior == null:
+		settings.erase(key)
+	else:
+		settings.set_setting(key, prior)
 
 
 func test_mutation_callers_can_keep_their_own_link_contract() -> void:

@@ -24,6 +24,7 @@ class ReadOnlyTrackMaterial extends StandardMaterial3D:
 	var tile := Vector2i.ZERO
 	var cell := Vector3i.ZERO
 	var region := Vector4i.ZERO
+	@export_file var source_file := ""
 
 	func _validate_property(property: Dictionary) -> void:
 		if property.name == "albedo_color":
@@ -643,6 +644,16 @@ func test_resource_track_invalid_paths_and_values_are_atomic() -> void:
 		["Mesh:material_override:cell:x", -2147483649.0, "signed 32-bit range"],
 		["Mesh:material_override:cell:y", 2147483648, "signed 32-bit range"],
 		["Mesh:material_override:region:w", 2147483648.0, "signed 32-bit range"],
+		# Playback would set these with no undo, so tracks may not key them.
+		["Mesh:material_override:resource_path", "res://other.tres", "cannot be animated"],
+		["Mesh:material_override:resource_name", "renamed", "cannot be animated"],
+		["Mesh:material_override:resource_local_to_scene", true, "cannot be animated"],
+		["Mesh:script", 1.0, "cannot be animated"],
+		["Mesh:material_override:script", 1.0, "cannot be animated"],
+		["Mesh:material_override:source_file", "res://other.png", "holds a file path"],
+		# Tracks resolve only inside the edited scene.
+		["/root:process_mode", 0, "not absolute"],
+		["../../..:process_mode", 0, "inside the edited scene"],
 	]
 	for spec in malformed:
 		var result := _handler.add_property_track({
@@ -1023,6 +1034,9 @@ func test_add_audio_track_preserves_native_streams_trims_and_scene_undo() -> voi
 	assert_eq(save_error, OK, "Save the second audio fixture")
 	if save_error != OK:
 		return
+	# add_audio_track checks the editor's scanned type before loading, so
+	# register the new file the way the MCP write tools do.
+	EditorInterface.get_resource_filesystem().update_file(_second_audio_asset)
 	var first := ResourceLoader.load(AUDIO_SAMPLE) as AudioStream
 	var second := ResourceLoader.load(_second_audio_asset) as AudioStream
 	assert_true(first != null and second != null and first != second, "Load two distinct audio assets")
@@ -1089,6 +1103,30 @@ func test_add_audio_track_refusals_preserve_tracks_and_undo_history() -> void:
 	assert_is_error(_add_audio_track_for(fixture, "./Cue", [valid]), ErrorCodes.INVALID_PARAMS)
 	assert_eq(animation.get_track_count(), 1, "Equivalent paths must not create duplicate audio tracks")
 	assert_eq(history.get_version(), version, "Duplicate target should add no undo action")
+
+
+func test_add_audio_track_checks_the_type_before_loading() -> void:
+	## Loading runs whatever the file carries, so a resource that is not an
+	## AudioStream must be refused from its scanned type, without being loaded.
+	var fixture := _audio_track_fixture()
+	if fixture.is_empty():
+		skip("No scene root — is a scene open?")
+		return
+	var asset := "res://tests/_mcp_test_animation_not_audio_%d.tres" % Time.get_ticks_usec()
+	var save_error := ResourceSaver.save(Animation.new(), asset)
+	assert_eq(save_error, OK, "Save the non-audio fixture")
+	if save_error != OK:
+		return
+	EditorInterface.get_resource_filesystem().update_file(asset)
+	assert_false(ResourceLoader.has_cached(asset), "The fixture must start uncached")
+	var result := _add_audio_track_for(fixture, "Cue", [{"time": 0.5, "stream_path": asset}])
+	assert_is_error(result, ErrorCodes.WRONG_TYPE)
+	if result.has("error"):
+		assert_contains(result.error.message, "Animation")
+	assert_false(ResourceLoader.has_cached(asset), "A refused stream must not be loaded")
+	assert_eq((fixture.animation as Animation).get_track_count(), 0)
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(asset))
+	EditorInterface.get_resource_filesystem().update_file(asset)
 
 
 # ─── animation_set_autoplay ──────────────────────────────────────────────────
