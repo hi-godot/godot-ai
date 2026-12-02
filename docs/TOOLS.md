@@ -386,8 +386,12 @@ scene_manage(op="inherit", params={
 
 Save the base first if its editor tab has unsaved changes. Both paths must be
 project `.tscn` paths, and the destination must be new and in an existing
-directory. The operation verifies the saved base link and reports
-`undoable: false` because it creates a file.
+directory. A dirty base or an occupied destination returns `VALUE_OUT_OF_RANGE`
+with the reason `base_unsaved` or `destination_exists`, respectively.
+The editor rechecks the destination just before renaming the staged file. If
+another process creates the destination between that check and the rename,
+the rename can replace its file. On success, the operation verifies the saved
+base link and reports `undoable: false` because it creates a file.
 
 `scene_manage(op="instantiate")` places a saved `.tscn` under a parent in the
 edited scene. It keeps the source scene link and returns the actual node path

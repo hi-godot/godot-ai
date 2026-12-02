@@ -103,10 +103,12 @@ static func save_to_disk(
 
 	var existed_before := FileAccess.file_exists(resource_path)
 	if existed_before and not overwrite:
-		return ErrorCodes.make(
+		var failure := ErrorCodes.make(
 			ErrorCodes.INVALID_PARAMS,
 			"%s already exists at %s (pass overwrite=true to replace)" % [label, resource_path]
 		)
+		failure.error["data"] = {"reason": "destination_exists"}
+		return failure
 	var cached: Resource = ResourceLoader.get_cached_ref(resource_path) if existed_before and refresh_cached else null
 	if cached != null and (cached.get_class() != res.get_class() or cached.get_script() != res.get_script()):
 		return ErrorCodes.make(
@@ -209,7 +211,7 @@ static func _replace_staged_file(stage: String, destination: String, use_backup:
 	if not overwrite and FileAccess.file_exists(destination):
 		var cleanup_err := DirAccess.remove_absolute(ProjectSettings.globalize_path(stage))
 		var failure := ErrorCodes.make(ErrorCodes.INVALID_PARAMS, "Destination appeared during save at %s; pass overwrite=true to replace" % destination)
-		failure.error["data"] = {"disk_committed": false, "live_refreshed": false}
+		failure.error["data"] = {"reason": "destination_exists", "disk_committed": false, "live_refreshed": false}
 		if cleanup_err != OK:
 			failure.error.data["staged_resource"] = stage
 		return failure

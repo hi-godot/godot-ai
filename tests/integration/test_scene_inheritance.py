@@ -150,7 +150,7 @@ async def test_native_inheritance_survives_fresh_editor(tmp_path: Path, monkeypa
                 tabs = await tool("scene_manage", op="get_roots")
                 assert tabs["current_scene"] == active
                 for base_path in base_paths:
-                    refusal = await _inherit(tool, base_path, DERIVED, error="INVALID_PARAMS")
+                    refusal = await _inherit(tool, base_path, DERIVED, error="VALUE_OUT_OF_RANGE")
                     assert refusal["data"]["reason"] == "base_unsaved", refusal
                     assert "save the base scene first" in refusal["message"].casefold(), refusal
                     assert await tool("scene_manage", op="get_roots") == tabs
@@ -184,7 +184,7 @@ async def test_native_inheritance_survives_fresh_editor(tmp_path: Path, monkeypa
 
             await _open(tool, BASE)
             tabs = await tool("scene_manage", op="get_roots")
-            refusal = await _inherit(tool, BASE, DERIVED, error="INVALID_PARAMS")
+            refusal = await _inherit(tool, BASE, DERIVED, error="VALUE_OUT_OF_RANGE")
             assert refusal["data"]["reason"] == "destination_exists", refusal
             assert derived.read_bytes() == saved_derived
             assert await tool("scene_manage", op="get_roots") == tabs
@@ -218,3 +218,52 @@ async def test_native_inheritance_survives_fresh_editor(tmp_path: Path, monkeypa
                 assert {"LocalChild", "NewBaseChild"} <= names
             assert derived.read_bytes() == saved_derived
             assert grandchild.read_bytes() == saved_grandchild
+
+
+async def test_failed_inheritance_only_closes_untouched_tab(tmp_path: Path, monkeypatch) -> None:
+    godot = godot_bin_or_skip()
+    _isolate_editor(monkeypatch, tmp_path / "profile", godot)
+    project = tmp_path / "project"
+    base_names = ("UntouchedBase", "EditedBase")
+    destination = "res://Rejected.tscn"
+
+    async with _backend() as (client, http_port, ws_port):
+        _write_project(project, http_port, ws_port)
+        shutil.copyfile(
+            Path(__file__).with_name("_inheritance_validation_probe.gd"), project / "probe.gd"
+        )
+        for name in base_names:
+            (project / f"{name}.tscn").write_text(
+                '[gd_scene format=3]\n\n[ext_resource type="Script" path="res://probe.gd" id="1"]\n'
+                f'\n[node name="{name}" type="Node2D"]\nscript = ExtResource("1")\n',
+                encoding="utf-8",
+            )
+        # Keep the scenes in the cache while the editor opens an inherited tab.
+        with (project / "addons/test_ports/ports.gd").open("a", encoding="utf-8") as bootstrap:
+            retained = ", ".join(f'preload("res://{name}.tscn")' for name in base_names)
+            bootstrap.write(f"\n\nvar _retained_scenes := [{retained}]\n")
+
+        async with _editor(client, godot, project, tmp_path / "validation.log") as (tool, session):
+            print(
+                f"Godot {session['godot_version']} PID {session['editor_pid']} "
+                f"{session['session_id']} {session['project_path']}"
+            )
+            await _open(tool, OTHER)
+            original_tabs = await tool("scene_manage", op="get_roots")
+            refusal = await _inherit(
+                tool, "res://UntouchedBase.tscn", destination, error="EDITED_SCENE_MISMATCH"
+            )
+            assert "does not inherit directly" in refusal["message"], refusal
+            assert await tool("scene_manage", op="get_roots") == original_tabs
+            assert not (project / "Rejected.tscn").exists()
+
+            refusal = await _inherit(
+                tool, "res://EditedBase.tscn", destination, error="EDITED_SCENE_MISMATCH"
+            )
+            assert "does not inherit directly" in refusal["message"], refusal
+            tabs = await tool("scene_manage", op="get_roots")
+            assert tabs["current_scene"] == "" and tabs["scenes"] == [*original_tabs["scenes"], ""]
+            node = await tool("node_get_properties", path="/EditedBase", fields=["rotation"])
+            (rotation,) = node["properties"]
+            assert rotation["name"] == "rotation" and rotation["value"] == pytest.approx(0.25), node
+            assert not (project / "Rejected.tscn").exists()

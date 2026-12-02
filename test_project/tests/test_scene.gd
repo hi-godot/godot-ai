@@ -357,7 +357,7 @@ func test_inherit_scene_refuses_dirty_base_tab() -> void:
 	var refused := _handler.inherit_scene({"base_path": "res://./main.tscn", "path": "res://tests/_mcp_inherited_scene.tscn"})
 	_handler._scene_tabs = SceneHandler.SceneTabs.new()
 
-	assert_is_error(refused, ErrorCodes.INVALID_PARAMS)
+	assert_is_error(refused, ErrorCodes.VALUE_OUT_OF_RANGE)
 	assert_contains(refused.error.message, "Save the base scene first")
 	assert_eq(refused.error.data.reason, "base_unsaved")
 	assert_eq(tabs.current, "res://other.tscn")
@@ -367,7 +367,7 @@ func test_inherit_scene_refuses_existing_destination() -> void:
 	_handler._scene_tabs = FakeSceneTabs.new()
 	var refused := _handler.inherit_scene({"base_path": "res://snowman.tscn", "path": "res://./main.tscn"})
 	_handler._scene_tabs = SceneHandler.SceneTabs.new()
-	assert_is_error(refused, ErrorCodes.INVALID_PARAMS)
+	assert_is_error(refused, ErrorCodes.VALUE_OUT_OF_RANGE)
 	assert_eq(refused.error.data.reason, "destination_exists")
 
 
