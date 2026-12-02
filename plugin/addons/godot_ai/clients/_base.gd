@@ -936,15 +936,27 @@ static func flow_mapping_keys(text: String, separator: String) -> Dictionary:
 		var part := raw_segment.strip_edges()
 		if part.is_empty():
 			continue
-		var cut := _unquoted_index(part, separator)
+		var cut := unquoted_index(part, separator)
 		if cut <= 0:
 			return {"ok": false}
-		keys.append(unquote_env_name(part.substr(0, cut)))
+		var raw_key := part.substr(0, cut)
+		if is_escaped_basic_key(raw_key):
+			return {"ok": false}
+		keys.append(unquote_env_name(raw_key))
 	return {"ok": true, "keys": keys}
 
 
+## True for a double-quoted key holding a backslash. TOML basic strings and
+## YAML double-quoted scalars decode escapes (`"PYTHONPATH"` is
+## PYTHONPATH), and these hand-rolled parsers do not decode them, so callers
+## report the env as unreadable instead of guessing the name.
+static func is_escaped_basic_key(raw: String) -> bool:
+	var key := raw.strip_edges()
+	return key.begins_with("\"") and key.contains("\\")
+
+
 ## Index of the first `needle` outside quotes in `text`, or -1.
-static func _unquoted_index(text: String, needle: String) -> int:
+static func unquoted_index(text: String, needle: String) -> int:
 	var quote := ""
 	var escaped := false
 	for i in range(text.length()):

@@ -63,6 +63,12 @@ func test_flow_mapping_keys_reads_toml_inline_tables_and_yaml_flow_maps() -> voi
 	assert_eq(_names(empty, "keys").size(), 0)
 	for bad in ["oops", '{ A = "unterminated }', "{ A }", "{ A = 1 ", "[A, B]"]:
 		assert_false(bool(McpClient.flow_mapping_keys(bad, "=").get("ok", true)), "%s must not parse" % bad)
+	## A basic-quoted key with an escape is not decoded: fail closed. Literal
+	## keys keep their backslash verbatim.
+	assert_false(bool(McpClient.flow_mapping_keys('{ "PYTH\\u004fNPATH" = "/x" }', "=").get("ok", true)))
+	var literal := McpClient.flow_mapping_keys("{ 'C\\X' = 1 }", "=")
+	assert_true(bool(literal.get("ok", false)))
+	assert_eq(_names(literal, "keys"), ["C\\X"])
 
 
 # --- JSON ------------------------------------------------------------------
@@ -100,6 +106,18 @@ func test_json_entry_without_launch_overrides_keeps_the_plain_shape() -> void:
 		var details := McpJsonStrategy.check_status_details(client, SERVER, "", launch)
 		assert_eq(details.get("status"), McpClient.Status.CONFIGURED)
 		assert_false(details.has("env_overrides"), "env %s must not report overrides" % str(env))
+
+
+func test_json_non_object_env_reports_the_sentinel() -> void:
+	var path := _scratch_dir.path_join("env_non_object.json")
+	var client := _json_command_client(path)
+	var launch := _launch()
+	for env in ["PYTHONPATH=/x", ["PYTHONPATH"], 42, null]:
+		var entry := {"command": launch["command"], "args": launch["args"], "env": env}
+		_write(path, JSON.stringify({"mcpServers": {SERVER: entry}}))
+		var details := McpJsonStrategy.check_status_details(client, SERVER, "", launch)
+		assert_eq(details.get("status"), McpClient.Status.CONFIGURED)
+		assert_eq(_names(details), [McpClient.UNREADABLE_ENV_OVERRIDE], "env %s is unreadable" % str(env))
 
 
 func test_json_url_entry_ignores_env() -> void:
@@ -141,6 +159,21 @@ func test_toml_reports_inline_dotted_and_subtable_env() -> void:
 		],
 		['env = "not-a-table"\n', [McpClient.UNREADABLE_ENV_OVERRIDE]],
 		['env = { RUST_LOG = "info" }\n', []],
+		## Whitespace around dotted-key dots, compact and quoted forms.
+		[
+			'env . PYTHONPATH = "/x"\n"env" . UV_INDEX_URL = "y"\n\'env\'.PIP_INDEX_URL = "z"\n',
+			["PIP_INDEX_URL", "PYTHONPATH", "UV_INDEX_URL"],
+		],
+		['env.\'UV_CACHE_DIR\' = "/c"\n', ["UV_CACHE_DIR"]],
+		['env.A.B = "x"\n', [McpClient.UNREADABLE_ENV_OVERRIDE]],
+		## Escaped basic-string keys are not decoded: fail closed.
+		['env = { "PYTH\\u004fNPATH" = "/x" }\n', [McpClient.UNREADABLE_ENV_OVERRIDE]],
+		['env."PYTH\\u004fNPATH" = "/x"\n', [McpClient.UNREADABLE_ENV_OVERRIDE]],
+		[
+			'\n[mcp_servers."godot-ai".env]\n"PYTH\\u004fNPATH" = "x"\n',
+			[McpClient.UNREADABLE_ENV_OVERRIDE],
+		],
+		['env = { \'PYTHONPATH\' = "/x" }\n', ["PYTHONPATH"]],
 	]
 	for case in cases:
 		_write(path, _with_trailing_newline(fresh) + String(case[0]))
@@ -160,6 +193,13 @@ func test_yaml_reports_block_and_flow_env() -> void:
 		["    env: just-a-string\n", [McpClient.UNREADABLE_ENV_OVERRIDE]],
 		["    env:\n      RUST_LOG: info\n", []],
 		["", []],
+		## A wrapped flow map joins cleanly, but a comment inside one would be
+		## spliced into the next key: fail closed. A quoted `#` is a value.
+		["    env: {FOO: bar,\n      PYTHONPATH: /x}\n", ["PYTHONPATH"]],
+		["    env: {FOO: bar, # note\n      PYTHONPATH: /x}\n", [McpClient.UNREADABLE_ENV_OVERRIDE]],
+		["    env: {FOO: bar,\n      # note\n      PYTHONPATH: /x}\n", [McpClient.UNREADABLE_ENV_OVERRIDE]],
+		["    env: {FOO: \"a #b\",\n      UV_INDEX_URL: x}\n", ["UV_INDEX_URL"]],
+		["    env: {\"PYTH\\u004fNPATH\": /x}\n", [McpClient.UNREADABLE_ENV_OVERRIDE]],
 	]
 	for case in cases:
 		var details := _hermes_status("mcp_servers:\n" + _hermes_entry(launch) + String(case[0]), launch)
@@ -183,6 +223,10 @@ func test_dsh_reports_block_and_flow_env() -> void:
 		[["env: {REQUESTS_CA_BUNDLE: /ca.pem, FOO: bar}"], ["REQUESTS_CA_BUNDLE"]],
 		[["env: 42"], [McpClient.UNREADABLE_ENV_OVERRIDE]],
 		[["env:", "  FOO: bar"], []],
+		## The line parser keeps a quoted key's quotes; `"env"` / `'env'` still match.
+		[["\"env\":", "  PYTHONPATH: /x"], ["PYTHONPATH"]],
+		[["'env':", "  UV_INDEX_URL: x"], ["UV_INDEX_URL"]],
+		[["env:", "  \"PYTH\\u004fNPATH\": /x"], [McpClient.UNREADABLE_ENV_OVERRIDE]],
 	]
 	for case in cases:
 		_write(path, _dsh_with_env(fresh, case[0]))

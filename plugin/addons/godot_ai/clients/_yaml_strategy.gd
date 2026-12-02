@@ -192,9 +192,18 @@ static func _env_overrides(client: McpClient, entry: Dictionary) -> PackedString
 		return McpClient.launch_env_overrides(names)
 	if rest == "null" or rest == "~":
 		return PackedStringArray()
-	var text := rest
+	var pieces := PackedStringArray([rest])
 	for i in range(1, lines.size()):
-		text += " " + lines[i].strip_edges()
+		var piece := lines[i].strip_edges()
+		if not piece.is_empty():
+			pieces.append(piece)
+	## Joining a wrapped flow map would splice a comment into the next key, so
+	## any unquoted comment in a multi-line map makes the env unreadable.
+	if pieces.size() > 1:
+		for piece in pieces:
+			if _has_unquoted_comment(piece):
+				return unreadable
+	var text := " ".join(pieces)
 	## A trailing `# comment` after the closing brace is not part of the map.
 	var close := text.rfind("}")
 	if close >= 0 and text.substr(close + 1).strip_edges().begins_with("#"):
@@ -203,6 +212,28 @@ static func _env_overrides(client: McpClient, entry: Dictionary) -> PackedString
 	if not bool(flow.get("ok", false)):
 		return unreadable
 	return McpClient.launch_env_overrides(flow["keys"])
+
+
+## Whether one line holds a YAML comment: a `#` outside quotes at the start or
+## after whitespace. Quote state is per line, so a quoted value wrapped across
+## lines can read as a comment; callers treat that as unreadable (fail closed).
+static func _has_unquoted_comment(line: String) -> bool:
+	var quote := ""
+	var i := 0
+	while i < line.length():
+		var c := line[i]
+		if not quote.is_empty():
+			if quote == "\"" and c == "\\":
+				i += 2
+				continue
+			if c == quote:
+				quote = ""
+		elif c == "\"" or c == "'":
+			quote = c
+		elif c == "#" and (i == 0 or line[i - 1] == " " or line[i - 1] == "\t"):
+			return true
+		i += 1
+	return false
 
 
 static func remove(client: McpClient, server_name: String) -> Dictionary:

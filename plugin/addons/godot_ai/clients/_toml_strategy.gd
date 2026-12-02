@@ -206,24 +206,34 @@ static func check_status_details(
 ## an inline table (`env = { PYTHONPATH = "..." }`), dotted keys
 ## (`env.PYTHONPATH = "..."`) and an `[<entry>.env]` sub-table. An inline
 ## value that is not a readable table reports the env itself as unreadable.
+## Dotted keys may put whitespace around the dot (`env . PYTHONPATH`). A key
+## this check cannot name for sure — an escaped basic-string component, or a
+## deeper dotted path under `env` — also reports the env as unreadable.
 static func _env_overrides(
 	lines: Array[String], items: Array[Dictionary], client: McpClient
 ) -> PackedStringArray:
+	var unreadable := PackedStringArray([McpClient.UNREADABLE_ENV_OVERRIDE])
 	var names := PackedStringArray()
 	for item in items:
 		var key := str(item.get("key", ""))
 		if key.is_empty():
 			continue
-		if McpClient.unquote_env_name(key) == "env":
+		var dot := McpClient.unquoted_index(key, ".")
+		var head := key if dot < 0 else key.substr(0, dot).strip_edges()
+		if McpClient.is_escaped_basic_key(head):
+			return unreadable
+		if McpClient.unquote_env_name(head) != "env":
+			continue
+		if dot < 0:
 			var inline_table := McpClient.flow_mapping_keys(_without_comments(_item_value(item)), "=")
 			if not bool(inline_table.get("ok", false)):
-				return PackedStringArray([McpClient.UNREADABLE_ENV_OVERRIDE])
+				return unreadable
 			names.append_array(inline_table["keys"])
 			continue
-		for prefix in ["env.", "\"env\".", "'env'."]:
-			if key.begins_with(prefix):
-				names.append(key.substr(prefix.length()))
-				break
+		var tail := key.substr(dot + 1).strip_edges()
+		if tail.is_empty() or McpClient.is_escaped_basic_key(tail) or McpClient.unquoted_index(tail, ".") >= 0:
+			return unreadable
+		names.append(tail)
 	var env_headers: Array[String] = []
 	for prefix in _subtable_prefixes(_all_headers(client)):
 		for env_key in ["env", "\"env\"", "'env'"]:
@@ -232,8 +242,11 @@ static func _env_overrides(
 	if not env_table.is_empty():
 		for item in _value_items(lines, int(env_table["start"]) + 1, int(env_table["end"])):
 			var key := str(item.get("key", ""))
-			if not key.is_empty():
-				names.append(key)
+			if key.is_empty():
+				continue
+			if McpClient.is_escaped_basic_key(key) or McpClient.unquoted_index(key, ".") >= 0:
+				return unreadable
+			names.append(key)
 	return McpClient.launch_env_overrides(names)
 
 

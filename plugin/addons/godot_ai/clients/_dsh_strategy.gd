@@ -195,12 +195,28 @@ static func check_status_details(
 
 ## #1321: launch-affecting names in the `config.env` of a command entry. The
 ## line parser yields a nested block as a Dictionary and a one-line flow map
-## as its text; any other non-empty value reports the env as unreadable.
+## as its text; any other non-empty value reports the env as unreadable. The
+## line parser keeps a quoted key's quotes, so `"env":` / `'env':` are matched
+## after unquoting, and an escaped double-quoted name fails closed.
 static func _env_overrides(client: McpClient, config: Dictionary) -> PackedStringArray:
-	if client.command_shape == McpClient.CommandShape.NONE or not config.has("env"):
+	if client.command_shape == McpClient.CommandShape.NONE:
 		return PackedStringArray()
-	var env: Variant = config["env"]
+	var unreadable := PackedStringArray([McpClient.UNREADABLE_ENV_OVERRIDE])
+	var env_key := ""
+	var found := false
+	for key in config:
+		if McpClient.unquote_env_name(str(key)) == "env":
+			if found or McpClient.is_escaped_basic_key(str(key)):
+				return unreadable
+			env_key = str(key)
+			found = true
+	if not found:
+		return PackedStringArray()
+	var env: Variant = config[env_key]
 	if env is Dictionary:
+		for name_key in env:
+			if McpClient.is_escaped_basic_key(str(name_key)):
+				return unreadable
 		return McpClient.launch_env_overrides(env)
 	if env is String:
 		var text := String(env).strip_edges()
@@ -209,7 +225,7 @@ static func _env_overrides(client: McpClient, config: Dictionary) -> PackedStrin
 		var flow := McpClient.flow_mapping_keys(text, ":")
 		if bool(flow.get("ok", false)):
 			return McpClient.launch_env_overrides(flow["keys"])
-	return PackedStringArray([McpClient.UNREADABLE_ENV_OVERRIDE])
+	return unreadable
 
 
 static func remove(client: McpClient, server_name: String) -> Dictionary:

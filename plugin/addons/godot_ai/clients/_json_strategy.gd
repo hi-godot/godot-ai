@@ -262,15 +262,16 @@ static func _entry_status_details(
 
 
 ## #1321: launch-affecting names in a command entry's user-owned `env` object.
-## A URL entry launches nothing, and a missing or non-object `env` sets
-## nothing the client would apply.
+## A URL entry launches nothing and a missing `env` sets nothing. An `env`
+## that is present but not an object has contents this check cannot read, so
+## it reports the env itself rather than "no overrides".
 static func entry_env_overrides(client: McpClient, entry: Dictionary) -> PackedStringArray:
-	if client.command_shape == McpClient.CommandShape.NONE:
+	if client.command_shape == McpClient.CommandShape.NONE or not entry.has("env"):
 		return PackedStringArray()
-	var env: Variant = entry.get("env", null)
+	var env: Variant = entry["env"]
 	if env is Dictionary:
 		return McpClient.launch_env_overrides(env)
-	return PackedStringArray()
+	return PackedStringArray([McpClient.UNREADABLE_ENV_OVERRIDE])
 
 
 static func remove(
