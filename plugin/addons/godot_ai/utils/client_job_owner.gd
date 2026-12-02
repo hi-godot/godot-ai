@@ -958,6 +958,7 @@ func _run_status_refresh(
 			"status": details.get("status", Client.Status.NOT_CONFIGURED),
 			"installed": bool(probe.get("installed", false)),
 			"error_msg": details.get("error_msg", ""),
+			"env_overrides": details.get("env_overrides", PackedStringArray()),
 			"repair_attempt_key": ClientConfigurator.repair_attempt_key(client_id, context, resolved_launch),
 			"repair_generation": int(context.get("repair_generation", -1)),
 		}

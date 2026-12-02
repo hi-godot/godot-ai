@@ -484,6 +484,12 @@ This should be visible in both the protocol and the user-facing docs.
 ### WebSocket trust boundary — the concrete contract
 
 The editor WebSocket always binds `127.0.0.1`; `--allow-host` never widens it.
+The HTTP listener binds `127.0.0.1` unless `--allow-host` names a range, and
+the bind host plus the `FASTMCP_*` transport settings (path, stateless mode,
+JSON responses, FastMCP's own Host guard) are passed explicitly so the
+environment cannot change them. Without `--allow-host` the HTTP peer gate
+also requires a loopback socket peer, so a listener moved off loopback by any
+other means still refuses LAN clients (#1316).
 Loopback is only the first layer. Every v4 backend also has an independent
 32-byte WebSocket capability, published through the private per-port bootstrap
 record.

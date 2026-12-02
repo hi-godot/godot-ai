@@ -2689,10 +2689,22 @@ func present_client_status_refresh_results(results: Dictionary) -> void:
 		_apply_row_status(
 			String(client_id),
 			result.get("status", Client.Status.NOT_CONFIGURED),
-			str(result.get("error_msg", "")),
+			_status_detail(result),
 			result.get("installed", false)
 		)
 	_refresh_clients_summary()
+
+
+## The row's detail text: the probe's own message, else the env overrides of
+## a configured entry (#1321), which then persist across refreshes.
+static func _status_detail(result: Dictionary) -> String:
+	var error_msg := str(result.get("error_msg", ""))
+	if not error_msg.is_empty():
+		return error_msg
+	var env_overrides: Variant = result.get("env_overrides", PackedStringArray())
+	if env_overrides is PackedStringArray:
+		return Client.env_overrides_note(env_overrides)
+	return ""
 
 
 func _server_blocks_client_health() -> bool:
@@ -2768,7 +2780,8 @@ func _apply_row_status(
 			## `error_msg` doubles as a detail slot on the green path: a
 			## successful configure passes the sweep note (#877). Transient by
 			## design — the next status refresh re-applies CONFIGURED with no
-			## detail, so the row settles back to its plain name.
+			## detail, so the row settles back to its plain name, unless the
+			## entry's `env` carries launch overrides (#1321): those persist.
 			name_label.text = (
 				"%s  (%s)" % [base_name, error_msg] if not error_msg.is_empty() else base_name
 			)
