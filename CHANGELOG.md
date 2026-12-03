@@ -9,6 +9,12 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
 ### Added
 
+- `test_run` finds suites in subdirectories of `res://tests/`, so tests can
+  mirror a feature-based layout. Hidden directories and directories with a
+  `.gdignore` are skipped, load errors name the script by its path under
+  `res://tests/`, and a second suite reusing a `suite_name()` is refused with
+  both paths in `load_errors`
+  ([#1233](https://github.com/hi-godot/godot-ai/issues/1233)).
 - `game_manage(op="type_text")` types a string into the running game's
   focused control (LineEdit, TextEdit, chat boxes) as paired key events
   carrying Unicode codepoints, including non-ASCII text, newlines and tabs,

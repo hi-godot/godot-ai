@@ -95,15 +95,30 @@ def _tool_result(request_id: Any, content: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _discoverable_suite_names(tests_dir: Path) -> list[str]:
+    """Suites the plugin would find: recursive, minus hidden and .gdignore trees."""
+    names = []
+    for path in tests_dir.rglob("test_*.gd"):
+        relative = path.relative_to(tests_dir)
+        if any(part.startswith(".") for part in relative.parts):
+            continue
+        if any((tests_dir / parent / ".gdignore").exists() for parent in relative.parents[:-1]):
+            continue
+        names.append(path.stem.removeprefix("test_"))
+    return sorted(names)
+
+
 def _handler(
     state: _RunnerState,
     project_path: Path,
     response_shape: str,
     runner_name: str = "ci-godot-tests",
+    *,
+    omitted_suite: str | None = None,
 ) -> type[BaseHTTPRequestHandler]:
-    suite_names = sorted(
-        path.stem.removeprefix("test_") for path in project_path.glob("tests/test_*.gd")
-    )
+    suite_names = [
+        name for name in _discoverable_suite_names(project_path / "tests") if name != omitted_suite
+    ]
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -220,17 +235,24 @@ def _handler(
     return Handler
 
 
-@pytest.mark.parametrize("runner_name", ("ci-godot-tests", "ci-slow-suite-smoke"))
-@pytest.mark.parametrize("response_shape", ("json", "sse"))
-def test_runner_reuses_one_mcp_session_and_accepts_both_response_shapes(
+def _run_runner(
     tmp_path: Path,
     response_shape: str,
     runner_name: str,
-) -> None:
+    *,
+    checkout: Path = ROOT,
+    omitted_suite: str | None = None,
+) -> tuple[subprocess.CompletedProcess[str], _RunnerState]:
     state = _RunnerState()
     server = _LoopbackServer(
         ("127.0.0.1", 0),
-        _handler(state, ROOT / "test_project", response_shape, runner_name),
+        _handler(
+            state,
+            checkout / "test_project",
+            response_shape,
+            runner_name,
+            omitted_suite=omitted_suite,
+        ),
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -254,10 +276,10 @@ def test_runner_reuses_one_mcp_session_and_accepts_both_response_shapes(
                     'export -f sleep python3; exec bash "$1" "$2"'
                 ),
                 "ci-godot-tests-regression",
-                str(ROOT / "script" / runner_name),
+                str(checkout / "script" / runner_name),
                 sys.executable,
             ],
-            cwd=ROOT,
+            cwd=checkout,
             env=environment,
             text=True,
             encoding="utf-8",
@@ -270,7 +292,17 @@ def test_runner_reuses_one_mcp_session_and_accepts_both_response_shapes(
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+    return result, state
 
+
+@pytest.mark.parametrize("runner_name", ("ci-godot-tests", "ci-slow-suite-smoke"))
+@pytest.mark.parametrize("response_shape", ("json", "sse"))
+def test_runner_reuses_one_mcp_session_and_accepts_both_response_shapes(
+    tmp_path: Path,
+    response_shape: str,
+    runner_name: str,
+) -> None:
+    result, state = _run_runner(tmp_path, response_shape, runner_name)
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert state.initialize_attempts == 1
     assert state.sessions_created == 1
@@ -281,3 +313,32 @@ def test_runner_reuses_one_mcp_session_and_accepts_both_response_shapes(
     else:
         assert "PASS: slow suite completed" in result.stdout
         assert not (ROOT / "test_project/tests/test_mcp_slow_smoke.gd").exists()
+
+
+def test_runner_reports_the_missing_suite_in_a_directory_with_spaces(tmp_path: Path) -> None:
+    checkout = tmp_path / "checkout"
+    runner_dir = checkout / "script"
+    runner_dir.mkdir(parents=True)
+    for filename in (
+        "ci-godot-tests",
+        "_ci_env.sh",
+        "_ci_mcp.sh",
+        "_ci_session_guard.py",
+        "_ci_session_guard.sh",
+        "_transport_auth.py",
+    ):
+        shutil.copyfile(ROOT / "script" / filename, runner_dir / filename)
+    tests_dir = checkout / "test_project" / "tests"
+    nested_dir = tests_dir / "feature area"
+    nested_dir.mkdir(parents=True)
+    (tests_dir / "test_present.gd").touch()
+    (nested_dir / "test_login.gd").touch()
+
+    result, _ = _run_runner(
+        tmp_path, "json", "ci-godot-tests", checkout=checkout, omitted_suite="login"
+    )
+
+    assert result.returncode == 1
+    assert "only 1 of 2 expected suites ran" in result.stdout
+    diagnostic = "  suites with no matching run (filename-derived names): login"
+    assert diagnostic in result.stdout.splitlines()

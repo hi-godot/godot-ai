@@ -218,10 +218,22 @@ RESULT=$(curl -fsS "$SERVER_URL" -X POST "${HEADERS[@]}" \
 # Anchored to the script's own location so the gate cannot be silently
 # disabled by running from a different cwd (an empty glob would read as
 # "expect 0 suites" and pass anything).
+# Discovery walks subdirectories (#1233) and skips hidden ones, directories
+# holding a .gdignore, and directory links, so count the same way.
 TESTS_DIR="$REPO_ROOT/test_project/tests"
-EXPECTED_SUITES=$(ls "$TESTS_DIR"/test_*.gd 2>/dev/null | wc -l | tr -d ' ')
-EXPECTED_SUITE_NAMES=$(ls "$TESTS_DIR"/test_*.gd 2>/dev/null | xargs -n1 basename 2>/dev/null | sed -e 's/^test_//' -e 's/\.gd$//')
-if [ "$EXPECTED_SUITES" -eq 0 ]; then
+# Keep path boundaries intact through basename extraction, even with spaces.
+EXPECTED_SUITE_NAMES=$(find "$TESTS_DIR" -mindepth 1 -name '.*' -prune \
+  -o -type d -exec sh -c 'test -e "$1/.gdignore"' _ {} \; -prune \
+  -o -type f -name 'test_*.gd' -print0 2>/dev/null | "$PYTHON_CMD" -c '
+import json, os, sys
+paths = sys.stdin.buffer.read().split(b"\0")
+names = [
+    os.fsdecode(os.path.basename(path)).removeprefix("test_").removesuffix(".gd")
+    for path in paths if path
+]
+print(json.dumps(names))
+')
+if [ "$EXPECTED_SUITE_NAMES" = '[]' ]; then
   echo "ERROR: found no test_*.gd files under $TESTS_DIR — cannot establish the expected suite count (#882)"
   exit 1
 fi
@@ -232,7 +244,6 @@ RESULT_CONTENT=$(printf '%s' "$RESULT" | extract_mcp_content) || {
   exit 1
 }
 printf '%s' "$RESULT_CONTENT" | \
-  EXPECTED_SUITES="$EXPECTED_SUITES" \
   EXPECTED_SUITE_NAMES="$EXPECTED_SUITE_NAMES" \
   "$PYTHON_CMD" -c "
 import json, os, sys
@@ -259,7 +270,8 @@ if total == 0:
     print('ERROR: No tests ran — Godot plugin may not have connected')
     sys.exit(1)
 # #882: fail on partial discovery, not just all-or-nothing loss.
-expected_suites = int(os.environ.get('EXPECTED_SUITES', '0') or 0)
+expected_names = json.loads(os.environ['EXPECTED_SUITE_NAMES'])
+expected_suites = len(expected_names)
 suite_count = content.get('suite_count', 0)
 suites_run = content.get('suites_run', []) or []
 if expected_suites and suite_count < expected_suites:
@@ -270,8 +282,7 @@ if expected_suites and suite_count < expected_suites:
     # the wrong missing suite would misdirect the debugging.
     def stripped(name):
         return name[5:] if name.startswith('test_') else name
-    expected_names = set(os.environ.get('EXPECTED_SUITE_NAMES', '').split())
-    missing = sorted(expected_names - {stripped(s) for s in suites_run})
+    missing = sorted(set(expected_names) - {stripped(s) for s in suites_run})
     if missing:
         print('  suites with no matching run (filename-derived names): ' + ', '.join(missing))
     print('  Re-import and restart the editor, then re-run.')

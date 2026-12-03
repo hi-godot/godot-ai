@@ -37,7 +37,8 @@ def register_testing_tools(mcp: FastMCP) -> None:
     ) -> dict:
         """Run GDScript test suites inside the connected Godot editor.
 
-        Discovers test_*.gd in res://tests/, instantiates them, and runs
+        Discovers test_*.gd under res://tests/ (subfolders included, except
+        hidden or .gdignore ones), instantiates them, and runs
         all test_* methods. Returns a compact summary by default (counts,
         suite names, duration) plus failures only. verbose=True includes
         every individual test result (each with per-test ``duration_ms``).
