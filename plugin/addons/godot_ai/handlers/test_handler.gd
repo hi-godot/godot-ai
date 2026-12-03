@@ -410,6 +410,8 @@ static func _collect_suite_paths_into(
 		var stop: String = checkpoint.call()
 		if not stop.is_empty():
 			return stop
+	if rel_dir.is_empty() and FileAccess.file_exists(root.path_join(".gdignore")):
+		return ""
 	var dir := DirAccess.open(root.path_join(rel_dir) if not rel_dir.is_empty() else root)
 	if dir == null:
 		return ""

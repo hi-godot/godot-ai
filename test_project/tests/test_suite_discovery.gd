@@ -64,6 +64,16 @@ func test_does_not_follow_directory_links() -> void:
 	)
 
 
+func test_skips_a_gdignored_root_directory() -> void:
+	_write_suite("test_top.gd", "top")
+	_write_suite("nested/test_nested.gd", "nested")
+	_write_file(".gdignore", "")
+	assert_eq(TestHandlerScript.collect_suite_paths(_root), PackedStringArray(), "an ignored root has no test paths")
+	var discovery := _discover()
+	assert_eq(discovery["suites"].size(), 0, "an ignored root has no suites")
+	assert_eq(discovery["errors"].size(), 0, "an ignored root exists and is not an error")
+
+
 func test_walk_runs_the_checkpoint_per_directory() -> void:
 	## No test_*.gd at all, so only the walk itself can reach a checkpoint.
 	_write_file("a/b/helper.gd", "extends RefCounted\n")
