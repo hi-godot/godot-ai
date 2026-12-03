@@ -344,7 +344,7 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	## _exit_tree.
 	var undo := get_undo_redo()
 	_dispatcher.register_lazy_handler("editor", HANDLERS_DIR + "editor_handler.gd", [_log_buffer, _connection, _debugger_plugin, _game_log_buffer, _editor_log_buffer, null, _surfaced_error_tracker, _vision_routing])
-	_dispatcher.register_lazy_handler("scene", HANDLERS_DIR + "scene_handler.gd", [_connection])
+	_dispatcher.register_lazy_handler("scene", HANDLERS_DIR + "scene_handler.gd", [_connection, undo])
 	_dispatcher.register_lazy_handler("node", HANDLERS_DIR + "node_handler.gd", [undo])
 	_dispatcher.register_lazy_handler("project", HANDLERS_DIR + "project_handler.gd", [_connection, _debugger_plugin, _editor_log_buffer])
 	_dispatcher.register_lazy_handler(
@@ -391,6 +391,7 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	_dispatcher.register_lazy("get_open_scenes", "scene", &"get_open_scenes")
 	_dispatcher.register_lazy("find_nodes", "scene", &"find_nodes")
 	_dispatcher.register_lazy("create_scene", "scene", &"create_scene")
+	_dispatcher.register_lazy("inherit_scene", "scene", &"inherit_scene")
 	_dispatcher.register_lazy("open_scene", "scene", &"open_scene")
 	_dispatcher.register_lazy("save_scene", "scene", &"save_scene")
 	_dispatcher.register_lazy("save_scene_as", "scene", &"save_scene_as")

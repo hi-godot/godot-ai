@@ -312,7 +312,7 @@ Calls take the form:
 
 | Tool | Ops |
 |------|-----|
-| `scene_manage` | `create`, `instantiate`, `save_as`, `close`, `get_roots` |
+| `scene_manage` | `create`, `inherit`, `instantiate`, `save_as`, `close`, `get_roots` |
 | `node_manage` | `get_children`, `get_groups`, `delete`, `duplicate`, `rename`, `move`, `reparent`, `set_editable_children`, `add_to_group`, `remove_from_group` |
 | `script_manage` | `read`, `detach`, `find_symbols` (`.gd` and `.cs`) |
 | `project_manage` | `stop`, `settings_get`, `settings_set`, `set_main_scene` |
@@ -372,6 +372,33 @@ editor or a differently sized game window can give the camera a different
 aspect ratio. Results cover static mesh bounds. Render
 layers, hidden nodes, occlusion, runtime animation and shader deformation are
 outside the check.
+
+Use `scene_manage(op="inherit")` to create a scene that follows a saved base.
+For example, a locked door can override its lock properties and add a local
+child while continuing to inherit new children and other changes from the base.
+
+```python
+scene_manage(op="inherit", params={
+    "base_path": "res://doors/DoorBase.tscn",
+    "path": "res://doors/LockedDoor.tscn",
+})
+```
+
+Use **Save All** before inheriting if any scene has unsaved edits. Godot can
+track a shared resource edit in global undo history even when all scene tabs
+look clean. Inheritance refuses with `VALUE_OUT_OF_RANGE` and reason
+`editor_unsaved` while a tab is dirty or the editor cannot confirm that
+global history is clean. Save All can leave global history in place. If that
+happens, keep the edited session open and run inheritance in a fresh editor
+session for the same project.
+
+Both paths must be project `.tscn` paths. The destination must be new and in
+an existing directory. An occupied path returns `VALUE_OUT_OF_RANGE` with the
+reason `destination_exists`.
+The editor rechecks the destination just before renaming the staged file. If
+another process creates the destination between that check and the rename,
+the rename can replace its file. On success, the operation verifies the saved
+base link and reports `undoable: false` because it creates a file.
 
 `scene_manage(op="instantiate")` places a saved `.tscn` under a parent in the
 edited scene. It keeps the source scene link and returns the actual node path

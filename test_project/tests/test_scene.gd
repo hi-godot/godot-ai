@@ -40,6 +40,7 @@ class FakeSceneTabs:
 
 	var open: PackedStringArray = PackedStringArray()
 	var unsaved: PackedStringArray = PackedStringArray()
+	var global_history_dirty := false
 	var current := ""
 	var switch_lands := true
 	var ignored_switches: PackedStringArray = PackedStringArray()
@@ -52,6 +53,9 @@ class FakeSceneTabs:
 
 	func unsaved_scenes() -> PackedStringArray:
 		return unsaved.duplicate()
+
+	func global_history_may_be_unsaved() -> bool:
+		return global_history_dirty
 
 	func current_path() -> String:
 		return current
@@ -332,6 +336,67 @@ func test_create_scene_embeds_and_preserves_uid() -> void:
 	assert_eq(_handler._pack_and_save_with_uid(root2, out_path), OK)
 	assert_eq(ResourceLoader.get_resource_uid(out_path), original_uid,
 		"overwriting a scene at the same path must preserve its original uid")
+
+
+# ----- inherit_scene (validation only — the native success path runs in a separate editor) -----
+
+func test_inherit_scene_validates_paths() -> void:
+	var path := "res://tests/_mcp_inherited_scene.tscn"
+	assert_is_error(_handler.inherit_scene({"path": path}), ErrorCodes.MISSING_REQUIRED_PARAM)
+	assert_is_error(_handler.inherit_scene({"base_path": "res://main.tscn"}), ErrorCodes.MISSING_REQUIRED_PARAM)
+	assert_is_error(_handler.inherit_scene({"base_path": true, "path": path}), ErrorCodes.WRONG_TYPE)
+	assert_is_error(_handler.inherit_scene({"base_path": "user://base.tscn", "path": path}), ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(_handler.inherit_scene({"base_path": "res://main.tscn", "path": "res://../outside.tscn"}), ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(_handler.inherit_scene({"base_path": "res://main.tscn", "path": "res://tests/inheritance.scn"}), ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(_handler.inherit_scene({"base_path": "res://tests/_mcp_missing_base.tscn", "path": path}), ErrorCodes.RESOURCE_NOT_FOUND)
+
+
+func test_inherit_scene_refuses_any_unsaved_tab() -> void:
+	var base := "res://main.tscn"
+	var other := "res://snowman.tscn"
+	var tabs := FakeSceneTabs.new()
+	tabs.open = PackedStringArray([base, other, ""])
+	tabs.current = base
+	for dirty_tab in tabs.open:
+		tabs.unsaved = PackedStringArray([dirty_tab])
+		_handler._scene_tabs = tabs
+		var refused := _handler.inherit_scene({"base_path": base, "path": "res://tests/_mcp_inherited_scene.tscn"})
+		_handler._scene_tabs = SceneHandler.SceneTabs.new()
+
+		assert_is_error(refused, ErrorCodes.VALUE_OUT_OF_RANGE)
+		assert_contains(refused.error.message, "Save All first")
+		assert_contains(refused.error.message, dirty_tab if not dirty_tab.is_empty() else "untitled scene")
+		assert_eq(refused.error.data.reason, "editor_unsaved")
+	assert_eq(tabs.current, base)
+	assert_true(tabs.switched.is_empty())
+	assert_true(tabs.closed.is_empty())
+
+
+func test_inherit_scene_refuses_global_history_without_dirty_tabs() -> void:
+	var base := "res://main.tscn"
+	var tabs := FakeSceneTabs.new()
+	tabs.current = "res://snowman.tscn"
+	tabs.open = PackedStringArray([tabs.current])
+	tabs.global_history_dirty = true
+	_handler._scene_tabs = tabs
+	var refused := _handler.inherit_scene({"base_path": base, "path": "res://tests/_mcp_inherited_scene.tscn"})
+	_handler._scene_tabs = SceneHandler.SceneTabs.new()
+
+	assert_is_error(refused, ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_contains(refused.error.message, "global undo history")
+	assert_contains(refused.error.message, "Save All first")
+	assert_contains(refused.error.message, "keep this editor open")
+	assert_eq(refused.error.data.reason, "editor_unsaved")
+	assert_true(tabs.switched.is_empty())
+	assert_true(tabs.closed.is_empty())
+
+
+func test_inherit_scene_refuses_existing_destination() -> void:
+	_handler._scene_tabs = FakeSceneTabs.new()
+	var refused := _handler.inherit_scene({"base_path": "res://snowman.tscn", "path": "res://./main.tscn"})
+	_handler._scene_tabs = SceneHandler.SceneTabs.new()
+	assert_is_error(refused, ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_eq(refused.error.data.reason, "destination_exists")
 
 
 # ----- open_scene (validation only — opening scenes triggers UI that blocks test runner) -----
