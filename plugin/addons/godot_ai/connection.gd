@@ -155,8 +155,10 @@ func _process(delta: float) -> void:
 			_check_state_changes()
 
 			if dispatcher:
-				for response in dispatcher.tick():
-					_send_json(response)
+				## Editor commands can refresh this script (e.g. while saving).
+				## Return from this frame before entering native editor work;
+				## the dispatcher resolves the reply Callable after that work.
+				dispatcher.schedule_tick(Callable(self, "_send_json"))
 
 		WebSocketPeer.STATE_CLOSED:
 			if _connected:

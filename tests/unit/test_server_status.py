@@ -92,11 +92,10 @@ def test_status_route_reports_live_server_version():
     assert set(catalog_hash) <= set("0123456789abcdef")
 
 
-def test_status_route_telemetry_enabled_rereads_env(monkeypatch) -> None:
+def test_status_route_telemetry_enabled_rereads_env(monkeypatch, isolated_data_dir) -> None:
     ## Prove a live env re-read on an already-constructed server, not a
-    ## construction-time snapshot (#913).
-    monkeypatch.delenv("GODOT_AI_DISABLE_TELEMETRY", raising=False)
-    monkeypatch.delenv("DISABLE_TELEMETRY", raising=False)
+    ## construction-time snapshot (#913). Isolate the process-wide opt-out
+    ## latch as well: an earlier real-editor test can legitimately set it.
     server = create_server(ws_port=9557)
     app = server.http_app(transport="streamable-http")
     client = TestClient(
