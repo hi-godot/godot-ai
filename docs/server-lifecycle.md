@@ -207,8 +207,10 @@ or eliminate concurrent-launch races. An unanswered port with no record can
 still leave startup blocked when that deadline expires.
 
 1. Read the private per-port capability record.
-2. Probe `/godot-ai/status` with its HTTP bearer and enforce the 8 KiB response
-   bound.
+2. Probe `/godot-ai/status` with a proof of the record's HTTP capability over
+   a fresh challenge, never the bearer itself, and enforce the 8 KiB response
+   bound. Believe the reply only with the server's proof over the same
+   challenge and body.
 3. If the authenticated endpoint has the expected version and WS port, adopt
    its transport authority. Adoption deliberately carries no process grant.
 4. If the HTTP port is free, check the WebSocket port too: the server binds

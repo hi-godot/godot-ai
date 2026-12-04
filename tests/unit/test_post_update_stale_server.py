@@ -326,3 +326,56 @@ def test_post_update_stale_pre_v4_block_is_reprobed_slowly_within_a_bound() -> N
     after_hint = block.split("STALE_PRE_V4_HINT", 1)[1]
     stale_branch = after_hint.split("if _post_update_reprobes_left > 0:", 1)[0]
     assert "request_replacement" not in stale_branch
+
+
+def test_stale_server_smoke_occupant_answers_the_status_proof(capsys) -> None:
+    """The ownership smoke's stand-in server spells the #1339 proof out by
+    hand. Pin it to the real wire format, so the smoke cannot drift from what
+    the editor sends and believes."""
+
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    from godot_ai.transport import status_proof
+
+    module = runpy.run_path(str(STALE_SERVER_SMOKE))
+    handler = module["_OccupantHandler"]
+    capability, instance = "k" * 43, "a" * 32
+    handler.stale, handler.http_capability, handler.instance = True, capability, instance
+
+    def get(headers: dict[str, str]):
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_port}/godot-ai/status", headers=headers
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, response.headers, response.read()
+        except urllib.error.HTTPError as refused:
+            return refused.code, refused.headers, refused.read()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            challenge = status_proof.new_challenge()
+            code, headers, body = get(status_proof.request_headers(capability, challenge))
+            assert code == 200
+            assert status_proof.response_proves(
+                capability, challenge, body, headers.get(status_proof.RESPONSE_PROOF_HEADER)
+            )
+            assert module["PROBE_MARKER"] in capsys.readouterr().out
+
+            ## The bearer the editor no longer sends, and a proof under another key.
+            for refused in (
+                {"Authorization": f"Bearer {capability}"},
+                status_proof.request_headers("x" * 43, challenge),
+            ):
+                code, headers, _body = get(refused)
+                assert code == 401
+                assert headers.get(status_proof.SUPPORT_HEADER) == status_proof.PROOF_VERSION
+            assert module["PROBE_MARKER"] not in capsys.readouterr().out
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)

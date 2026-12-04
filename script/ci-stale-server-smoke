@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
+import hmac
 import json
 import os
 import platform
@@ -249,8 +251,20 @@ class _OccupantHandler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
-        if self.headers.get("Authorization") != f"Bearer {self.http_capability}":
+        ## The editor never sends the bearer to a port it has not proven
+        ## (#1339). This occupant stands for a current-protocol server at a
+        ## stale version, so it answers the status proof. The HMACs are
+        ## spelled out here, independently of godot_ai.transport.status_proof.
+        key = self.http_capability.encode("ascii")
+        challenge = self.headers.get("X-Godot-AI-Status-Challenge", "")
+        expected = hmac.new(
+            key, b"godot-ai-status-request-v1\n" + challenge.encode("ascii", "replace"),
+            hashlib.sha256,
+        ).hexdigest()
+        if self.headers.get("Authorization") != f"GodotAI-Status-Proof {expected}":
             self.send_response(401)
+            self.send_header("X-Godot-AI-Status-Proof-Version", "1")
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         body = json.dumps(
@@ -261,10 +275,19 @@ class _OccupantHandler(BaseHTTPRequestHandler):
                 "instance_id": self.instance,
             }
         ).encode()
+        proof = hmac.new(
+            key,
+            b"godot-ai-status-response-v1\n"
+            + challenge.encode("ascii")
+            + b"\n"
+            + hashlib.sha256(body).hexdigest().encode("ascii"),
+            hashlib.sha256,
+        ).hexdigest()
         print(PROBE_MARKER, flush=True)
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Godot-AI-Status-Proof", proof)
         self.end_headers()
         self.wfile.write(body)
 

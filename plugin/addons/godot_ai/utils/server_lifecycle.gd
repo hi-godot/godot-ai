@@ -1928,7 +1928,12 @@ static func status_response_proves(
 static func is_pre_proof_refusal(code: int, headers: Dictionary, body: PackedByteArray) -> bool:
 	if code != 401 or not _header_value(headers, STATUS_PROOF_SUPPORT_HEADER).is_empty():
 		return false
-	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	## The body is whatever an unknown listener sent, often empty. A JSON
+	## instance parses it without logging an editor error per probe.
+	var json := JSON.new()
+	if body.is_empty() or json.parse(body.get_string_from_utf8()) != OK:
+		return false
+	var parsed: Variant = json.data
 	if not (parsed is Dictionary):
 		return false
 	var refusal: Variant = parsed.get("error")

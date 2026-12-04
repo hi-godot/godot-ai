@@ -739,6 +739,21 @@ async def test_probe_never_sends_the_capability_to_an_unproven_listener(
         assert capability not in str(request.url)
 
 
+async def test_probe_rejects_a_proven_backend_the_record_does_not_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The proof shows the listener holds the capability; the record must
+    still name the instance that answered."""
+
+    install_probe_response(
+        monkeypatch, response=httpx.Response(200, json=status_payload(instance_id="e" * 32))
+    )
+    with pytest.raises(AttachStartupError) as other_instance:
+        await probe_backend(8000)
+    assert other_instance.value.code == "PORT_OCCUPIED"
+    assert "did not match the private capability record" in other_instance.value.message
+
+
 async def test_probe_rejects_a_proof_for_another_body_or_challenge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

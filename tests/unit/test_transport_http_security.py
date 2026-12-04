@@ -130,6 +130,27 @@ async def test_status_proof_authenticates_and_signs_the_exact_body() -> None:
 
 
 @pytest.mark.asyncio
+async def test_status_proof_passes_through_messages_it_does_not_sign() -> None:
+    passthrough = {"type": "http.response.debug", "info": {}}
+
+    async def endpoint(_scope, _receive, send) -> None:
+        await send(passthrough)
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    app = CapabilityAuthMiddleware(endpoint, CAPABILITY)
+    challenge = status_proof.new_challenge()
+    response = await _call(
+        app, _status_scope(challenge, status_proof.request_proof(CAPABILITY, challenge))
+    )
+
+    assert response[0] == passthrough
+    assert response[1]["status"] == 204
+    proof = dict(response[1]["headers"])[status_proof.RESPONSE_PROOF_HEADER.encode()].decode()
+    assert status_proof.response_proves(CAPABILITY, challenge, b"", proof)
+
+
+@pytest.mark.asyncio
 async def test_status_proof_is_refused_everywhere_but_the_status_read() -> None:
     called = False
 
@@ -142,7 +163,10 @@ async def test_status_proof_is_refused_everywhere_but_the_status_read() -> None:
     proof = status_proof.request_proof(CAPABILITY, challenge)
     duplicated = _status_scope(challenge, proof)
     duplicated["headers"].append((status_proof.CHALLENGE_HEADER.encode(), challenge.encode()))
+    undecodable = _status_scope(challenge, proof)
+    undecodable["headers"][1] = (status_proof.CHALLENGE_HEADER.encode(), bytes([0xFF]) * 32)
     cases = (
+        undecodable,
         _status_scope(challenge, proof, path="/mcp"),
         _status_scope(challenge, proof, path="/godot-ai/lease/acquire"),
         _status_scope(challenge, proof, method="POST"),
