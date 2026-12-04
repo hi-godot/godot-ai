@@ -1072,6 +1072,64 @@ func test_probe_blocks_on_a_held_websocket_port_before_launch() -> void:
 	assert_false(free_result.has("transport"))
 
 
+func test_status_proof_matches_the_server_side_vectors() -> void:
+	## Same vectors as tests/unit/test_status_proof.py: the editor and the
+	## Python server must compute identical proofs or no probe ever succeeds.
+	var capability := "h".repeat(32)
+	var challenge := "0123456789abcdef0123456789abcdef"
+	var body := '{"name":"godot-ai"}'.to_utf8_buffer()
+	var response := "c803aa2312cd7d3724ba6d36cadb1d669f89c278cb77ad4b12c6384beb9380f3"
+	assert_eq(
+		Lifecycle.status_request_proof(capability, challenge),
+		"c76b6329dc4d16ed09315a4b59bc0a81c91c97a57a924e8822d9a6ba30e23084"
+	)
+	assert_eq(Lifecycle.status_response_proof(capability, challenge, body), response)
+	assert_eq(
+		Lifecycle.status_response_proof(capability, challenge, PackedByteArray()),
+		"9b4abd9c42686899f3e965986f8c63bfbab0a4beef061c8368b0793d2de43812"
+	)
+	assert_eq(Lifecycle.status_request_proof("", challenge), "", "no capability, no proof")
+
+
+func test_status_response_is_believed_only_with_its_proof() -> void:
+	## #1339: a 200 with a perfect body proves nothing. Only the holder of
+	## the record's capability can bind that body to this probe's challenge.
+	var capability := "h".repeat(32)
+	var challenge := "0123456789abcdef0123456789abcdef"
+	var body := '{"name":"godot-ai"}'.to_utf8_buffer()
+	var proof := Lifecycle.status_response_proof(capability, challenge, body)
+	assert_true(Lifecycle.status_response_proves(capability, challenge, body, {"X-Godot-AI-Status-Proof": proof}), "header names are case-insensitive")
+	assert_false(Lifecycle.status_response_proves(capability, challenge, body, {}), "no proof")
+	assert_false(Lifecycle.status_response_proves(capability, challenge, body, {"x-godot-ai-status-proof": ""}))
+	assert_false(Lifecycle.status_response_proves(capability, challenge, body, {"x-godot-ai-status-proof": proof.to_upper()}))
+	assert_false(Lifecycle.status_response_proves("x".repeat(32), challenge, body, {"x-godot-ai-status-proof": proof}), "another capability")
+	assert_false(Lifecycle.status_response_proves(capability, "f".repeat(32), body, {"x-godot-ai-status-proof": proof}), "a replayed reply")
+	assert_false(Lifecycle.status_response_proves(capability, challenge, '{"name":"godot-ai" }'.to_utf8_buffer(), {"x-godot-ai-status-proof": proof}), "an altered body")
+
+
+func test_pre_proof_refusal_is_wording_only_and_needs_the_servers_own_code() -> void:
+	var refusal := '{"error":{"code":"TRANSPORT_AUTH_REQUIRED","message":"x"}}'.to_utf8_buffer()
+	assert_true(Lifecycle.is_pre_proof_refusal(401, {"Content-Type": "application/json"}, refusal))
+	assert_false(Lifecycle.is_pre_proof_refusal(401, {"X-Godot-AI-Status-Proof-Version": "1"}, refusal), "a current server refusing a stale record")
+	assert_false(Lifecycle.is_pre_proof_refusal(403, {}, refusal))
+	assert_false(Lifecycle.is_pre_proof_refusal(401, {}, "nope".to_utf8_buffer()))
+	assert_false(Lifecycle.is_pre_proof_refusal(401, {}, '{"error":"TRANSPORT_AUTH_REQUIRED"}'.to_utf8_buffer()))
+	var record := {"http": "token", "websocket": "ws", "instance_nonce": "abc"}
+	var detail := Lifecycle._record_probe_failure_detail(
+		record, {"reachable": false, "error": "http_401", "pre_proof_server": true}
+	)
+	assert_true(detail.begins_with("an older Godot AI server holds this port and cannot prove its identity"), detail)
+	assert_true(detail.ends_with("then click Restart"), detail)
+	assert_eq(
+		Lifecycle._record_probe_failure_detail(record, {"reachable": false, "error": "unproven_listener"}),
+		"a godot-ai record for this port exists, but the listener could not prove it holds that record's credential"
+	)
+	## Never adoptable or replaceable, whatever the wording says.
+	var blocked := Lifecycle._blocked_probe_result("occupied", 8000, {"error": "http_401", "pre_proof_server": true}, false, detail)
+	assert_false(bool(blocked.target.replaceable))
+	assert_true(Lifecycle._occupant_identity_unproven(record, {"reachable": false, "pre_proof_server": true}))
+
+
 func test_occupied_block_names_why_the_record_did_not_authenticate() -> void:
 	## "Held by another process" hid the interesting fact: a godot-ai record
 	## existed for the port and its authenticated probe failed. Say why.

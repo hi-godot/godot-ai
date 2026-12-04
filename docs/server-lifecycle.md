@@ -272,7 +272,19 @@ the file, and it grants no transport or replacement authority
 The Python server owns the private record and a per-port launch claim. A
 launch that cannot take the claim waits ten seconds for the incumbent, then
 fails; the failed lifespan ends the process by itself, and its startup report
-carries the cause. HTTP, status, and lease routes require the HTTP bearer. The
+carries the cause. HTTP and lease routes require the HTTP bearer. The status
+route accepts the bearer too, but neither the editor nor the attach bridge
+sends it there: a status probe is the first request to a port, before the
+listener is known to be a godot-ai server, so the bearer would go to whoever
+holds the port (#1339). The probe sends a random challenge and an HMAC over
+it, keyed by the record's HTTP capability, and believes a reply only when it
+carries the server's HMAC over the same challenge and the exact response
+body. That proof is accepted on `GET /godot-ai/status` and nowhere else, so a
+listener that captures one can at most read the real server's status
+document. A godot-ai server from before the proof refuses the scheme and
+cannot be verified without disclosing the bearer; the editor blocks with a
+message naming an older server, the bridge exits with `BACKEND_UNVERIFIABLE`,
+and neither adopts or replaces it. The
 editor WebSocket stays on IPv4 loopback and uses a transcript-bound
 challenge/response before the editor reveals project metadata. There is no
 legacy v3 protocol fallback, tokenless retry, or bare URL fallback in v4. One

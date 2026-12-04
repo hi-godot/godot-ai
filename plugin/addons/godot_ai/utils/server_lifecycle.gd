@@ -45,6 +45,13 @@ const REPLACE := "REPLACE"
 const STOP := "STOP"
 
 const STATUS_PATH := "/godot-ai/status"
+## Status proof (#1339); the Python side is transport/status_proof.py.
+const STATUS_PROOF_SCHEME := "GodotAI-Status-Proof"
+const STATUS_CHALLENGE_HEADER := "X-Godot-AI-Status-Challenge"
+const STATUS_PROOF_HEADER := "x-godot-ai-status-proof"
+const STATUS_PROOF_SUPPORT_HEADER := "x-godot-ai-status-proof-version"
+const STATUS_REQUEST_DOMAIN := "godot-ai-status-request-v1\n"
+const STATUS_RESPONSE_DOMAIN := "godot-ai-status-response-v1\n"
 ## Normal starts and recovery need the same settling window as post-update
 ## adoption. A healthy authenticated status response can take over a second.
 const DEFAULT_PROBE_TIMEOUT_MS := 3000
@@ -938,6 +945,13 @@ static func _record_probe_failure_detail(capability: Dictionary, live: Dictionar
 		if str(live.get("name", "")) != "godot-ai":
 			return "a godot-ai record for this port exists, but the listener did not answer as godot-ai"
 		return "a godot-ai record for this port exists, but it belongs to a different server instance"
+	if bool(live.get("pre_proof_server", false)):
+		return (
+			"an older Godot AI server holds this port and cannot prove its identity, so this plugin will not send it a credential. "
+			+ "Quit the AI client keeping it alive, or stop that server, then click Restart"
+		)
+	if error == "unproven_listener":
+		return "a godot-ai record for this port exists, but the listener could not prove it holds that record's credential"
 	return "a godot-ai record for this port exists, but its status probe failed: %s" % error
 
 
@@ -1799,18 +1813,34 @@ static func _probe_with_capability(port: int, capability: Dictionary, timeout_ms
 	if client.get_status() != HTTPClient.STATUS_CONNECTED:
 		result.error = "connect_status_%d" % client.get_status()
 		return result
+	## The listener is not yet known to be a godot-ai server, so the bearer is
+	## never sent here (#1339). The request carries a keyed proof over a fresh
+	## challenge, and only a reply carrying the server's proof over the same
+	## challenge and body is believed.
+	var challenge := Crypto.new().generate_random_bytes(16).hex_encode()
+	var request_proof := status_request_proof(http_capability, challenge)
+	if request_proof.is_empty():
+		result.error = "proof_unavailable"
+		return result
 	error = client.request(HTTPClient.METHOD_GET, STATUS_PATH, [
-		"Accept: application/json", "Authorization: Bearer %s" % http_capability,
+		"Accept: application/json",
+		"Authorization: %s %s" % [STATUS_PROOF_SCHEME, request_proof],
+		"%s: %s" % [STATUS_CHALLENGE_HEADER, challenge],
 	])
 	if error != OK:
 		result.error = "request_%d" % error
 		return result
 	var body := PackedByteArray()
+	var response_code := 0
+	var response_headers := {}
 	while true:
 		var status := client.get_status()
 		if status == HTTPClient.STATUS_REQUESTING:
 			client.poll()
 		elif status == HTTPClient.STATUS_BODY:
+			if response_code == 0:
+				response_code = client.get_response_code()
+				response_headers = client.get_response_headers_as_dictionary()
 			client.poll()
 			var chunk := client.read_response_body_chunk()
 			if body.size() + chunk.size() > MAX_STATUS_BODY_BYTES:
@@ -1819,6 +1849,9 @@ static func _probe_with_capability(port: int, capability: Dictionary, timeout_ms
 			body.append_array(chunk)
 		elif status == HTTPClient.STATUS_CONNECTED:
 			break
+		elif response_code != 0 and response_code != 200:
+			## A refusal that closes the connection still names its code.
+			break
 		else:
 			result.error = "response_status_%d" % status
 			return result
@@ -1826,9 +1859,17 @@ static func _probe_with_capability(port: int, capability: Dictionary, timeout_ms
 			result.error = "response_timeout"
 			return result
 		OS.delay_msec(10)
-	result.status_code = client.get_response_code()
-	if int(result.status_code) != 200:
-		result.error = "http_%d" % int(result.status_code)
+	if response_code == 0:
+		response_code = client.get_response_code()
+		response_headers = client.get_response_headers_as_dictionary()
+	result.status_code = response_code
+	if response_code != 200:
+		result.error = "http_%d" % response_code
+		if is_pre_proof_refusal(response_code, response_headers, body):
+			result["pre_proof_server"] = true
+		return result
+	if not status_response_proves(http_capability, challenge, body, response_headers):
+		result.error = "unproven_listener"
 		return result
 	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
 	if not (parsed is Dictionary):
@@ -1836,6 +1877,69 @@ static func _probe_with_capability(port: int, capability: Dictionary, timeout_ms
 		return result
 	result.merge(project_status_payload(parsed), true)
 	return result
+
+
+## HMAC-SHA256 over `message`, keyed by the HTTP capability; "" when the
+## digest cannot be computed, which callers treat as no proof.
+static func _status_hmac(capability: String, message: PackedByteArray) -> String:
+	if capability.is_empty():
+		return ""
+	var context := HMACContext.new()
+	if context.start(HashingContext.HASH_SHA256, capability.to_ascii_buffer()) != OK:
+		return ""
+	if context.update(message) != OK:
+		return ""
+	return context.finish().hex_encode()
+
+
+static func status_request_proof(capability: String, challenge: String) -> String:
+	return _status_hmac(capability, (STATUS_REQUEST_DOMAIN + challenge).to_ascii_buffer())
+
+
+static func status_response_proof(capability: String, challenge: String, body: PackedByteArray) -> String:
+	var hashing := HashingContext.new()
+	if hashing.start(HashingContext.HASH_SHA256) != OK:
+		return ""
+	if not body.is_empty() and hashing.update(body) != OK:
+		return ""
+	var message := "%s%s\n%s" % [STATUS_RESPONSE_DOMAIN, challenge, hashing.finish().hex_encode()]
+	return _status_hmac(capability, message.to_ascii_buffer())
+
+
+## Whether the reply's proof header binds exactly this body to our challenge
+## and the record's capability. Compared without an early exit.
+static func status_response_proves(
+	capability: String, challenge: String, body: PackedByteArray, headers: Dictionary
+) -> bool:
+	var supplied := _header_value(headers, STATUS_PROOF_HEADER)
+	var expected := status_response_proof(capability, challenge, body)
+	if expected.is_empty() or supplied.length() != expected.length():
+		return false
+	var difference := 0
+	for index in range(expected.length()):
+		difference |= supplied.unicode_at(index) ^ expected.unicode_at(index)
+	return difference == 0
+
+
+## Untrusted, wording only: a 401 with the server's own refusal code and no
+## proof-support header looks like a godot-ai server from before the status
+## proof. It cannot be verified without disclosing the bearer, so it is never
+## adopted or replaced; the flag only selects the block's explanation.
+static func is_pre_proof_refusal(code: int, headers: Dictionary, body: PackedByteArray) -> bool:
+	if code != 401 or not _header_value(headers, STATUS_PROOF_SUPPORT_HEADER).is_empty():
+		return false
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if not (parsed is Dictionary):
+		return false
+	var refusal: Variant = parsed.get("error")
+	return refusal is Dictionary and str(refusal.get("code", "")) == "TRANSPORT_AUTH_REQUIRED"
+
+
+static func _header_value(headers: Dictionary, name: String) -> String:
+	for key in headers:
+		if str(key).to_lower() == name:
+			return str(headers[key]).strip_edges()
+	return ""
 
 
 static func project_status_payload(parsed: Dictionary) -> Dictionary:

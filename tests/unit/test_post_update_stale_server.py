@@ -163,7 +163,11 @@ def test_status_probe_is_authenticated_and_instance_pinned() -> None:
         "live: Dictionary, capability: Dictionary) -> bool:",
     )
 
-    assert '"Authorization: Bearer %s" % http_capability' in probe
+    ## #1339: the probe runs before the listener is known to be godot-ai, so
+    ## it proves possession of the capability and never sends it.
+    assert "Bearer" not in probe
+    assert '"Authorization: %s %s" % [STATUS_PROOF_SCHEME, request_proof]' in probe
+    assert "status_response_proves(http_capability, challenge, body, response_headers)" in probe
     assert "MAX_STATUS_BODY_BYTES" in probe
     assert 'result.error = "response_too_large"' in probe
     assert 'live.get("instance_id", "")' in match

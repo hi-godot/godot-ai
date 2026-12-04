@@ -12,6 +12,7 @@ import uvicorn
 from uvicorn.server import ServerState
 
 from godot_ai import asgi
+from godot_ai.transport import status_proof
 from godot_ai.transport.security import BoundedHTTPMiddleware, CapabilityAuthMiddleware
 
 CAPABILITY = "c" * 32
@@ -79,6 +80,86 @@ async def test_capability_auth_passes_one_exact_bearer_value() -> None:
     app = CapabilityAuthMiddleware(endpoint, CAPABILITY)
     await _call(app, _scope((b"authorization", f"bearer {CAPABILITY}".encode())))
     assert called
+
+
+def _status_scope(challenge: str, proof: str, *, method: str = "GET", path: str = "") -> dict:
+    scope = _scope(
+        (b"authorization", f"{status_proof.AUTH_SCHEME} {proof}".encode()),
+        (status_proof.CHALLENGE_HEADER.encode(), challenge.encode()),
+        path=path or status_proof.STATUS_PATH,
+    )
+    scope["method"] = method
+    return scope
+
+
+@pytest.mark.asyncio
+async def test_status_proof_authenticates_and_signs_the_exact_body() -> None:
+    """#1339: a prober proves it holds the capability without sending it, and
+    the reply is bound to that challenge and to the bytes actually sent."""
+
+    async def endpoint(_scope, _receive, send) -> None:
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"application/json"), (b"content-length", b"9")],
+            }
+        )
+        await send({"type": "http.response.body", "body": b'{"a":', "more_body": True})
+        await send({"type": "http.response.body", "body": b"true}", "more_body": False})
+
+    app = CapabilityAuthMiddleware(endpoint, CAPABILITY)
+    challenge = status_proof.new_challenge()
+    response = await _call(
+        app, _status_scope(challenge, status_proof.request_proof(CAPABILITY, challenge))
+    )
+
+    assert [message["type"] for message in response] == [
+        "http.response.start",
+        "http.response.body",
+    ]
+    headers = dict(response[0]["headers"])
+    body = response[1]["body"]
+    assert body == b'{"a":true}'
+    assert headers[b"content-length"] == b"10"
+    proof = headers[status_proof.RESPONSE_PROOF_HEADER.encode()].decode()
+    assert status_proof.response_proves(CAPABILITY, challenge, body, proof)
+    assert not status_proof.response_proves(CAPABILITY, challenge, body + b" ", proof)
+    assert not status_proof.response_proves(CAPABILITY, "0" * 32, body, proof)
+    assert not status_proof.response_proves("d" * 32, challenge, body, proof)
+
+
+@pytest.mark.asyncio
+async def test_status_proof_is_refused_everywhere_but_the_status_read() -> None:
+    called = False
+
+    async def endpoint(_scope, _receive, _send) -> None:
+        nonlocal called
+        called = True
+
+    app = CapabilityAuthMiddleware(endpoint, CAPABILITY)
+    challenge = status_proof.new_challenge()
+    proof = status_proof.request_proof(CAPABILITY, challenge)
+    duplicated = _status_scope(challenge, proof)
+    duplicated["headers"].append((status_proof.CHALLENGE_HEADER.encode(), challenge.encode()))
+    cases = (
+        _status_scope(challenge, proof, path="/mcp"),
+        _status_scope(challenge, proof, path="/godot-ai/lease/acquire"),
+        _status_scope(challenge, proof, method="POST"),
+        _status_scope(challenge, status_proof.request_proof("d" * 32, challenge)),
+        _status_scope("0" * 32, proof),
+        _status_scope(challenge.upper(), proof),
+        _status_scope(challenge, CAPABILITY),
+        duplicated,
+    )
+    for scope in cases:
+        response = await _call(app, scope)
+        assert response[0]["status"] == 401
+        assert _error_code(response) == "TRANSPORT_AUTH_REQUIRED"
+        ## Every refusal says this backend can prove itself, so a prober can
+        ## tell a stale record from a backend that predates the proof.
+        assert dict(response[0]["headers"])[status_proof.SUPPORT_HEADER.encode()] == b"1"
+    assert not called
 
 
 @pytest.mark.asyncio
