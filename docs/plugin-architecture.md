@@ -500,6 +500,12 @@ accepts only a reply with the server's HMAC over that challenge and body
 (#1339; [server-lifecycle.md](server-lifecycle.md)). A process that takes the
 port while the backend is down or still starting receives no credential.
 
+One case still sends the bearer to a listener that has not answered the
+proof: a server from 4.4.2 or earlier, which cannot. The editor does so only
+after the operating system shows the listener is the current user's own
+process, which could read the capability record itself. Another user's
+process on the port, or a listener whose owner cannot be read, gets nothing.
+
 The proof authenticates the listener for that probe exchange only. Later
 lease and proxy requests open new connections to the port and send the
 bearer, and nothing binds them to the process that answered the probe. If

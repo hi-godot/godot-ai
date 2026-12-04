@@ -132,6 +132,7 @@ static func windows_snapshot_from_netstat(exit_code: int, output: Array) -> Dict
 	if exit_code != 0 or output.is_empty():
 		return unknown
 	var listeners := {}
+	var unattributed := {}
 	var saw_tcp := false
 	for line in str(output[0]).split("\n"):
 		var fields := split_on_whitespace(line.strip_edges())
@@ -151,8 +152,8 @@ static func windows_snapshot_from_netstat(exit_code: int, output: Array) -> Dict
 		saw_tcp = true
 		## Windows localizes the state column, but listeners keep a wildcard foreign port.
 		if fields[2].ends_with(":0"):
-			_record_windows_listener(listeners, port, pid)
-	return {"known": true, "listeners": listeners} if saw_tcp else unknown
+			_record_windows_listener(listeners, port, pid, unattributed)
+	return {"known": true, "listeners": listeners, "unattributed": unattributed} if saw_tcp else unknown
 
 
 static func windows_snapshot_from_powershell(exit_code: int, output: Array) -> Dictionary:
@@ -163,6 +164,7 @@ static func windows_snapshot_from_powershell(exit_code: int, output: Array) -> D
 	if not (parsed is Dictionary) or not (parsed.get("listeners") is Array):
 		return unknown
 	var listeners := {}
+	var unattributed := {}
 	for row in parsed.listeners:
 		if not (row is Dictionary):
 			return unknown
@@ -172,15 +174,21 @@ static func windows_snapshot_from_powershell(exit_code: int, output: Array) -> D
 			return unknown
 		if not (pid is int or pid is float) or not is_finite(float(pid)) or float(pid) != floor(float(pid)) or pid < 0 or pid > 4294967295:
 			return unknown
-		_record_windows_listener(listeners, int(port), int(pid))
-	return {"known": true, "listeners": listeners}
+		_record_windows_listener(listeners, int(port), int(pid), unattributed)
+	return {"known": true, "listeners": listeners, "unattributed": unattributed}
 
 
-static func _record_windows_listener(listeners: Dictionary, port: int, pid: int) -> void:
+static func _record_windows_listener(
+	listeners: Dictionary, port: int, pid: int, unattributed: Dictionary = {}
+) -> void:
 	if not listeners.has(port):
 		listeners[port] = []
 	## PID 0 still occupies the port, but cannot identify a process we may stop.
-	if pid > 0 and not listeners[port].has(pid):
+	## `unattributed` remembers that such a listener exists, so an ownership
+	## check cannot pass on the port's other listeners alone.
+	if pid <= 0:
+		unattributed[port] = true
+	elif not listeners[port].has(pid):
 		listeners[port].append(pid)
 
 
@@ -231,6 +239,101 @@ static func find_all_pids_on_port(port: int, trace: Callable = Callable(), snaps
 		var empty: Array[int] = []
 		return empty
 	return parse_linux_ss_pids(str(output[0]), port)
+
+
+## Whether the operating system shows the TCP listener on loopback `port` as
+## owned by the current user, with no other user's listener on that port.
+## This is the only identity evidence available for a listener that cannot
+## answer the status proof, so every unreadable or ambiguous answer is "no".
+## A process of the same user can already read the capability record, so a
+## credential sent to such a listener discloses nothing new.
+static func port_listeners_are_own(port: int) -> bool:
+	if port < 1 or port > 65535:
+		return false
+	match OS.get_name():
+		"Windows":
+			## netstat lists every user's listeners with their PIDs.
+			return windows_pids_owned_by_current_user(
+				windows_attributed_listener_pids(windows_listener_snapshot(), port)
+			)
+		"Linux":
+			return LinuxProc.port_listeners_are_own(port)
+	var me: Array = []
+	if OS.execute("id", ["-u"], me, true) != 0 or me.is_empty():
+		return false
+	var output: Array = []
+	if OS.execute(
+		"lsof", ["-nP", "-iTCP:%d" % port, "-sTCP:LISTEN", "-Fpun"], output, true
+	) != 0 or output.is_empty():
+		return false
+	return lsof_listeners_are_own(str(output[0]), port, str(me[0]).strip_edges())
+
+
+## Every PID listening on `port` in a Windows listener snapshot, or none
+## when the snapshot is unknown or any listener on the port has no PID to
+## check: an owner that cannot be named is never the current user.
+static func windows_attributed_listener_pids(snapshot: Dictionary, port: int) -> Array[int]:
+	var pids: Array[int] = []
+	if not bool(snapshot.get("known", false)) or snapshot.get("unattributed", {}).has(port):
+		return pids
+	pids.assign(snapshot.get("listeners", {}).get(port, []))
+	return pids
+
+
+## Pure parser for `lsof -Fpun` listener output (one field per line: `p` PID,
+## `u` user id, `n` address). Without root, lsof shows only the caller's own
+## sockets, so seeing ours on another address proves nothing about loopback:
+## one listener must sit on exactly `127.0.0.1:<port>`, where no second
+## socket can bind, and every listener shown must carry the caller's uid.
+static func lsof_listeners_are_own(raw: String, port: int, uid: String) -> bool:
+	if not uid.is_valid_int() or int(uid) < 0:
+		return false
+	var loopback := "127.0.0.1:%d" % port
+	var owner := ""
+	var on_loopback := false
+	var listeners := 0
+	for line in raw.split("\n", false):
+		var text := line.strip_edges()
+		if text.is_empty():
+			continue
+		var value := text.substr(1)
+		match text[0]:
+			"p":
+				owner = ""
+			"u":
+				owner = value
+			"n":
+				if owner != uid:
+					return false
+				listeners += 1
+				if value == loopback:
+					on_loopback = true
+	return listeners > 0 and on_loopback
+
+
+## Whether every PID is a live process whose owner SID is the current
+## user's. A process that is gone, or whose owner cannot be read (another
+## user's, or an elevated one seen from a normal session), is "no".
+static func windows_pids_owned_by_current_user(pids: Array[int]) -> bool:
+	if pids.is_empty():
+		return false
+	var ids := PackedStringArray()
+	for pid in pids:
+		if pid <= 0:
+			return false
+		ids.append(str(pid))
+	var script := (
+		"$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $owned = $true; "
+		+ "foreach ($id in @(%s)) { try { "
+		+ "$p = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $id) -ErrorAction Stop; "
+		+ "$sid = (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction Stop).Sid; "
+		+ "if (-not $me -or -not $sid -or $sid -ne $me) { $owned = $false } "
+		+ "} catch { $owned = $false } }; if ($owned) { 'owned' } else { 'other' }"
+	) % ",".join(ids)
+	var output: Array = []
+	if execute_windows_powershell(script, output) != 0 or output.is_empty():
+		return false
+	return str(output[0]).strip_edges() == "owned"
 
 
 static func _trace(trace: Callable, counter: String) -> void:
