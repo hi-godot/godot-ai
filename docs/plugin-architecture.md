@@ -494,6 +494,20 @@ Loopback is only the first layer. Every v4 backend also has an independent
 32-byte WebSocket capability, published through the private per-port bootstrap
 record.
 
+The first request to a port never carries the HTTP bearer. The status probe
+sends an HMAC over a fresh challenge, keyed by the record's capability, and
+accepts only a reply with the server's HMAC over that challenge and body
+(#1339; [server-lifecycle.md](server-lifecycle.md)). A process that takes the
+port while the backend is down or still starting receives no credential.
+
+The proof authenticates the listener for that probe exchange only. Later
+lease and proxy requests open new connections to the port and send the
+bearer, and nothing binds them to the process that answered the probe. If
+that backend exits and another process takes the port, the next request
+discloses the bearer of the backend that exited. Capabilities are generated
+per launch, so that bearer authorizes nothing on any other backend; the
+exposure is a spent credential, not a live one.
+
 The handshake is mutual. The editor sends only a random nonce, verifies a
 server HMAC over the protocol/nonces/server version, and discloses project and
 session metadata only after that proof succeeds. The editor then HMAC-binds all

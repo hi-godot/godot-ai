@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from godot_ai.transport import status_proof
 from tests.integration._self_update_fixture import (
     PLUGIN_ROOT,
     godot_bin_or_skip,
@@ -46,7 +47,10 @@ func run() -> void:
 
 class StatusHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        authorized = self.headers.get("Authorization") == "Bearer test-token"
+        challenge = self.headers.get(status_proof.CHALLENGE_HEADER, "")
+        authorized = status_proof.valid_challenge(challenge) and self.headers.get(
+            "Authorization"
+        ) == f"{status_proof.AUTH_SCHEME} {status_proof.request_proof('test-token', challenge)}"
         body = json.dumps(
             {
                 "name": "godot-ai",
@@ -58,6 +62,11 @@ class StatusHandler(BaseHTTPRequestHandler):
         self.send_response(200 if authorized else 401)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        if authorized:
+            self.send_header(
+                status_proof.RESPONSE_PROOF_HEADER,
+                status_proof.response_proof("test-token", challenge, body),
+            )
         self.end_headers()
         self.wfile.write(body)
 

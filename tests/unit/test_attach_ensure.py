@@ -43,6 +43,7 @@ from godot_ai.protocol.attach import (
     DEV_TRANSPORT_ENV,
     PLUGIN_SPAWNED_ENV,
 )
+from godot_ai.transport import status_proof
 from godot_ai.transport.capability import CapabilityRecord
 from tests.conftest import TEST_TRANSPORT_CAPABILITIES
 
@@ -99,22 +100,36 @@ def install_probe_response(
     *,
     response: httpx.Response | None = None,
     error: Exception | None = None,
-) -> None:
+    prove: bool = True,
+) -> list[httpx.Request]:
+    """Fake one status exchange. ``prove`` answers as a backend holding the
+    capability would; without it the listener is an impostor or a pre-proof
+    backend. Returns the requests seen, for disclosure assertions."""
+
+    seen: list[httpx.Request] = []
+
     class StaticStream(httpx.AsyncByteStream):
         async def __aiter__(self):
             assert response is not None
             yield response.content
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.headers["authorization"] == (f"Bearer {TEST_TRANSPORT_CAPABILITIES.http}")
+        seen.append(request)
+        capability = TEST_TRANSPORT_CAPABILITIES.http
+        challenge = request.headers[status_proof.CHALLENGE_HEADER]
+        assert status_proof.valid_challenge(challenge)
+        assert request.headers["authorization"] == (
+            f"{status_proof.AUTH_SCHEME} {status_proof.request_proof(capability, challenge)}"
+        )
         if error is not None:
             raise error
         assert response is not None
-        return httpx.Response(
-            response.status_code,
-            headers=response.headers,
-            stream=StaticStream(),
-        )
+        headers = httpx.Headers(response.headers)
+        if prove:
+            headers[status_proof.RESPONSE_PROOF_HEADER] = status_proof.response_proof(
+                capability, challenge, response.content
+            )
+        return httpx.Response(response.status_code, headers=headers, stream=StaticStream())
 
     def client_factory(**kwargs):
         assert kwargs.pop("trust_env") is False
@@ -126,6 +141,7 @@ def install_probe_response(
         lambda _port: TEST_CAPABILITY_RECORD,
     )
     monkeypatch.setattr(ensure_module.httpx, "AsyncClient", client_factory)
+    return seen
 
 
 def test_backend_status_validates_brand_fields_and_domains() -> None:
@@ -654,10 +670,12 @@ async def test_probe_retries_once_only_when_the_atomic_record_rotates(monkeypatc
     async def request(_client, _url, capability):
         capabilities_seen.append(capability)
         if len(capabilities_seen) == 1:
-            return httpx.Response(401), b""
-        return httpx.Response(200), json.dumps(
-            status_payload(instance_id=second.instance_nonce)
-        ).encode()
+            return httpx.Response(401), b"", False
+        return (
+            httpx.Response(200),
+            json.dumps(status_payload(instance_id=second.instance_nonce)).encode(),
+            True,
+        )
 
     monkeypatch.setattr(ensure_module, "read_capabilities", lambda _port: next(records))
     monkeypatch.setattr(ensure_module, "_bounded_status_request", request)
@@ -675,7 +693,11 @@ async def test_probe_does_not_retry_an_unchanged_record(monkeypatch) -> None:
     async def request(_client, _url, _capability):
         nonlocal calls
         calls += 1
-        return httpx.Response(401), b""
+        return (
+            httpx.Response(401, headers={status_proof.SUPPORT_HEADER: "1"}),
+            b"",
+            False,
+        )
 
     monkeypatch.setattr(
         ensure_module,
@@ -687,6 +709,94 @@ async def test_probe_does_not_retry_an_unchanged_record(monkeypatch) -> None:
     with pytest.raises(AttachStartupError, match="HTTP 401"):
         await probe_backend(8000)
     assert calls == 1
+
+
+async def test_probe_never_sends_the_capability_to_an_unproven_listener(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1339: a listener on the port gets a proof it cannot answer or reuse
+    for anything but this status route, never the bearer."""
+
+    capability = TEST_TRANSPORT_CAPABILITIES.http
+    seen = install_probe_response(
+        monkeypatch, response=httpx.Response(200, json=status_payload()), prove=False
+    )
+    with pytest.raises(AttachStartupError) as unproven:
+        await probe_backend(8000)
+    assert unproven.value.code == "PORT_OCCUPIED"
+    assert "did not prove" in unproven.value.message
+
+    pinned_seen = install_probe_response(
+        monkeypatch, response=httpx.Response(200, content=b"{}")
+    )
+    with pytest.raises(AttachStartupError):
+        await probe_backend(8000, http_capability=capability)
+
+    assert len(seen) == 1 and len(pinned_seen) == 1
+    for request in seen + pinned_seen:
+        sent = b" ".join(key + b": " + value for key, value in request.headers.raw)
+        assert capability.encode() not in sent
+        assert capability not in str(request.url)
+
+
+async def test_probe_rejects_a_proven_backend_the_record_does_not_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The proof shows the listener holds the capability; the record must
+    still name the instance that answered."""
+
+    install_probe_response(
+        monkeypatch, response=httpx.Response(200, json=status_payload(instance_id="e" * 32))
+    )
+    with pytest.raises(AttachStartupError) as other_instance:
+        await probe_backend(8000)
+    assert other_instance.value.code == "PORT_OCCUPIED"
+    assert "did not match the private capability record" in other_instance.value.message
+
+
+async def test_probe_rejects_a_proof_for_another_body_or_challenge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    capability = TEST_TRANSPORT_CAPABILITIES.http
+    body = json.dumps(status_payload()).encode()
+    stale = status_proof.response_proof(capability, "0" * 32, body)
+    install_probe_response(
+        monkeypatch,
+        response=httpx.Response(
+            200, content=body, headers={status_proof.RESPONSE_PROOF_HEADER: stale}
+        ),
+        prove=False,
+    )
+    with pytest.raises(AttachStartupError) as replayed:
+        await probe_backend(8000)
+    assert replayed.value.code == "PORT_OCCUPIED"
+
+
+async def test_probe_names_a_backend_that_predates_the_status_proof(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refusal = {"error": {"code": "TRANSPORT_AUTH_REQUIRED", "message": "..."}}
+    install_probe_response(monkeypatch, response=httpx.Response(401, json=refusal), prove=False)
+    with pytest.raises(AttachStartupError) as legacy:
+        await probe_backend(8000)
+    assert legacy.value.code == "BACKEND_UNVERIFIABLE"
+    assert legacy.value.exit_code == 98
+
+    ## A current backend refusing the proof (a stale record) says it supports
+    ## the proof, so it stays an ordinary occupant.
+    install_probe_response(
+        monkeypatch,
+        response=httpx.Response(401, json=refusal, headers={status_proof.SUPPORT_HEADER: "1"}),
+        prove=False,
+    )
+    with pytest.raises(AttachStartupError) as current:
+        await probe_backend(8000)
+    assert current.value.code == "PORT_OCCUPIED"
+
+    install_probe_response(monkeypatch, response=httpx.Response(401, content=b"no"), prove=False)
+    with pytest.raises(AttachStartupError) as foreign:
+        await probe_backend(8000)
+    assert foreign.value.code == "PORT_OCCUPIED"
 
 
 @pytest.mark.parametrize(

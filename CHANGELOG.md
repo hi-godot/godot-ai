@@ -22,6 +22,20 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   refuses control characters. `input_key` also takes a `unicode` value
   ([#1295](https://github.com/hi-godot/godot-ai/issues/1295)).
 
+### Security
+
+- The editor and `godot-ai attach` no longer send the server's HTTP access
+  token to a port before checking who is listening on it. Another local
+  process that took the port while the server was down or starting could
+  receive the token and, if the server then came up, call every tool. Status
+  probes now prove the token with a keyed hash over a fresh challenge, in
+  both directions, and never carry it. A server from 4.4.2 or earlier cannot
+  answer the proof: the editor reports an older server holding the port and
+  the bridge exits with `BACKEND_UNVERIFIABLE`, until that server is stopped
+  or its AI client is quit. Running bridges from earlier versions keep
+  working with the new server
+  ([#1339](https://github.com/hi-godot/godot-ai/issues/1339)).
+
 ### Fixed
 
 - After the editor's automatic re-probing gives up, it keeps checking every
