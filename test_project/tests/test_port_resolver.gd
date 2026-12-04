@@ -382,6 +382,27 @@ func test_linux_listener_uid_parser_reads_the_kernels_socket_owner() -> void:
 	assert_eq(LinuxProc.parse_status_uid("Uid:\tnope\tnope\n"), -1)
 
 
+func test_windows_ownership_refuses_a_port_with_an_unattributed_listener() -> void:
+	## netstat can report PID 0 for one address of a port. Dropping that row
+	## would let the port's other listener answer for it.
+	var snapshot := McpPortResolver.windows_snapshot_from_netstat(0, [
+		"  TCP  127.0.0.1:8000  0.0.0.0:0  LISTENING  0\n"
+		+ "  TCP  [::1]:8000  [::]:0  LISTENING  4242\n"
+		+ "  TCP  127.0.0.1:8001  0.0.0.0:0  LISTENING  4242\n"
+	])
+	assert_eq(snapshot.listeners, {8000: [4242], 8001: [4242]})
+	assert_eq(McpPortResolver.windows_attributed_listener_pids(snapshot, 8000), [])
+	assert_eq(McpPortResolver.windows_attributed_listener_pids(snapshot, 8001), [4242])
+	assert_eq(McpPortResolver.windows_attributed_listener_pids(snapshot, 9000), [])
+	assert_eq(McpPortResolver.windows_attributed_listener_pids({"known": false, "listeners": {}}, 8001), [])
+	var from_powershell := McpPortResolver.windows_snapshot_from_powershell(0, [
+		'{"listeners":[{"LocalPort":8000,"OwningProcess":0},{"LocalPort":8000,"OwningProcess":42}]}'
+	])
+	assert_eq(McpPortResolver.windows_attributed_listener_pids(from_powershell, 8000), [])
+	var none: Array[int] = []
+	assert_false(McpPortResolver.windows_pids_owned_by_current_user(none))
+
+
 func test_port_listeners_are_own_sees_this_editors_listener() -> void:
 	## The live check on every platform: netstat and the owner SID on Windows,
 	## /proc/net/tcp on Linux, lsof on macOS.

@@ -945,6 +945,11 @@ static func _record_probe_failure_detail(capability: Dictionary, live: Dictionar
 		if str(live.get("name", "")) != "godot-ai":
 			return "a godot-ai record for this port exists, but the listener did not answer as godot-ai"
 		return "a godot-ai record for this port exists, but it belongs to a different server instance"
+	if bool(live.get("pre_proof_server", false)) and bool(live.get("legacy_bearer", false)):
+		return (
+			"an older Godot AI server holds this port, but it did not accept this port's record (%s). " % error
+			+ "Quit the AI client keeping it alive, or stop that server, then click Restart"
+		)
 	if bool(live.get("pre_proof_server", false)):
 		return (
 			"an older Godot AI server holds this port and cannot prove its identity, so this plugin will not send it a credential. "
@@ -1802,7 +1807,9 @@ static func _probe_with_capability(
 	):
 		result.error = "port_unbound"
 		return result
+	var began := Time.get_ticks_msec()
 	result = _status_exchange(port, http_capability, timeout_ms, false)
+	var exchange_ms := Time.get_ticks_msec() - began
 	if not bool(result.get("pre_proof_server", false)):
 		return result
 	## A server from before the status proof (4.4.2 or earlier) can only be
@@ -1812,15 +1819,22 @@ static func _probe_with_capability(
 	## the server an attached AI client keeps alive across it is that old
 	## version, and it must be authenticated to be replaced. The check and
 	## the request are not atomic; a bearer sent after the listener changed
-	## belongs to the instance that just left the port.
+	## belongs to the instance that just left the port. Both exchanges share
+	## one `timeout_ms`, so a slow listener cannot stretch the probe; the
+	## ownership lookup is the editor's own work and is not counted.
 	var own: bool = (
 		bool(own_listener.call(port)) if own_listener.is_valid()
 		else PortResolver.port_listeners_are_own(port)
 	)
-	if not own:
+	var remaining_ms := timeout_ms - exchange_ms
+	if not own or remaining_ms <= 0:
 		return result
-	var legacy := _status_exchange(port, http_capability, timeout_ms, true)
+	var legacy := _status_exchange(port, http_capability, remaining_ms, true)
 	legacy["legacy_bearer"] = true
+	## A refused or failed bearer still came from an older server; keep that
+	## for the block's explanation.
+	if not bool(legacy.get("reachable", false)):
+		legacy["pre_proof_server"] = true
 	return legacy
 
 

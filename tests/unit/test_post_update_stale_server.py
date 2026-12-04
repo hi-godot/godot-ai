@@ -176,9 +176,12 @@ def test_status_probe_is_authenticated_and_instance_pinned() -> None:
         'if not bool(result.get("pre_proof_server", false)):\n\t\treturn result'
     )
     owned = probe.index("PortResolver.port_listeners_are_own(port)")
-    refused = probe.index("if not own:\n\t\treturn result")
-    bearer = probe.index("_status_exchange(port, http_capability, timeout_ms, true)")
-    assert first < refusal < owned < refused < bearer
+    ## Both exchanges share one timeout_ms: the bearer exchange gets what the
+    ## proof exchange left, and none at all once that is spent.
+    budget = probe.index("var remaining_ms := timeout_ms - exchange_ms")
+    refused = probe.index("if not own or remaining_ms <= 0:\n\t\treturn result")
+    bearer = probe.index("_status_exchange(port, http_capability, remaining_ms, true)")
+    assert first < refusal < owned < budget < refused < bearer
     assert '"Authorization: %s %s" % [STATUS_PROOF_SCHEME, request_proof]' in exchange
     assert (
         'if legacy_bearer:\n\t\theaders = ["Accept: application/json", '

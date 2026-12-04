@@ -75,7 +75,7 @@ LISTENERS = {
     "pre-proof-own-200": (200, "", True, False, "", True),
     # An older backend of the current user that holds another capability
     # refuses the bearer too; the record is not its record.
-    "pre-proof-own-401": (401, "http_401", False, False, "yes", True),
+    "pre-proof-own-401": (401, "http_401", False, True, "yes", True),
 }
 
 

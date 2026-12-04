@@ -132,6 +132,7 @@ static func windows_snapshot_from_netstat(exit_code: int, output: Array) -> Dict
 	if exit_code != 0 or output.is_empty():
 		return unknown
 	var listeners := {}
+	var unattributed := {}
 	var saw_tcp := false
 	for line in str(output[0]).split("\n"):
 		var fields := split_on_whitespace(line.strip_edges())
@@ -151,8 +152,8 @@ static func windows_snapshot_from_netstat(exit_code: int, output: Array) -> Dict
 		saw_tcp = true
 		## Windows localizes the state column, but listeners keep a wildcard foreign port.
 		if fields[2].ends_with(":0"):
-			_record_windows_listener(listeners, port, pid)
-	return {"known": true, "listeners": listeners} if saw_tcp else unknown
+			_record_windows_listener(listeners, port, pid, unattributed)
+	return {"known": true, "listeners": listeners, "unattributed": unattributed} if saw_tcp else unknown
 
 
 static func windows_snapshot_from_powershell(exit_code: int, output: Array) -> Dictionary:
@@ -163,6 +164,7 @@ static func windows_snapshot_from_powershell(exit_code: int, output: Array) -> D
 	if not (parsed is Dictionary) or not (parsed.get("listeners") is Array):
 		return unknown
 	var listeners := {}
+	var unattributed := {}
 	for row in parsed.listeners:
 		if not (row is Dictionary):
 			return unknown
@@ -172,15 +174,21 @@ static func windows_snapshot_from_powershell(exit_code: int, output: Array) -> D
 			return unknown
 		if not (pid is int or pid is float) or not is_finite(float(pid)) or float(pid) != floor(float(pid)) or pid < 0 or pid > 4294967295:
 			return unknown
-		_record_windows_listener(listeners, int(port), int(pid))
-	return {"known": true, "listeners": listeners}
+		_record_windows_listener(listeners, int(port), int(pid), unattributed)
+	return {"known": true, "listeners": listeners, "unattributed": unattributed}
 
 
-static func _record_windows_listener(listeners: Dictionary, port: int, pid: int) -> void:
+static func _record_windows_listener(
+	listeners: Dictionary, port: int, pid: int, unattributed: Dictionary = {}
+) -> void:
 	if not listeners.has(port):
 		listeners[port] = []
 	## PID 0 still occupies the port, but cannot identify a process we may stop.
-	if pid > 0 and not listeners[port].has(pid):
+	## `unattributed` remembers that such a listener exists, so an ownership
+	## check cannot pass on the port's other listeners alone.
+	if pid <= 0:
+		unattributed[port] = true
+	elif not listeners[port].has(pid):
 		listeners[port].append(pid)
 
 
@@ -245,12 +253,9 @@ static func port_listeners_are_own(port: int) -> bool:
 	match OS.get_name():
 		"Windows":
 			## netstat lists every user's listeners with their PIDs.
-			var snapshot := windows_listener_snapshot()
-			if not snapshot.known:
-				return false
-			var pids: Array[int] = []
-			pids.assign(snapshot.listeners.get(port, []))
-			return windows_pids_owned_by_current_user(pids)
+			return windows_pids_owned_by_current_user(
+				windows_attributed_listener_pids(windows_listener_snapshot(), port)
+			)
 		"Linux":
 			return LinuxProc.port_listeners_are_own(port)
 	var me: Array = []
@@ -262,6 +267,17 @@ static func port_listeners_are_own(port: int) -> bool:
 	) != 0 or output.is_empty():
 		return false
 	return lsof_listeners_are_own(str(output[0]), port, str(me[0]).strip_edges())
+
+
+## Every PID listening on `port` in a Windows listener snapshot, or none
+## when the snapshot is unknown or any listener on the port has no PID to
+## check: an owner that cannot be named is never the current user.
+static func windows_attributed_listener_pids(snapshot: Dictionary, port: int) -> Array[int]:
+	var pids: Array[int] = []
+	if not bool(snapshot.get("known", false)) or snapshot.get("unattributed", {}).has(port):
+		return pids
+	pids.assign(snapshot.get("listeners", {}).get(port, []))
+	return pids
 
 
 ## Pure parser for `lsof -Fpun` listener output (one field per line: `p` PID,
