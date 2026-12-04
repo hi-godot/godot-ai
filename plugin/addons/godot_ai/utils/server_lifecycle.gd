@@ -1783,8 +1783,12 @@ static func probe_live_server_status(
 	return _probe_with_capability(port, capability, timeout_ms)
 
 
-static func _probe_with_capability(port: int, capability: Dictionary, timeout_ms: int, listeners: Dictionary = {}) -> Dictionary:
-	var result := {"reachable": false, "name": "", "version": "", "ws_port": 0, "instance_id": "", "status_code": 0, "error": ""}
+## `own_listener` replaces the operating-system ownership check in tests.
+static func _probe_with_capability(
+	port: int, capability: Dictionary, timeout_ms: int, listeners: Dictionary = {},
+	own_listener: Callable = Callable(),
+) -> Dictionary:
+	var result := _empty_status_result()
 	var http_capability := str(capability.get("http", ""))
 	if http_capability.is_empty():
 		result.error = "missing_capability"
@@ -1798,6 +1802,39 @@ static func _probe_with_capability(port: int, capability: Dictionary, timeout_ms
 	):
 		result.error = "port_unbound"
 		return result
+	result = _status_exchange(port, http_capability, timeout_ms, false)
+	if not bool(result.get("pre_proof_server", false)):
+		return result
+	## A server from before the status proof (4.4.2 or earlier) can only be
+	## verified with the bearer. It is sent only once the operating system
+	## shows the port's listener as the current user's own process, which
+	## could read the capability record anyway. An update relies on this:
+	## the server an attached AI client keeps alive across it is that old
+	## version, and it must be authenticated to be replaced. The check and
+	## the request are not atomic; a bearer sent after the listener changed
+	## belongs to the instance that just left the port.
+	var own: bool = (
+		bool(own_listener.call(port)) if own_listener.is_valid()
+		else PortResolver.port_listeners_are_own(port)
+	)
+	if not own:
+		return result
+	var legacy := _status_exchange(port, http_capability, timeout_ms, true)
+	legacy["legacy_bearer"] = true
+	return legacy
+
+
+static func _empty_status_result() -> Dictionary:
+	return {"reachable": false, "name": "", "version": "", "ws_port": 0, "instance_id": "", "status_code": 0, "error": ""}
+
+
+## One status request. With `legacy_bearer` false it carries the keyed proof
+## and believes only a proven reply. With it true it carries the bearer, as
+## 4.4.2 and earlier expect; `_probe_with_capability` alone decides that.
+static func _status_exchange(
+	port: int, http_capability: String, timeout_ms: int, legacy_bearer: bool
+) -> Dictionary:
+	var result := _empty_status_result()
 	var client := HTTPClient.new()
 	var error := client.connect_to_host("127.0.0.1", port)
 	if error != OK:
@@ -1813,20 +1850,23 @@ static func _probe_with_capability(port: int, capability: Dictionary, timeout_ms
 	if client.get_status() != HTTPClient.STATUS_CONNECTED:
 		result.error = "connect_status_%d" % client.get_status()
 		return result
-	## The listener is not yet known to be a godot-ai server, so the bearer is
-	## never sent here (#1339). The request carries a keyed proof over a fresh
-	## challenge, and only a reply carrying the server's proof over the same
-	## challenge and body is believed.
+	## The listener is not yet known to be a godot-ai server, so the request
+	## carries a keyed proof over a fresh challenge instead of the bearer
+	## (#1339), and only a reply carrying the server's proof over the same
+	## challenge and body is believed. `legacy_bearer` is the one exception.
 	var challenge := Crypto.new().generate_random_bytes(16).hex_encode()
 	var request_proof := status_request_proof(http_capability, challenge)
 	if request_proof.is_empty():
 		result.error = "proof_unavailable"
 		return result
-	error = client.request(HTTPClient.METHOD_GET, STATUS_PATH, [
+	var headers := [
 		"Accept: application/json",
 		"Authorization: %s %s" % [STATUS_PROOF_SCHEME, request_proof],
 		"%s: %s" % [STATUS_CHALLENGE_HEADER, challenge],
-	])
+	]
+	if legacy_bearer:
+		headers = ["Accept: application/json", "Authorization: Bearer %s" % http_capability]
+	error = client.request(HTTPClient.METHOD_GET, STATUS_PATH, headers)
 	if error != OK:
 		result.error = "request_%d" % error
 		return result
@@ -1865,10 +1905,10 @@ static func _probe_with_capability(port: int, capability: Dictionary, timeout_ms
 	result.status_code = response_code
 	if response_code != 200:
 		result.error = "http_%d" % response_code
-		if is_pre_proof_refusal(response_code, response_headers, body):
+		if not legacy_bearer and is_pre_proof_refusal(response_code, response_headers, body):
 			result["pre_proof_server"] = true
 		return result
-	if not status_response_proves(http_capability, challenge, body, response_headers):
+	if not legacy_bearer and not status_response_proves(http_capability, challenge, body, response_headers):
 		result.error = "unproven_listener"
 		return result
 	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
@@ -1923,8 +1963,9 @@ static func status_response_proves(
 
 ## Untrusted, wording only: a 401 with the server's own refusal code and no
 ## proof-support header looks like a godot-ai server from before the status
-## proof. It cannot be verified without disclosing the bearer, so it is never
-## adopted or replaced; the flag only selects the block's explanation.
+## proof. The reading is untrusted: it only makes `_probe_with_capability`
+## ask the operating system who holds the port, and selects the block's
+## explanation when that listener is not the current user's own process.
 static func is_pre_proof_refusal(code: int, headers: Dictionary, body: PackedByteArray) -> bool:
 	if code != 401 or not _header_value(headers, STATUS_PROOF_SUPPORT_HEADER).is_empty():
 		return false

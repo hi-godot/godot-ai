@@ -233,6 +233,93 @@ static func find_all_pids_on_port(port: int, trace: Callable = Callable(), snaps
 	return parse_linux_ss_pids(str(output[0]), port)
 
 
+## Whether the operating system shows the TCP listener on loopback `port` as
+## owned by the current user, with no other user's listener on that port.
+## This is the only identity evidence available for a listener that cannot
+## answer the status proof, so every unreadable or ambiguous answer is "no".
+## A process of the same user can already read the capability record, so a
+## credential sent to such a listener discloses nothing new.
+static func port_listeners_are_own(port: int) -> bool:
+	if port < 1 or port > 65535:
+		return false
+	match OS.get_name():
+		"Windows":
+			## netstat lists every user's listeners with their PIDs.
+			var snapshot := windows_listener_snapshot()
+			if not snapshot.known:
+				return false
+			var pids: Array[int] = []
+			pids.assign(snapshot.listeners.get(port, []))
+			return windows_pids_owned_by_current_user(pids)
+		"Linux":
+			return LinuxProc.port_listeners_are_own(port)
+	var me: Array = []
+	if OS.execute("id", ["-u"], me, true) != 0 or me.is_empty():
+		return false
+	var output: Array = []
+	if OS.execute(
+		"lsof", ["-nP", "-iTCP:%d" % port, "-sTCP:LISTEN", "-Fpun"], output, true
+	) != 0 or output.is_empty():
+		return false
+	return lsof_listeners_are_own(str(output[0]), port, str(me[0]).strip_edges())
+
+
+## Pure parser for `lsof -Fpun` listener output (one field per line: `p` PID,
+## `u` user id, `n` address). Without root, lsof shows only the caller's own
+## sockets, so seeing ours on another address proves nothing about loopback:
+## one listener must sit on exactly `127.0.0.1:<port>`, where no second
+## socket can bind, and every listener shown must carry the caller's uid.
+static func lsof_listeners_are_own(raw: String, port: int, uid: String) -> bool:
+	if not uid.is_valid_int() or int(uid) < 0:
+		return false
+	var loopback := "127.0.0.1:%d" % port
+	var owner := ""
+	var on_loopback := false
+	var listeners := 0
+	for line in raw.split("\n", false):
+		var text := line.strip_edges()
+		if text.is_empty():
+			continue
+		var value := text.substr(1)
+		match text[0]:
+			"p":
+				owner = ""
+			"u":
+				owner = value
+			"n":
+				if owner != uid:
+					return false
+				listeners += 1
+				if value == loopback:
+					on_loopback = true
+	return listeners > 0 and on_loopback
+
+
+## Whether every PID is a live process whose owner SID is the current
+## user's. A process that is gone, or whose owner cannot be read (another
+## user's, or an elevated one seen from a normal session), is "no".
+static func windows_pids_owned_by_current_user(pids: Array[int]) -> bool:
+	if pids.is_empty():
+		return false
+	var ids := PackedStringArray()
+	for pid in pids:
+		if pid <= 0:
+			return false
+		ids.append(str(pid))
+	var script := (
+		"$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $owned = $true; "
+		+ "foreach ($id in @(%s)) { try { "
+		+ "$p = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $id) -ErrorAction Stop; "
+		+ "$sid = (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction Stop).Sid; "
+		+ "if (-not $me -or -not $sid -or $sid -ne $me) { $owned = $false } "
+		+ "} catch { $owned = $false } }; if ($owned) { 'owned' } else { 'other' }"
+	) % ",".join(ids)
+	var output: Array = []
+	if execute_windows_powershell(script, output) != 0 or output.is_empty():
+		return false
+	return str(output[0]).strip_edges() == "owned"
+
+
 static func _trace(trace: Callable, counter: String) -> void:
 	if trace.is_valid():
 		trace.call(counter)

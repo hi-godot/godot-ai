@@ -74,11 +74,15 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   process that took the port while the server was down or starting could
   receive the token and, if the server then came up, call every tool. Status
   probes now prove the token with a keyed hash over a fresh challenge, in
-  both directions, and never carry it. A server from 4.4.2 or earlier cannot
-  answer the proof: the editor reports an older server holding the port and
-  the bridge exits with `BACKEND_UNVERIFIABLE`, until that server is stopped
-  or its AI client is quit. Running bridges from earlier versions keep
-  working with the new server
+  both directions, and do not carry it. A server from 4.4.2 or earlier
+  cannot answer the proof. The editor uses the token with such a server only
+  after the operating system confirms that the process listening on the
+  port belongs to the current user, so updating with an AI client attached
+  still replaces the old server. If it cannot confirm that, it reports an
+  older server holding the port until that server is stopped or its AI
+  client is quit. `godot-ai attach` from this version exits with
+  `BACKEND_UNVERIFIABLE` against such a server. Running bridges from
+  earlier versions keep working with the new server
   ([#1339](https://github.com/hi-godot/godot-ai/issues/1339)).
 
 ### Fixed

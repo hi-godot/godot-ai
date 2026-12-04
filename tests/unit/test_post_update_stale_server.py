@@ -157,6 +157,7 @@ def test_replacement_is_bound_to_status_instance_and_exact_process() -> None:
 def test_status_probe_is_authenticated_and_instance_pinned() -> None:
     source = _lifecycle()
     probe = get_func_block(source, "\nstatic func _probe_with_capability(")
+    exchange = get_func_block(source, "\nstatic func _status_exchange(")
     match = get_func_block(
         source,
         "static func _authenticated_status_matches_record("
@@ -164,12 +165,33 @@ def test_status_probe_is_authenticated_and_instance_pinned() -> None:
     )
 
     ## #1339: the probe runs before the listener is known to be godot-ai, so
-    ## it proves possession of the capability and never sends it.
+    ## the first exchange proves possession of the capability and never sends
+    ## it. The bearer exchange is reachable only from an older server's
+    ## refusal, and only once the operating system shows the port's listener
+    ## is the current user's own process.
     assert "Bearer" not in probe
-    assert '"Authorization: %s %s" % [STATUS_PROOF_SCHEME, request_proof]' in probe
-    assert "status_response_proves(http_capability, challenge, body, response_headers)" in probe
-    assert "MAX_STATUS_BODY_BYTES" in probe
-    assert 'result.error = "response_too_large"' in probe
+    assert probe.count("_status_exchange(") == 2
+    first = probe.index("_status_exchange(port, http_capability, timeout_ms, false)")
+    refusal = probe.index(
+        'if not bool(result.get("pre_proof_server", false)):\n\t\treturn result'
+    )
+    owned = probe.index("PortResolver.port_listeners_are_own(port)")
+    refused = probe.index("if not own:\n\t\treturn result")
+    bearer = probe.index("_status_exchange(port, http_capability, timeout_ms, true)")
+    assert first < refusal < owned < refused < bearer
+    assert '"Authorization: %s %s" % [STATUS_PROOF_SCHEME, request_proof]' in exchange
+    assert (
+        'if legacy_bearer:\n\t\theaders = ["Accept: application/json", '
+        '"Authorization: Bearer %s" % http_capability]'
+    ) in exchange
+    assert exchange.count("Bearer") == 1
+    assert (
+        "if not legacy_bearer and not status_response_proves("
+        "http_capability, challenge, body, response_headers)"
+    ) in exchange
+    assert "if not legacy_bearer and is_pre_proof_refusal(" in exchange
+    assert "MAX_STATUS_BODY_BYTES" in exchange
+    assert 'result.error = "response_too_large"' in exchange
     assert 'live.get("instance_id", "")' in match
     assert 'capability.get("instance_nonce", "")' in match
 

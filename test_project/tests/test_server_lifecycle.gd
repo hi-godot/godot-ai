@@ -1124,7 +1124,8 @@ func test_pre_proof_refusal_is_wording_only_and_needs_the_servers_own_code() -> 
 		Lifecycle._record_probe_failure_detail(record, {"reachable": false, "error": "unproven_listener"}),
 		"a godot-ai record for this port exists, but the listener could not prove it holds that record's credential"
 	)
-	## Never adoptable or replaceable, whatever the wording says.
+	## The refusal's shape alone never makes the occupant adoptable or
+	## replaceable; only an authenticated status does.
 	var blocked := Lifecycle._blocked_probe_result("occupied", 8000, {"error": "http_401", "pre_proof_server": true}, false, detail)
 	assert_false(bool(blocked.target.replaceable))
 	assert_true(Lifecycle._occupant_identity_unproven(record, {"reachable": false, "pre_proof_server": true}))
