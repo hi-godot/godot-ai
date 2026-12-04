@@ -5,13 +5,14 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
-## Unreleased
+## 4.5.0 (2026-12-04)
 
 ### Added
 
 - `test_run` finds suites in subdirectories of `res://tests/`, so tests can
   mirror a feature-based layout. Hidden directories and directories with a
-  `.gdignore` are skipped, load errors name the script by its path under
+  `.gdignore`, including `res://tests/` itself, are skipped. Load errors
+  name the script by its path under
   `res://tests/`, and a second suite reusing a `suite_name()` is refused with
   both paths in `load_errors`
   ([#1233](https://github.com/hi-godot/godot-ai/issues/1233)).
@@ -21,6 +22,50 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   with an optional Enter afterwards. It caps text at 4,096 characters and
   refuses control characters. `input_key` also takes a `unicode` value
   ([#1295](https://github.com/hi-godot/godot-ai/issues/1295)).
+- `scene_manage(op="instantiate")` places a saved scene under an editable
+  parent and returns the new node's path. It keeps the scene's own layout
+  unless a local or world transform is given, and the placement is one undo
+  step. A scene that would contain itself, or whose dependencies are
+  missing, is refused ([#1273](https://github.com/hi-godot/godot-ai/pull/1273)).
+- `animation_manage` has two new track operations. `add_bezier_track` adds a
+  curve for a scalar property or component, with in and out handles on each
+  key. `add_audio_track` places timed sound cues, with optional start and
+  end offsets, on an AudioStreamPlayer, AudioStreamPlayer2D or
+  AudioStreamPlayer3D ([#1270](https://github.com/hi-godot/godot-ai/pull/1270), [#1266](https://github.com/hi-godot/godot-ai/pull/1266)).
+- `animation_manage` `add_property_track` and `create_simple` can animate
+  properties of a node's assigned resources, such as
+  `material_override:albedo_color` or only its alpha with
+  `material_override:albedo_color:a`. Keys are converted to the property's
+  type ([#1274](https://github.com/hi-godot/godot-ai/pull/1274)).
+- `audio_manage` creates and reads native `AudioStreamInteractive` scores.
+  `interactive_create` saves one from 1 to 63 named clips,
+  `interactive_get` reads its clips and entry clip, and `interactive_switch`
+  queues a clip on a player already playing in the editor. Transitions use
+  Godot's default ([#1269](https://github.com/hi-godot/godot-ai/pull/1269)).
+- `resource_manage(op="multimesh_set_instances")` replaces the transforms,
+  colors and custom data of a MultiMeshInstance3D, up to 4,096 instances, as
+  one undo step ([#1289](https://github.com/hi-godot/godot-ai/pull/1289)).
+- `resource_manage(op="mesh_surface_formats")` lists the primitive type and
+  vertex channels of each surface on a placed MeshInstance3D without
+  transferring geometry ([#1311](https://github.com/hi-godot/godot-ai/pull/1311)).
+- `material_manage(op="inspect_surfaces")` reports, for each surface of a
+  MeshInstance3D, the mesh's material, the surface override and which
+  material Godot actually uses. The same data is available as the
+  `godot://node/{path}/material_surfaces` resource ([#1287](https://github.com/hi-godot/godot-ai/pull/1287)).
+- `camera_manage(op="check_framing")` tests the bounds of up to 16 meshes
+  against a Camera3D's view volume and reports each as `contained`,
+  `outside` or `possible_overlap`, with the planes involved. It does not
+  account for occlusion or visibility layers ([#1263](https://github.com/hi-godot/godot-ai/pull/1263)).
+- `csg_manage(op="bake_mesh")` saves the evaluated geometry of a CSG root as
+  an ArrayMesh in a new `.res` or `.tres` file. The save is not undoable
+  ([#1290](https://github.com/hi-godot/godot-ai/pull/1290)).
+- `editor_screenshot(source="viewport_2d")` takes a `view_target` and frames
+  that Control or Sprite2D even when the 2D view is panned elsewhere
+  ([#1276](https://github.com/hi-godot/godot-ai/pull/1276)).
+- `editor_screenshot` takes `show_grid` and `show_gizmos` to turn the 3D
+  viewport's grid and gizmos on or off for one capture, and
+  `editor_manage(op="viewport_overlays_get")` reads their current state
+  ([#1278](https://github.com/hi-godot/godot-ai/pull/1278)).
 
 ### Security
 
@@ -62,8 +107,9 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   as `MUTATION_PATH_REWRITE_EXT_RESOURCE` for an `ext_resource` header
   without the target's UID or `MUTATION_PATH_REWRITE_SCRIPT_LITERAL` for a
   `preload`/`load` path. Each such reference in `referenced_by` gains a
-  matching `via` field. Discovery failures already carry a sub-code
-  (`FILESYSTEM_DISCOVERY_FAILED`). Telemetry records these sub-codes for
+  matching `via` field. Discovery failures (`FILESYSTEM_DISCOVERY_FAILED`)
+  carry a sub-code too, such as `DISCOVERY_EXPIRED` or
+  `DISCOVERY_ENTRY_LIMIT`. Telemetry records these sub-codes for
   `filesystem_manage` only, never paths, names or sizes
   ([#1120](https://github.com/hi-godot/godot-ai/issues/1120)).
 - A backend whose HTTP listener stops accepting connections (for example after
@@ -213,6 +259,20 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   unsaved edits is left alone, so those edits are never discarded. Responses
   report what happened in a new `script_editor` field
   ([#1272](https://github.com/hi-godot/godot-ai/issues/1272)).
+- Undoing `node_manage(op="delete")` now restores the ownership of the
+  deleted node's descendants. Before, the children came back in the editor
+  but could be dropped when the scene was saved ([#1261](https://github.com/hi-godot/godot-ai/pull/1261)).
+- `editor_screenshot(view_target=...)` frames meshes that sit under a plain
+  `Node` used for grouping. Before, such a target was framed as a one-unit
+  box at the origin ([#1262](https://github.com/hi-godot/godot-ai/pull/1262)).
+- A second debugger session attaching while a game is running no longer
+  takes over the game tools or clears capture readiness. The session the run
+  is bound to stays bound until the game stops or another run starts
+  ([#1330](https://github.com/hi-godot/godot-ai/issues/1330)).
+- A command that makes the editor do native work, such as saving a scene,
+  could lose its reply and time out after the editor refreshed the plugin's
+  scripts. Commands now run on the frame after they arrive
+  ([#1334](https://github.com/hi-godot/godot-ai/pull/1334)).
 
 ### Changed
 
