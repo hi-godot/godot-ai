@@ -15,7 +15,9 @@ extends RefCounted
 const EvalScript := preload("res://addons/godot_ai/utils/eval_script.gd")
 
 ## GDScript::reload reports each parse error through the engine's error output
-## under its own name, with the script's line as a separate argument.
+## under its own name, with the script's line as a separate argument. The
+## script's path is engine-assigned here (no resource path to match), so the
+## function name is the filter.
 const RELOAD_ERROR_CALLER := "GDScript::reload"
 
 

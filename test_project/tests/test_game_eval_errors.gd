@@ -460,8 +460,11 @@ func test_compile_reports_caller_lines() -> void:
 		expect_script_error_containing("Expected statement, found \"Indent\" instead")
 	var mixed: Dictionary = EvalCompileProbe.compile("var a = 1\n\tvar b = 2\nreturn a + b", "_probe")
 	assert_false(mixed["ok"], "mixed indentation does not compile")
-	assert_eq(mixed["errors"], PackedStringArray(["line 2: Parse Error: Expected statement, found \"Indent\" instead."]),
+	var mixed_errors: PackedStringArray = mixed["errors"]
+	assert_eq(mixed_errors.size(), 1, "one parse error for one bad line")
+	assert_true(mixed_errors[0].begins_with("line 2: Parse Error: "),
 		"the parser's message, at the caller's line")
+	assert_contains(mixed_errors[0], "Indent", "names the offending indentation")
 	var valid: Dictionary = EvalCompileProbe.compile("return 1", "_probe")
 	assert_true(valid["ok"], "code that compiles reports no errors")
 

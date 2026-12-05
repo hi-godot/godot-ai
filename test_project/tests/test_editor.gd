@@ -1155,6 +1155,33 @@ func test_eval_liveness_timeout_names_break_when_parked() -> void:
 	conn.free()
 
 
+func test_eval_liveness_response_names_break_when_parked() -> void:
+	## A parked game that does answer the probe reports its loop as not
+	## advancing; the reply must attribute the break (with its reason) instead
+	## of the generic backgrounded/frozen hint.
+	var plugin := _RecordingEvalPlugin.new()
+	var conn := _StubConnection.new()
+	var rid := "rid-eval-live-break"
+	_mark_game_live(plugin)
+	plugin.note_debug_break(false, "Invalid call. Nonexistent function 'foo' in base 'Nil'.")
+	plugin._pending[rid] = {
+		"kind": "eval_liveness",
+		"connection": conn,
+		"code": "return 42",
+		"eval_timeout_sec": 10.0,
+		"run_token": plugin._game_run_token,
+	}
+	plugin._on_eval_liveness_response([rid, false])
+	assert_true(plugin.dispatched.is_empty(), "a parked game's eval is not dispatched")
+	assert_false(plugin._pending.has(rid), "the liveness reply clears the probe")
+	assert_eq(conn.captured.size(), 1, "one deferred failure reply")
+	var error: Dictionary = conn.captured[0].payload.error
+	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_contains(error.message, "debugger break",
+		"the break state is named in the message")
+	conn.free()
+
+
 func test_eval_readiness_wait_stop_then_restart_does_not_cross_runs() -> void:
 	## The test runner does not pump process_frame while a test is active, so a
 	## synchronous waiter drives the exact coroutine path without suspending it.
