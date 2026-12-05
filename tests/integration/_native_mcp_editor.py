@@ -117,10 +117,13 @@ def _stop_owned_processes(owned) -> None:
 
 
 @asynccontextmanager
-async def _editor(client, godot: str, project: Path, log: Path):
+async def _editor(client, godot: str, project: Path, log: Path, *, headless: bool = True):
+    """``headless=False`` needs a display (CI runs it under ``xvfb-run``). A
+    headless editor does not reload changed scripts when it scans."""
+    command = [godot, "--headless"] if headless else [godot]
     with log.open("w", encoding="utf-8") as output:
         process = subprocess.Popen(
-            [godot, "--headless", "--editor", "--path", str(project)],
+            [*command, "--editor", "--path", str(project)],
             stdout=output,
             stderr=subprocess.STDOUT,
         )

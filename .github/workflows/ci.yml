@@ -285,6 +285,7 @@ jobs:
           xvfb-run -a env GODOT_BIN=godot pytest -v -s
           --basetemp="${{ runner.temp }}/pytest-basetemp"
           tests/integration/test_filesystem_scan_completion.py
+          tests/integration/test_filesystem_scan_reload.py
 
       - name: Startup call timing regression
         shell: bash
