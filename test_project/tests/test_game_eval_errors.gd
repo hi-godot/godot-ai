@@ -334,7 +334,7 @@ func test_on_eval_ack_sets_flag() -> void:
 func test_eval_grace_fires_compile_error_when_acked_but_not_compiled() -> void:
 	## The positive compile-failure signal: the game acked (started reload) but
 	## never sent mcp:eval_compiled → the source failed to parse.
-	var plugin := McpDebuggerPlugin.new()
+	var plugin := _ResumeRecordingPlugin.new()
 	var conn := _StubConnection.new()
 	var rid := "rid-grace-compile"
 	plugin._pending[rid] = {"connection": conn, "acked": true, "compiled": false}
@@ -343,6 +343,7 @@ func test_eval_grace_fires_compile_error_when_acked_but_not_compiled() -> void:
 	assert_eq(conn.captured.size(), 1, "one deferred reply")
 	assert_eq(conn.captured[0]["payload"]["error"]["code"], ErrorCodes.EVAL_COMPILE_ERROR,
 		"replies with EVAL_COMPILE_ERROR")
+	assert_eq(plugin.resumed, 1, "the compile-error break is resumed like a runtime one")
 	conn.free()
 
 
@@ -398,8 +399,11 @@ func test_send_eval_without_active_session_replies_game_not_ready() -> void:
 
 ## Records send_message() traffic so tests can prove the editor's Continue
 ## equivalents ("continue" + "servers:foreground") were or weren't sent.
+## EditorDebuggerSession is an abstract native class that GDScript can neither
+## subclass nor instantiate, so this is a plain object with the same three
+## methods — resume_breaked_session takes any such object.
 class _BreakRecordingSession:
-	extends EditorDebuggerSession
+	extends RefCounted
 	var sent: Array = []
 	var breaked := false
 
@@ -409,18 +413,17 @@ class _BreakRecordingSession:
 	func is_breaked() -> bool:
 		return breaked
 
-	func send_message(message: String, data: Array) -> void:
+	func send_message(message: String, _data: Array) -> void:
 		sent.append(message)
 
 
-## Injects a stub session so _send_eval / _resume_game_after_eval_error can be
-## exercised without a live debugger session.
-class _SessionEvalPlugin:
+## Counts the resumes the eval error handlers ask for.
+class _ResumeRecordingPlugin:
 	extends McpDebuggerPlugin
-	var session: EditorDebuggerSession = null
+	var resumed := 0
 
-	func _game_session() -> EditorDebuggerSession:
-		return session
+	func _resume_game_after_eval_error() -> void:
+		resumed += 1
 
 
 func test_send_eval_pre_compile_error_replies_immediately() -> void:
@@ -428,6 +431,10 @@ func test_send_eval_pre_compile_error_replies_immediately() -> void:
 	## wrapper source fails here, the request is answered with
 	## EVAL_COMPILE_ERROR right away, and no timers/pending state are armed
 	## (the broken source never reaches the game process).
+	## The editor-side reload logs the parse error as a SCRIPT ERROR: allow its
+	## copies, as test_filesystem's broken-script test does.
+	for _i in 3:
+		expect_script_error_containing("Expected parameter name")
 	var plugin := McpDebuggerPlugin.new()
 	var conn := _StubConnection.new()
 	var rid := "rid-pre-compile-error"
@@ -456,36 +463,36 @@ func test_send_eval_pre_compile_passes_valid_code() -> void:
 	conn.free()
 
 
-func test_on_eval_runtime_error_resumes_breaked_session() -> void:
+func test_resume_breaked_session_sends_continue_pair() -> void:
 	## In a debug build the eval's runtime error parks the game at a debugger
-	## break. After the error reply is attributed, the plugin must send the
-	## editor Continue button's exact message pair to resume the game.
-	var plugin := _SessionEvalPlugin.new()
+	## break. Resuming sends the editor Continue button's exact message pair.
 	var session := _BreakRecordingSession.new()
 	session.breaked = true
-	plugin.session = session
+	assert_true(McpDebuggerPlugin.resume_breaked_session(session), "a breaked session is resumed")
+	assert_eq(session.sent, ["continue", "servers:foreground"],
+		"the breaked session receives the editor Continue message pair")
+
+
+func test_resume_skips_session_without_break() -> void:
+	## No break, nothing to resume: a running session — or no session at all —
+	## must not receive continue/foreground messages.
+	var session := _BreakRecordingSession.new()
+	session.breaked = false
+	assert_false(McpDebuggerPlugin.resume_breaked_session(session), "a running session needs no resume")
+	assert_eq(session.sent, [], "a running session is not touched")
+	assert_false(McpDebuggerPlugin.resume_breaked_session(null), "no session, nothing to resume")
+
+
+func test_on_eval_runtime_error_resumes_after_reply() -> void:
+	## Once the error reply is attributed to this eval, the plugin resumes the
+	## game that the eval's break parked.
+	var plugin := _ResumeRecordingPlugin.new()
 	var conn := _StubConnection.new()
 	plugin._pending["rid-resume"] = {"connection": conn}
 	plugin._on_eval_runtime_error(["rid-resume", "boom"])
 	assert_eq(conn.captured.size(), 1, "the error reply is sent as before")
 	assert_eq(conn.captured[0]["payload"]["error"]["code"], ErrorCodes.EVAL_RUNTIME_ERROR)
-	assert_eq(session.sent, ["continue", "servers:foreground"],
-		"the breaked session receives the editor Continue message pair")
-	conn.free()
-
-
-func test_on_eval_runtime_error_does_not_resume_running_session() -> void:
-	## No break, nothing to resume: the error reply goes out but the session
-	## must not receive continue/foreground messages.
-	var plugin := _SessionEvalPlugin.new()
-	var session := _BreakRecordingSession.new()
-	session.breaked = false
-	plugin.session = session
-	var conn := _StubConnection.new()
-	plugin._pending["rid-no-resume"] = {"connection": conn}
-	plugin._on_eval_runtime_error(["rid-no-resume", "boom"])
-	assert_eq(conn.captured.size(), 1, "the error reply is sent as before")
-	assert_eq(session.sent, [], "a running session is not touched")
+	assert_eq(plugin.resumed, 1, "the reported error resumes the game once")
 	conn.free()
 
 

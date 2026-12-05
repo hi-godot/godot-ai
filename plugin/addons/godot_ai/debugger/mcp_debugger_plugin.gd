@@ -1709,20 +1709,26 @@ func _on_eval_runtime_error(data: Array) -> void:
 ## build, a runtime error inside eval code breaks into the engine's debugger
 ## interrupt loop (RemoteDebugger::debug): the game's main loop freezes and
 ## the editor mutes its output until Continue is pressed in the Debugger
-## panel. The eval tool caused that break, so it also undoes it — mirroring
-## the editor's Continue button, which sends "continue" followed by
-## "servers:foreground" (the game then replies debug_exit and the editor
-## clears its own break UI). Sent ONLY after an error attributed to this
-## specific eval: the game's own script errors and breakpoints the user set
-## are left parked.
+## panel. The eval tool caused that break, so it also undoes it.
+## Sent ONLY after an error attributed to this specific eval: the game's own
+## script errors and breakpoints the user set are left parked.
 func _resume_game_after_eval_error() -> void:
-	var session: EditorDebuggerSession = _game_session()
+	if resume_breaked_session(_game_session()) and _log_buffer:
+		_log_buffer.log("[debug] eval error resume: sent continue + servers:foreground")
+
+
+## Send the editor Continue button's exact message pair to a session parked in
+## a break: "continue", then "servers:foreground" (the game replies debug_exit
+## and the editor clears its own break UI). Returns whether anything was sent.
+## Takes any object answering is_active() / is_breaked() / send_message() so
+## tests can pass a recorder: EditorDebuggerSession is an abstract native
+## class that GDScript can neither subclass nor instantiate.
+static func resume_breaked_session(session) -> bool:
 	if session == null or not session.is_active() or not session.is_breaked():
-		return
+		return false
 	session.send_message("continue", [])
 	session.send_message("servers:foreground", [])
-	if _log_buffer:
-		_log_buffer.log("[debug] eval error resume: sent continue + servers:foreground")
+	return true
 
 
 ## #490: arm one probe tick for an in-flight eval. Re-arms itself each tick
