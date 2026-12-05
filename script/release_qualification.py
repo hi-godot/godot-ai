@@ -28,7 +28,12 @@ TEST_REQUIREMENTS = (
     "hypothesis==6.167.1",
     "pillow==13.0.0",
     *BUILD_REQUIREMENTS,
-    "pyyaml==6.0.3",
+    # Also a runtime dependency (fastmcp-slim, jsonschema-path). The runner
+    # resolves the candidate wheel and these pins together, so this pin decides
+    # the runtime PyYAML that qualification retains. Keep it at the version an
+    # unpinned install resolves under dependency_cutoff, or predecessor
+    # validation refuses the retained set as unrepresentative.
+    "pyyaml==6.0.4",
     "psutil==7.2.2",
 )
 GODOT_BUILDS = ("4.7.0",)
