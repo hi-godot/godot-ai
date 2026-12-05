@@ -5,6 +5,29 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
+## 4.5.1 (2026-12-05)
+
+### Fixed
+
+- `filesystem_manage(op="scan")` no longer times out with
+  `DEFERRED_TIMEOUT` when the scan reloads the plugin's own filesystem
+  handler, which usually happened on the first or second scan after an
+  update. The reload cancelled the scan's pending reply; the reply now
+  survives it ([#1344](https://github.com/hi-godot/godot-ai/issues/1344)).
+- OpenCode 2.x reads its servers from `mcp.servers`. Auto-configuration now
+  writes that shape, with the required `protocol: "legacy"` pin, when the
+  installed OpenCode is 2.0.0 or newer, and keeps the top-level
+  `mcp.godot-ai` shape for older versions. Configure moves an existing
+  plugin entry to the shape the installed version reads. After you upgrade
+  OpenCode, run Configure once; the automatic repin after a Godot AI update
+  also moves the plugin's own entry. Entries that start something else are
+  refused, except the exact URL entry older plugins wrote (`type: "remote"`,
+  a localhost URL ending in `/mcp`, no `command` or `headers`), which
+  Configure replaces and the automatic repin leaves alone. Without an
+  `opencode` CLI on PATH the version is unknown and a new config gets the
+  V2 shape
+  ([#1241](https://github.com/hi-godot/godot-ai/issues/1241)).
+
 ## 4.5.0 (2026-12-04)
 
 ### Added
@@ -87,10 +110,6 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
 ### Fixed
 
-- OpenCode auto-configuration now writes the V2 `mcp.servers` shape with the
-  required `protocol: "legacy"` pin, migrates an existing top-level
-  `mcp.godot-ai` entry, and keeps the V1 shape for older installs
-  ([#1241](https://github.com/hi-godot/godot-ai/issues/1241)).
 - After the editor's automatic re-probing gives up, it keeps checking every
   60 seconds, read-only, for a godot-ai server it can prove, and adopts it.
   A server that comes back later (`godot-ai attach`, a restart after a crash)
