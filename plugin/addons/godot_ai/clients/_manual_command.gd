@@ -196,9 +196,18 @@ static func _build_json(
 	var target_note := ""
 	if not target.get("ok", false):
 		target_note = "Target inspection failed: %s" % str(target.get("error", "cannot inspect config"))
-		target = {"path": resolved_path, "key_path": client.server_key_path}
+		var fallback_key_path := client.resolved_server_key_path({}, false)
+		target = {
+			"path": resolved_path,
+			"key_path": fallback_key_path,
+			"legacy_shape": fallback_key_path == client.server_key_path_legacy,
+		}
 	var target_path := str(target.get("path", resolved_path))
-	var key_path: PackedStringArray = target.get("key_path", client.server_key_path)
+	## `manual_target_details` always supplies `key_path`, including on its
+	## failure fallback. Never resolve the version-gated path here: this runs
+	## on the dock's main thread and a probe can block for the exec timeout.
+	var key_path: PackedStringArray = target["key_path"]
+	var legacy_shape := bool(target.get("legacy_shape", false))
 	## Name the whole server-map path. A nested map (ZCode's `mcp.servers`) must
 	## not collapse to its first segment, or the instructions place the entry a
 	## level too high for the client parser to find.
@@ -207,7 +216,7 @@ static func _build_json(
 		var lines: Array[String] = []
 		var launch_error := McpJsonStrategy.command_launch_error(client, launch)
 		if launch_error.is_empty():
-			var command_entry := McpJsonStrategy.build_entry(client, server_url, null, launch)
+			var command_entry := McpJsonStrategy.build_entry(client, server_url, null, launch, legacy_shape)
 			lines.append("Edit %s and add under \"%s\":" % [target_path, key])
 			lines.append("  \"%s\": %s" % [server_name, _format_entry_inline(command_entry)])
 		else:
@@ -215,12 +224,32 @@ static func _build_json(
 		if not target_note.is_empty():
 			lines.append("")
 			lines.append(target_note)
+		var alternate_note := _alternate_removal_note(target, server_name)
+		if not alternate_note.is_empty():
+			lines.append("")
+			lines.append(alternate_note)
 		return "\n".join(lines)
-	var entry := McpJsonStrategy.build_entry(client, server_url)
+	var entry := McpJsonStrategy.build_entry(client, server_url, null, {}, legacy_shape)
 	var instructions := "Edit %s and add under \"%s\":\n  \"%s\": %s" % [target_path, key, server_name, _format_entry_inline(entry)]
 	if not target_note.is_empty():
 		instructions += "\n\n" + target_note
+	var alternate_note := _alternate_removal_note(target, server_name)
+	if not alternate_note.is_empty():
+		instructions += "\n\n" + alternate_note
 	return instructions
+
+
+static func _alternate_removal_note(target: Dictionary, server_name: String) -> String:
+	var alternate_file := str(target.get("alternate_file", ""))
+	if alternate_file.is_empty():
+		return ""
+	var alternate_path: Variant = target.get("alternate_path", PackedStringArray())
+	var key := ".".join(alternate_path) if alternate_path is PackedStringArray else "?"
+	return "Then remove the old-shape \"%s\" entry under \"%s\" from %s; copy any settings you want to keep first." % [
+		server_name,
+		key,
+		alternate_file,
+	]
 
 
 static func _build_toml(

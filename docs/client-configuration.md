@@ -143,7 +143,16 @@ Per-strategy command rendering (`CommandShape` docs in `_base.gd`):
 - **JSON** — FLAT (`command` string + `args` array, optional
   `command_transport_key` pin: VS Code's `type: "stdio"`, Claude Code's
   fallback file) and COMMAND_ARRAY (OpenCode: the `command` field IS the argv
-  array, pinned `type: "local"`, env under `environment`).
+  array, pinned `type: "local"`, env under `environment`). OpenCode V2 moved
+  the server map from top-level `mcp.<name>` to `mcp.servers.<name>` and needs
+  `protocol: "legacy"` for classic MCP servers. Its descriptor gates that
+  shape on `opencode --version` (V2 and newer), migrates a legacy entry instead
+  of leaving both shapes behind, and keeps the V1 shape for older installs.
+  The gate needs a resolvable `opencode`/`opencode-cli`, so an install whose
+  CLI is only bundled with the desktop app (not on `PATH`) cannot be probed;
+  if that config already has the old `mcp.<name>` entry, Godot AI keeps the V1
+  shape rather than guessing. Put the CLI on `PATH` (or create an
+  `mcp.servers` map) to migrate.
 - **TOML** — COMMAND_ARRAY renders `command = "…"` + `args = […]` lines
   (Codex, Grok).
 - **YAML** — FLAT with flow-style `args` (Hermes); `url`/`headers` are the
