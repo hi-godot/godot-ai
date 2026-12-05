@@ -28,7 +28,7 @@ gdscript/warnings/unreachable_code=2
 CHECK_SCRIPT = """\
 extends SceneTree
 
-const GameHelper := preload("res://addons/godot_ai/runtime/game_helper.gd")
+const EvalScript := preload("res://addons/godot_ai/utils/eval_script.gd")
 
 const BODIES: Dictionary[String, String] = {
 	"return_value": "return 1",
@@ -42,7 +42,7 @@ const BODIES: Dictionary[String, String] = {
 func _initialize() -> void:
 	var failed := false
 	for body_name: String in BODIES:
-		var source := GameHelper._build_eval_script_source("_mcp_run_test", BODIES[body_name])
+		var source := EvalScript._build_eval_script_source("_mcp_run_test", BODIES[body_name])
 		var script := GDScript.new()
 		script.source_code = source
 		var error := script.reload()

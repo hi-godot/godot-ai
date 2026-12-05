@@ -1134,6 +1134,27 @@ func test_eval_liveness_timeout_fails_fast() -> void:
 	conn.free()
 
 
+func test_eval_liveness_timeout_names_break_when_parked() -> void:
+	## A game parked at a debugger break can't answer the liveness probe; the
+	## timeout must attribute the break (with its reason) instead of the
+	## generic backgrounded/frozen hint that sends the caller chasing the
+	## wrong fix.
+	var plugin := McpDebuggerPlugin.new()
+	_mark_game_live(plugin)
+	plugin.note_debug_break(false, "Invalid call. Nonexistent function 'foo' in base 'Nil'.")
+	var conn := _StubConnection.new()
+	var rid := "rid-eval-probe-timeout-break"
+	plugin._pending[rid] = {"kind": "eval_liveness", "connection": conn}
+	plugin._on_eval_liveness_timeout(rid)
+	assert_false(plugin._pending.has(rid), "the timeout clears the probe")
+	assert_eq(conn.captured.size(), 1, "one deferred failure reply")
+	var error: Dictionary = conn.captured[0].payload.error
+	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_contains(error.message, "debugger break",
+		"the break state is named in the message")
+	conn.free()
+
+
 func test_eval_readiness_wait_stop_then_restart_does_not_cross_runs() -> void:
 	## The test runner does not pump process_frame while a test is active, so a
 	## synchronous waiter drives the exact coroutine path without suspending it.

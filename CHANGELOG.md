@@ -5,6 +5,20 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
+## Unreleased
+
+### Fixed
+
+- `game_eval` no longer freezes a debug-build game at the engine's debugger
+  interrupt loop. Caller code that fails to parse is now compiled in the
+  editor first and rejected with `EVAL_COMPILE_ERROR` before the game ever
+  sees it, and when an eval raises a runtime error the plugin resumes the
+  game (the same Continue + foreground messages the Debugger panel's
+  Continue button sends) after reporting the error. The game-side helper
+  also no longer sends a second reply for an eval the editor already
+  answered via its error probe, and eval errors that hit a game parked at a
+  debugger break now say so instead of claiming the game is backgrounded.
+
 ## 4.5.1 (2026-12-05)
 
 ### Fixed

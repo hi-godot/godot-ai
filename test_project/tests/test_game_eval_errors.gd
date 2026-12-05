@@ -158,6 +158,29 @@ func test_try_report_ignores_unrelated_game_error() -> void:
 	helper.free()
 
 
+func test_try_report_marks_holder_abandoned() -> void:
+	## The editor's eval_check probe can report this eval's error while the
+	## poll loop is frozen (a debug build parks the game in the interrupt
+	## loop). The holder must come back marked abandoned so the resumed loop
+	## returns instead of double-replying (clean-finish success or EVAL_HUNG).
+	var pair := _build_helper_with_logger()
+	var helper: Node = pair[0]
+	var logger = pair[1]
+	var holder := {"done": false, "value": null, "abandoned": false}
+	helper._inflight_evals["REQ1"] = {
+		"node": null,
+		"token": "7",
+		"baseline": helper._logger.script_error_seq(),
+		"holder": holder,
+	}
+	_log_script_error(logger, "_mcp_run_7")
+	assert_true(helper._try_report_eval_runtime_error("REQ1"),
+		"the matching error reports as before")
+	assert_true(holder["abandoned"],
+		"the reported eval's holder is marked abandoned")
+	helper.free()
+
+
 func test_try_report_isolates_overlapping_evals() -> void:
 	## P2b: two evals in flight; only one raises a runtime error. The other
 	## must be unaffected.
@@ -371,6 +394,99 @@ func test_send_eval_without_active_session_replies_game_not_ready() -> void:
 	assert_eq(conn.captured.size(), 1, "exactly one deferred reply is sent")
 	assert_eq(conn.captured[0]["payload"]["error"]["code"], ErrorCodes.EVAL_GAME_NOT_READY,
 		"no active debugger session replies with EVAL_GAME_NOT_READY, not INTERNAL_ERROR")
+
+
+## Records send_message() traffic so tests can prove the editor's Continue
+## equivalents ("continue" + "servers:foreground") were or weren't sent.
+class _BreakRecordingSession:
+	extends EditorDebuggerSession
+	var sent: Array = []
+	var breaked := false
+
+	func is_active() -> bool:
+		return true
+
+	func is_breaked() -> bool:
+		return breaked
+
+	func send_message(message: String, data: Array) -> void:
+		sent.append(message)
+
+
+## Injects a stub session so _send_eval / _resume_game_after_eval_error can be
+## exercised without a live debugger session.
+class _SessionEvalPlugin:
+	extends McpDebuggerPlugin
+	var session: EditorDebuggerSession = null
+
+	func _game_session() -> EditorDebuggerSession:
+		return session
+
+
+func test_send_eval_pre_compile_error_replies_immediately() -> void:
+	## A parse error must be caught in the editor: reload() of the exact
+	## wrapper source fails here, the request is answered with
+	## EVAL_COMPILE_ERROR right away, and no timers/pending state are armed
+	## (the broken source never reaches the game process).
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	var rid := "rid-pre-compile-error"
+	plugin._send_eval(null, "func broken(:", rid, conn, 10.0)
+	assert_eq(conn.captured.size(), 1, "exactly one deferred reply is sent")
+	assert_eq(conn.captured[0]["payload"]["error"]["code"], ErrorCodes.EVAL_COMPILE_ERROR,
+		"a parse error is rejected in the editor with EVAL_COMPILE_ERROR")
+	assert_false(plugin._pending.has(rid),
+		"no pending entry or timers are armed for a pre-compile failure")
+	conn.free()
+
+
+func test_send_eval_pre_compile_passes_valid_code() -> void:
+	## The pre-compile must not reject valid caller code: "return 1" compiles
+	## in the editor, so a failure reply (if any) can only come from the later
+	## no-session branch, never EVAL_COMPILE_ERROR.
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	var rid := "rid-pre-compile-ok"
+	plugin._send_eval(null, "return 1", rid, conn, 10.0)
+	if conn.captured.is_empty():
+		assert_true(true, "no immediate failure for valid code")
+	else:
+		assert_ne(conn.captured[0]["payload"]["error"]["code"], ErrorCodes.EVAL_COMPILE_ERROR,
+			"valid caller code is not rejected by the editor-side pre-compile")
+	conn.free()
+
+
+func test_on_eval_runtime_error_resumes_breaked_session() -> void:
+	## In a debug build the eval's runtime error parks the game at a debugger
+	## break. After the error reply is attributed, the plugin must send the
+	## editor Continue button's exact message pair to resume the game.
+	var plugin := _SessionEvalPlugin.new()
+	var session := _BreakRecordingSession.new()
+	session.breaked = true
+	plugin.session = session
+	var conn := _StubConnection.new()
+	plugin._pending["rid-resume"] = {"connection": conn}
+	plugin._on_eval_runtime_error(["rid-resume", "boom"])
+	assert_eq(conn.captured.size(), 1, "the error reply is sent as before")
+	assert_eq(conn.captured[0]["payload"]["error"]["code"], ErrorCodes.EVAL_RUNTIME_ERROR)
+	assert_eq(session.sent, ["continue", "servers:foreground"],
+		"the breaked session receives the editor Continue message pair")
+	conn.free()
+
+
+func test_on_eval_runtime_error_does_not_resume_running_session() -> void:
+	## No break, nothing to resume: the error reply goes out but the session
+	## must not receive continue/foreground messages.
+	var plugin := _SessionEvalPlugin.new()
+	var session := _BreakRecordingSession.new()
+	session.breaked = false
+	plugin.session = session
+	var conn := _StubConnection.new()
+	plugin._pending["rid-no-resume"] = {"connection": conn}
+	plugin._on_eval_runtime_error(["rid-no-resume", "boom"])
+	assert_eq(conn.captured.size(), 1, "the error reply is sent as before")
+	assert_eq(session.sent, [], "a running session is not touched")
+	conn.free()
 
 
 # --- #518: EVAL_HUNG / EVAL_RESULT_TOO_LARGE classification ---

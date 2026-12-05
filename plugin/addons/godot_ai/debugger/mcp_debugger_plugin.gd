@@ -4,6 +4,9 @@ extends EditorDebuggerPlugin
 
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 const ScriptWork := preload("res://addons/godot_ai/utils/script_work.gd")
+## Same builder the game process uses, so the editor can pre-compile the exact
+## wrapper before mcp:eval leaves this process (see _send_eval).
+const EvalScript := preload("res://addons/godot_ai/utils/eval_script.gd")
 
 ## Editor-side half of the game-process capture bridge.
 ##
@@ -1383,6 +1386,13 @@ func _on_eval_liveness_timeout(request_id: String) -> void:
 	_clear_pending(request_id)
 	if connection == null or not is_instance_valid(connection):
 		return
+	## A game parked in a debugger break can't answer the liveness probe —
+	## attribute the break (with its reason) instead of the generic
+	## "backgrounded or frozen" hint that sends the caller chasing the wrong fix.
+	if _break_active:
+		_send_error_response(connection, request_id,
+			_explain_not_live(get_game_status(-1, EVAL_READY_WAIT_SEC), ErrorCodes.EVAL_GAME_NOT_READY))
+		return
 	_send_error(connection, request_id, ErrorCodes.EVAL_GAME_NOT_READY,
 		("The game helper did not answer the liveness probe within %.0fms — the game may be backgrounded, frozen, stopped, or restarting. Focus the game window (or relaunch it) and retry."
 			% (EVAL_LIVENESS_WAIT_SEC * 1000.0)))
@@ -1409,6 +1419,12 @@ func _on_eval_liveness_response(data: Array) -> void:
 			"The game run changed while game_eval liveness was being checked — the game stopped or restarted. Retry against the current run.")
 		return
 	if not loop_live:
+		## A parked game reports its loop as not advancing; name the break (with
+		## its reason) instead of the generic backgrounded/frozen hint.
+		if _break_active:
+			_send_error_response(connection, request_id,
+				_explain_not_live(get_game_status(-1, EVAL_READY_WAIT_SEC), ErrorCodes.EVAL_GAME_NOT_READY))
+			return
 		_send_error(connection, request_id, ErrorCodes.EVAL_GAME_NOT_READY,
 			"The game helper is registered but its main loop is not advancing — the game window may be backgrounded or the game may be frozen. Focus the game window (or relaunch it) and retry.")
 		return
@@ -1427,6 +1443,25 @@ func _send_eval(
 	connection: McpConnection,
 	timeout_sec: float,
 ) -> void:
+	## Pre-compile the exact wrapper source here in the editor process. In a
+	## debug build a parse error inside the game parks it in the engine's
+	## debugger interrupt loop (RemoteDebugger::debug) — main loop frozen,
+	## output muted — until someone presses Continue in the Debugger panel.
+	## reload() of parse-erroring source in the editor process has no such
+	## side effect; it just returns a non-OK error code. The wrapper function
+	## name is a fixed placeholder: parse results don't depend on the name,
+	## and the game recompiles the per-eval tokenized wrapper anyway.
+	var probe := GDScript.new()
+	probe.source_code = EvalScript._build_eval_script_source("_mcp_run_editor_probe", code)
+	if probe.reload() != OK:
+		## Same message _on_eval_grace uses for the game-side residual case
+		## (editor compile passes but the game still fails to parse).
+		_send_error(connection, request_id, ErrorCodes.EVAL_COMPILE_ERROR,
+			"Game eval failed to compile — likely a GDScript syntax/parse error. The parse error text is in the editor's Output/Debugger panel; it is not capturable from the running game. Check your eval code's syntax.")
+		if _log_buffer:
+			_log_buffer.log("[debug] !! eval pre-compile error (%s)" % request_id)
+		return
+
 	var session: EditorDebuggerSession = _game_session()
 	if session == null:
 		## #518: capture reported ready but the debugger session is no longer live
@@ -1622,6 +1657,10 @@ func _on_eval_grace(request_id: String) -> void:
 		"Game eval failed to compile — likely a GDScript syntax/parse error. The parse error text is in the editor's Output/Debugger panel; it is not capturable from the running game. Check your eval code's syntax.")
 	if _log_buffer:
 		_log_buffer.log("[debug] !! eval compile error (%s)" % request_id)
+	## Residual case: the editor-side pre-compile passed but the game still
+	## failed to parse. The (now-resumed) game may be parked at the parse
+	## break — resume it like the runtime-error path does.
+	_resume_game_after_eval_error()
 
 
 ## #490: the game sends this the instant reload() of the eval source
@@ -1663,6 +1702,27 @@ func _on_eval_runtime_error(data: Array) -> void:
 	_send_error(connection, request_id, ErrorCodes.EVAL_RUNTIME_ERROR, msg)
 	if _log_buffer:
 		_log_buffer.log("[debug] <- mcp:eval_runtime_error (%s): %s" % [request_id, message])
+	_resume_game_after_eval_error()
+
+
+## Resume the game after an error this eval caused was reported. In a debug
+## build, a runtime error inside eval code breaks into the engine's debugger
+## interrupt loop (RemoteDebugger::debug): the game's main loop freezes and
+## the editor mutes its output until Continue is pressed in the Debugger
+## panel. The eval tool caused that break, so it also undoes it — mirroring
+## the editor's Continue button, which sends "continue" followed by
+## "servers:foreground" (the game then replies debug_exit and the editor
+## clears its own break UI). Sent ONLY after an error attributed to this
+## specific eval: the game's own script errors and breakpoints the user set
+## are left parked.
+func _resume_game_after_eval_error() -> void:
+	var session: EditorDebuggerSession = _game_session()
+	if session == null or not session.is_active() or not session.is_breaked():
+		return
+	session.send_message("continue", [])
+	session.send_message("servers:foreground", [])
+	if _log_buffer:
+		_log_buffer.log("[debug] eval error resume: sent continue + servers:foreground")
 
 
 ## #490: arm one probe tick for an in-flight eval. Re-arms itself each tick
