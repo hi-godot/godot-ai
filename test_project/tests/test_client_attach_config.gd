@@ -52,6 +52,11 @@ func suite_teardown() -> void:
 		es.erase(McpSettings.SETTING_CLIENT_SCOPE)
 
 
+func teardown() -> void:
+	## `_opencode_clone` pins the version gate globally for its test.
+	McpClientVersionGate.clear_version_for_test()
+
+
 func test_codex_descriptor_declares_attach_shape_and_timeouts() -> void:
 	var client := McpClientRegistry.get_by_id("codex")
 	assert_true(client != null, "Codex descriptor must be registered")
@@ -809,14 +814,17 @@ func test_opencode_command_array_renders_and_migrates() -> void:
 		"enabled": false,
 		"environment": {"KEEP": "1"},
 	}
-	var entry := McpJsonStrategy.build_entry(client, "http://unused", legacy, launch)
 	var expected_argv: Array = [str(launch.get("command"))]
 	expected_argv.append_array(launch.get("args", []))
+
+	var entry := McpJsonStrategy.build_entry(client, "http://unused", legacy, launch)
 	assert_eq(entry.get("command"), expected_argv, "command must be ONE argv array")
 	assert_false(entry.has("args"), "OpenCode has no separate args key")
 	assert_eq(entry.get("type"), "local", "schema-required discriminator must flip remote→local")
 	assert_false(entry.has("url"))
-	assert_eq(entry.get("enabled"), false, "user toggle survives")
+	assert_false(entry.has("enabled"), "V2 has no enabled field")
+	assert_eq(entry.get("protocol"), "legacy", "V2 pins the classic MCP dialect")
+	assert_eq(entry.get("disabled"), true, "V1 enabled=false becomes V2 disabled=true")
 	assert_eq(entry.get("environment", {}).get("KEEP"), "1", "user environment survives")
 	assert_true(McpJsonStrategy.verify_entry(client, entry, "http://unused", launch))
 	var stray_args := entry.duplicate(true)
@@ -829,7 +837,20 @@ func test_opencode_command_array_renders_and_migrates() -> void:
 	argv_drift["command"] = expected_argv.slice(0, expected_argv.size() - 1)
 	assert_false(McpJsonStrategy.verify_entry(client, argv_drift, "http://unused", launch))
 	var fresh := McpJsonStrategy.build_entry(client, "http://unused", null, launch)
-	assert_eq(fresh.get("enabled"), true, "fresh entries seed enabled: true")
+	assert_false(fresh.has("enabled"), "fresh V2 entries must not seed the V1 toggle")
+	assert_eq(fresh.get("protocol"), "legacy")
+	assert_false(fresh.has("disabled"), "fresh entries are enabled unless the user says otherwise")
+
+	var legacy_entry := McpJsonStrategy.build_entry(client, "http://unused", legacy, launch, true)
+	assert_eq(legacy_entry.get("command"), expected_argv)
+	assert_eq(legacy_entry.get("type"), "local")
+	assert_eq(legacy_entry.get("enabled"), false, "V1 keeps its user toggle")
+	assert_false(legacy_entry.has("protocol"), "V1 has no protocol field")
+	assert_false(legacy_entry.has("disabled"), "V1 has no disabled field")
+	assert_true(McpJsonStrategy.verify_entry(client, legacy_entry, "http://unused", launch, true))
+	var fresh_legacy := McpJsonStrategy.build_entry(client, "http://unused", null, launch, true)
+	assert_eq(fresh_legacy.get("enabled"), true, "fresh V1 entries seed enabled: true")
+	assert_false(fresh_legacy.has("protocol"))
 
 
 func test_grok_renders_attach_toml_and_preserves_undocumented_enabled() -> void:
@@ -979,16 +1000,60 @@ func test_pi_json_strategy_honors_merged_config_tier_precedence() -> void:
 	assert_true(high_after["servers"].has("high-other"), "Remove must preserve high-tier peers")
 
 
+func test_pi_merged_configure_reuses_existing_alias_map() -> void:
+	## No tier owns the entry: Configure is creating a fresh entry in the first
+	## tier. It must reuse that tier's Pi alias map instead of creating
+	## mcpServers, which Pi reads first and which would shadow the user's
+	## existing servers.
+	var launch := _uvx_launch()
+	for alias in ["mcp-servers", "servers"]:
+		var low_path := _scratch_dir.path_join("pi_merge_alias_%s.json" % alias.replace("-", "_"))
+		var high_path := _scratch_dir.path_join("pi_merge_alias_%s_high.json" % alias.replace("-", "_"))
+		DirAccess.remove_absolute(low_path)
+		DirAccess.remove_absolute(high_path)
+		var initial := {
+			alias: {
+				"existing-server": {"command": "existing-command", "args": []},
+			},
+		}
+		_write(low_path, JSON.stringify(initial))
+		var client := _pi_clone(low_path)
+		var tier_paths := PackedStringArray([low_path, high_path])
+		client.config_merge_path_templates = {
+			"darwin": tier_paths,
+			"linux": tier_paths,
+			"windows": tier_paths,
+		}
+		client.config_merge_project_paths = PackedStringArray()
+
+		var configured := McpJsonStrategy.configure(client, "godot-ai", "http://unused", launch)
+		assert_eq(configured.get("status"), "ok", "%s fresh configure: %s" % [alias, configured.get("message", "")])
+		var written: Dictionary = JSON.parse_string(_read(low_path))
+		assert_false(
+			written.has("mcpServers"),
+			"Configure must not create mcpServers and shadow the existing %s map" % alias,
+		)
+		var holder: Dictionary = written.get(alias, {})
+		assert_true(holder.has("existing-server"), "%s must preserve unrelated servers" % alias)
+		assert_true(holder.has("godot-ai"), "%s must receive the fresh entry" % alias)
+		assert_false(FileAccess.file_exists(high_path), "fresh Configure must leave the later tier absent")
+		assert_eq(
+			McpJsonStrategy.check_status(client, "godot-ai", "http://unused", launch),
+			McpClient.Status.CONFIGURED,
+			"status must resolve the same %s map" % alias,
+		)
+
+
 func test_opencode_json_strategy_updates_the_jsonc_tier_that_wins_the_merge() -> void:
 	## #1011: OpenCode merges opencode.json then opencode.jsonc, the later file
 	## winning per key. Configure must update the effective (jsonc) definition,
 	## status must verify it, and Remove must clear both tiers.
 	var low_path := _scratch_dir.path_join("opencode_tier.json")
 	var high_path := _scratch_dir.path_join("opencode_tier.jsonc")
-	var stale_low := {"type": "local", "command": ["stale-low"], "enabled": true}
-	var stale_high := {"type": "local", "command": ["stale-high"], "enabled": true}
-	_write(low_path, JSON.stringify({"mcp": {"godot-ai": stale_low, "low-other": stale_low}}))
-	_write(high_path, JSON.stringify({"mcp": {"godot-ai": stale_high, "high-other": stale_high}}))
+	var stale_low := {"type": "local", "protocol": "legacy", "command": ["stale-low"]}
+	var stale_high := {"type": "local", "protocol": "legacy", "command": ["stale-high"]}
+	_write(low_path, JSON.stringify({"mcp": {"servers": {"godot-ai": stale_low, "low-other": stale_low}}}))
+	_write(high_path, JSON.stringify({"mcp": {"servers": {"godot-ai": stale_high, "high-other": stale_high}}}))
 	var client := _opencode_clone(low_path, PackedStringArray([low_path, high_path]))
 	var launch := _uvx_launch()
 	var expected_argv: Array = [str(launch.get("command"))]
@@ -998,9 +1063,10 @@ func test_opencode_json_strategy_updates_the_jsonc_tier_that_wins_the_merge() ->
 	assert_eq(configured.get("status"), "ok", configured.get("message", "configure failed"))
 	var low_written: Dictionary = JSON.parse_string(_read(low_path))
 	var high_written: Dictionary = JSON.parse_string(_read(high_path))
-	assert_eq(low_written["mcp"]["godot-ai"]["command"], ["stale-low"], "the overridden json tier is left alone")
-	assert_eq(high_written["mcp"]["godot-ai"]["command"], expected_argv, "Configure must update the winning jsonc tier")
-	assert_eq(high_written["mcp"]["godot-ai"]["type"], "local")
+	assert_eq(low_written["mcp"]["servers"]["godot-ai"]["command"], ["stale-low"], "the overridden json tier is left alone")
+	assert_eq(high_written["mcp"]["servers"]["godot-ai"]["command"], expected_argv, "Configure must update the winning jsonc tier")
+	assert_eq(high_written["mcp"]["servers"]["godot-ai"]["type"], "local")
+	assert_eq(high_written["mcp"]["servers"]["godot-ai"]["protocol"], "legacy")
 	assert_eq(
 		McpJsonStrategy.check_status(client, "godot-ai", "http://unused", launch),
 		McpClient.Status.CONFIGURED,
@@ -1008,7 +1074,7 @@ func test_opencode_json_strategy_updates_the_jsonc_tier_that_wins_the_merge() ->
 	)
 
 	var high_config: Dictionary = JSON.parse_string(_read(high_path))
-	high_config["mcp"]["godot-ai"]["command"] = ["stale-again"]
+	high_config["mcp"]["servers"]["godot-ai"]["command"] = ["stale-again"]
 	_write(high_path, JSON.stringify(high_config))
 	assert_eq(
 		McpJsonStrategy.check_status(client, "godot-ai", "http://unused", launch),
@@ -1020,10 +1086,10 @@ func test_opencode_json_strategy_updates_the_jsonc_tier_that_wins_the_merge() ->
 	assert_eq(removed.get("status"), "ok", removed.get("message", "remove failed"))
 	var low_after: Dictionary = JSON.parse_string(_read(low_path))
 	var high_after: Dictionary = JSON.parse_string(_read(high_path))
-	assert_false(low_after["mcp"].has("godot-ai"), "Remove must clear the json tier")
-	assert_false(high_after["mcp"].has("godot-ai"), "Remove must clear the jsonc tier")
-	assert_true(low_after["mcp"].has("low-other"), "Remove must preserve json peers")
-	assert_true(high_after["mcp"].has("high-other"), "Remove must preserve jsonc peers")
+	assert_false(low_after["mcp"]["servers"].has("godot-ai"), "Remove must clear the json tier")
+	assert_false(high_after["mcp"]["servers"].has("godot-ai"), "Remove must clear the jsonc tier")
+	assert_true(low_after["mcp"]["servers"].has("low-other"), "Remove must preserve json peers")
+	assert_true(high_after["mcp"]["servers"].has("high-other"), "Remove must preserve jsonc peers")
 	DirAccess.remove_absolute(low_path)
 	DirAccess.remove_absolute(high_path)
 
@@ -1035,7 +1101,7 @@ func test_opencode_commented_jsonc_tier_is_read_but_never_rewritten() -> void:
 	## the comments.
 	var low_path := _scratch_dir.path_join("opencode_commented.json")
 	var high_path := _scratch_dir.path_join("opencode_commented.jsonc")
-	var commented := '{\n  // my theme\n  "theme": "dark", /* keep */\n  "mcp": {"other": {"type": "local", "command": ["other"]}}\n}\n'
+	var commented := '{\n  // my theme\n  "theme": "dark", /* keep */\n  "mcp": {"servers": {"other": {"type": "local", "command": ["other"]}}}\n}\n'
 	_write(high_path, commented)
 	DirAccess.remove_absolute(low_path)
 	var client := _opencode_clone(low_path, PackedStringArray([low_path, high_path]))
@@ -1049,16 +1115,14 @@ func test_opencode_commented_jsonc_tier_is_read_but_never_rewritten() -> void:
 	assert_eq(configured.get("status"), "ok", configured.get("message", "configure failed"))
 	assert_eq(_read(high_path), commented, "the commented jsonc tier stays byte-for-byte")
 	var low_written: Dictionary = JSON.parse_string(_read(low_path))
-	assert_true(low_written["mcp"].has("godot-ai"), "the entry lands in opencode.json")
+	assert_true(low_written["mcp"]["servers"].has("godot-ai"), "the entry lands in opencode.json")
 	assert_eq(McpJsonStrategy.check_status(client, "godot-ai", "http://unused", launch), McpClient.Status.CONFIGURED)
 	var removed := McpJsonStrategy.remove(client, "godot-ai")
 	assert_eq(removed.get("status"), "ok", removed.get("message", "remove failed"))
 	assert_eq(_read(high_path), commented, "Remove never scans or rewrites a tier without our entry")
 
-	var argv: Array = [str(launch.get("command"))]
-	argv.append_array(launch.get("args", []))
-	var entry := JSON.stringify({"type": "local", "command": argv, "enabled": true})
-	var holding := '{\n  // pinned by hand\n  "mcp": {"godot-ai": %s}\n}\n' % entry
+	var entry := JSON.stringify(McpJsonStrategy.build_entry(client, "http://unused", null, launch))
+	var holding := '{\n  // pinned by hand\n  "mcp": {"servers": {"godot-ai": %s}}\n}\n' % entry
 	_write(high_path, holding)
 	assert_eq(
 		McpJsonStrategy.check_status(client, "godot-ai", "http://unused", launch),
@@ -1474,25 +1538,25 @@ func test_prewarm_timeout_budget_exceeds_the_cli_registry_default() -> void:
 
 
 func _opencode_clone(path: String, tiers: PackedStringArray) -> McpClient:
-	var registered := McpClientRegistry.get_by_id("opencode")
-	var client := McpClient.new()
+	## Use the real descriptor so new shape fields, migrations, and the version
+	## gate cannot drift out of sync with a hand-copied field list. Only the
+	## scratch paths and the gate override are test-specific.
+	var client: McpClient = load("res://addons/godot_ai/clients/opencode.gd").new()
 	client.id = "opencode_test"
 	client.display_name = "OpenCode Test"
-	client.config_type = "json"
+	client.config_file_env = ""
 	client.path_template = {"darwin": path, "windows": path, "linux": path, "unix": path}
-	client.config_merge_path_templates = {"darwin": tiers, "linux": tiers, "windows": tiers}
-	client.server_key_path = registered.server_key_path
-	client.entry_url_field = registered.entry_url_field
-	client.entry_extra_fields = registered.entry_extra_fields.duplicate(true)
-	client.entry_initial_fields = registered.entry_initial_fields.duplicate(true)
-	client.command_shape = registered.command_shape
-	client.command_transport_key = registered.command_transport_key
-	client.command_transport_value = registered.command_transport_value
-	client.command_legacy_keys = registered.command_legacy_keys
-	client.command_initial_fields = registered.command_initial_fields.duplicate(true)
-	client.command_user_fields = registered.command_user_fields
-	client.command_timeout_fields = registered.command_timeout_fields
-	client.command_env_legacy_keys = registered.command_env_legacy_keys
+	if tiers.size() > 1:
+		client.config_merge_path_templates = {
+			"darwin": tiers,
+			"linux": tiers,
+			"windows": tiers,
+			"unix": tiers,
+		}
+	else:
+		client.config_merge_path_templates = {}
+	client.config_merge_project_paths = PackedStringArray()
+	McpClientVersionGate.set_version_for_test("2.4.3")
 	return client
 
 

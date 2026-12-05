@@ -2075,6 +2075,9 @@ static func invalidate_uvx_cli_cache() -> void:
 ## so this call can never block the main thread on a subprocess.
 static func invalidate_cli_cache() -> void:
 	CliFinder.invalidate()
+	## A just-updated client may have a different version now; dropping the
+	## gate cache makes the next shape decision re-probe immediately.
+	McpClientVersionGate.clear_cache()
 
 
 static var _uv_version_cache: String = ""
