@@ -1655,7 +1655,10 @@ func _on_eval_grace(request_id: String) -> void:
 		return
 	_clear_pending(request_id)
 	var conn: McpConnection = pending_entry.connection
+	## The reply has nowhere to go, but the break this eval caused still needs
+	## undoing: the resume goes through the debugger session, not the connection.
 	if conn == null or not is_instance_valid(conn):
+		_resume_game_after_eval_error()
 		return
 	_send_error(conn, request_id, ErrorCodes.EVAL_COMPILE_ERROR,
 		"Game eval failed to compile — likely a GDScript syntax/parse error. The parse error text is in the editor's Output/Debugger panel; it is not capturable from the running game. Check your eval code's syntax.")
@@ -1700,7 +1703,10 @@ func _on_eval_runtime_error(data: Array) -> void:
 		return
 	_clear_pending(request_id)
 	var connection: McpConnection = pending_entry.connection
+	## The reply has nowhere to go, but the break this eval caused still needs
+	## undoing: the resume goes through the debugger session, not the connection.
 	if connection == null or not is_instance_valid(connection):
+		_resume_game_after_eval_error()
 		return
 	var msg := "Game eval raised a runtime error: %s" % message if not message.is_empty() else "Game eval raised a runtime error (no message captured). Check logs_read(source='game')."
 	_send_error(connection, request_id, ErrorCodes.EVAL_RUNTIME_ERROR, msg)
@@ -1715,7 +1721,8 @@ func _on_eval_runtime_error(data: Array) -> void:
 ## the editor mutes its output until Continue is pressed in the Debugger
 ## panel. The eval tool caused that break, so it also undoes it.
 ## Sent ONLY after an error attributed to this specific eval: the game's own
-## script errors and breakpoints the user set are left parked.
+## script errors and breakpoints the user set are left parked. One caveat: a
+## user breakpoint that sits on the eval's own path is passed by this resume.
 func _resume_game_after_eval_error() -> void:
 	if resume_breaked_session(_game_session()) and _log_buffer:
 		_log_buffer.log("[debug] eval error resume: sent continue + servers:foreground")

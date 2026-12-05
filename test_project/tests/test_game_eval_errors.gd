@@ -529,6 +529,19 @@ func test_on_eval_runtime_error_resumes_after_reply() -> void:
 	conn.free()
 
 
+func test_eval_error_handlers_resume_without_connection() -> void:
+	## The reply has nowhere to go once the MCP connection is gone, but the
+	## break the eval caused still has to be undone.
+	var plugin := _ResumeRecordingPlugin.new()
+	plugin._pending["rid-gone-runtime"] = {"connection": null}
+	plugin._on_eval_runtime_error(["rid-gone-runtime", "boom"])
+	plugin._pending["rid-gone-grace"] = {"connection": null, "acked": true, "compiled": false}
+	plugin._on_eval_grace("rid-gone-grace")
+	assert_eq(plugin.resumed, 2, "both error handlers resume with no connection to answer")
+	assert_false(plugin._pending.has("rid-gone-runtime") or plugin._pending.has("rid-gone-grace"),
+		"both pending entries are cleared")
+
+
 # --- #518: EVAL_HUNG / EVAL_RESULT_TOO_LARGE classification ---
 
 func test_on_eval_error_maps_allowlisted_code() -> void:
