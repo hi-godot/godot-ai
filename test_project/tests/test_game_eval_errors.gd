@@ -19,6 +19,8 @@ const GameLogger := preload("res://addons/godot_ai/runtime/game_logger.gd")
 const GameHelper := preload("res://addons/godot_ai/runtime/game_helper.gd")
 const StubBacktrace := preload("res://tests/stub_backtrace.gd")
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
+const EvalScript := preload("res://addons/godot_ai/utils/eval_script.gd")
+const EvalCompileProbe := preload("res://addons/godot_ai/utils/eval_compile_probe.gd")
 
 const _SCRIPT_ERROR := 2  ## ERROR_TYPE_SCRIPT
 const _WARNING := 1       ## ERROR_TYPE_WARNING (push_warning)
@@ -444,7 +446,38 @@ func test_send_eval_pre_compile_error_replies_immediately() -> void:
 		"a parse error is rejected in the editor with EVAL_COMPILE_ERROR")
 	assert_false(plugin._pending.has(rid),
 		"no pending entry or timers are armed for a pre-compile failure")
+	var message: String = conn.captured[0]["payload"]["error"]["message"]
+	assert_true(message.contains("line 1") and message.contains("Expected parameter name"),
+		"the reply carries the parser's message at the caller's line")
 	conn.free()
+
+
+func test_compile_reports_caller_lines() -> void:
+	## A failed editor-side reload reports the engine's own parse errors, with
+	## line numbers shifted back to the caller's code. The reload logs its
+	## error as a SCRIPT ERROR: allow its copies.
+	for _i in 3:
+		expect_script_error_containing("Expected statement, found \"Indent\" instead")
+	var mixed: Dictionary = EvalCompileProbe.compile("var a = 1\n\tvar b = 2\nreturn a + b", "_probe")
+	assert_false(mixed["ok"], "mixed indentation does not compile")
+	assert_eq(mixed["errors"], PackedStringArray(["line 2: Parse Error: Expected statement, found \"Indent\" instead."]),
+		"the parser's message, at the caller's line")
+	var valid: Dictionary = EvalCompileProbe.compile("return 1", "_probe")
+	assert_true(valid["ok"], "code that compiles reports no errors")
+
+
+func test_compile_report_keeps_only_reload_errors() -> void:
+	## Errors other code prints during the reload window are not the caller's.
+	var entries: Array[Dictionary] = [
+		{"function": "Node::_process", "file": "core/foo.cpp", "line": 3, "message": "unrelated"},
+		{"function": "GDScript::reload", "file": "built-in", "line": EvalScript.CALLER_FIRST_LINE + 1, "message": "Parse Error: second"},
+		{"function": "GDScript::reload", "file": "built-in", "line": EvalScript.CALLER_FIRST_LINE + 1, "message": "Parse Error: second"},
+	]
+	var report: Dictionary = EvalCompileProbe._report(1, entries)
+	assert_false(report["ok"], "a failed reload is reported as failing")
+	assert_eq(report["errors"], PackedStringArray(["line 2: Parse Error: second"]),
+		"only the reload's own errors, once each, at the caller's line")
+	assert_true(EvalCompileProbe._report(0, entries)["ok"], "a reload that returns OK compiles, whatever else was printed")
 
 
 func test_send_eval_pre_compile_passes_valid_code() -> void:

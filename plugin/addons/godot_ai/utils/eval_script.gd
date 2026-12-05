@@ -14,6 +14,11 @@ extends RefCounted
 ## No `class_name` on purpose: this runs in both processes and must not
 ## depend on either one's global-class cache being warm.
 
+## Line of the generated wrapper the caller's first code line lands on. The
+## engine reports parse and runtime errors with wrapper line numbers; the
+## editor-side compile probe shifts them back to the caller's lines.
+const CALLER_FIRST_LINE := 6
+
 
 ## `execute()` always returns, so it carries a return type. The inner function
 ## holds caller code that need not return on every path; a declared return type

@@ -12,7 +12,8 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 - `game_eval` no longer freezes a debug-build game at the engine's debugger
   interrupt loop. Caller code that fails to parse is now compiled in the
   editor first and rejected with `EVAL_COMPILE_ERROR` before the game ever
-  sees it, and when an eval raises a runtime error the plugin resumes the
+  sees it, with the parser's message and the caller's line number in the
+  reply, and when an eval raises a runtime error the plugin resumes the
   game (the same Continue + foreground messages the Debugger panel's
   Continue button sends) after reporting the error. The game-side helper
   also no longer sends a second reply for an eval the editor already

@@ -4,9 +4,9 @@ extends EditorDebuggerPlugin
 
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 const ScriptWork := preload("res://addons/godot_ai/utils/script_work.gd")
-## Same builder the game process uses, so the editor can pre-compile the exact
-## wrapper before mcp:eval leaves this process (see _send_eval).
-const EvalScript := preload("res://addons/godot_ai/utils/eval_script.gd")
+## Compiles game_eval caller code in the editor process before it is sent to
+## the game (see _send_eval).
+const EvalCompileProbe := preload("res://addons/godot_ai/utils/eval_compile_probe.gd")
 
 ## Editor-side half of the game-process capture bridge.
 ##
@@ -1451,13 +1451,17 @@ func _send_eval(
 	## side effect; it just returns a non-OK error code. The wrapper function
 	## name is a fixed placeholder: parse results don't depend on the name,
 	## and the game recompiles the per-eval tokenized wrapper anyway.
-	var probe := GDScript.new()
-	probe.source_code = EvalScript._build_eval_script_source("_mcp_run_editor_probe", code)
-	if probe.reload() != OK:
-		## Same message _on_eval_grace uses for the game-side residual case
-		## (editor compile passes but the game still fails to parse).
+	var probe: Dictionary = EvalCompileProbe.compile(code, "_mcp_run_editor_probe")
+	if not probe["ok"]:
+		var errors: PackedStringArray = probe["errors"]
+		var reason := " ".join(errors)
+		if reason.is_empty():
+			## The engine failed the reload without printing a reason. Same
+			## wording _on_eval_grace uses for the game-side residual case
+			## (editor compile passes but the game still fails to parse).
+			reason = "likely a GDScript syntax/parse error. The parse error text is in the editor's Output/Debugger panel."
 		_send_error(connection, request_id, ErrorCodes.EVAL_COMPILE_ERROR,
-			"Game eval failed to compile — likely a GDScript syntax/parse error. The parse error text is in the editor's Output/Debugger panel; it is not capturable from the running game. Check your eval code's syntax.")
+			"Game eval failed to compile: %s Check your eval code's syntax." % reason)
 		if _log_buffer:
 			_log_buffer.log("[debug] !! eval pre-compile error (%s)" % request_id)
 		return
