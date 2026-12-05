@@ -18,11 +18,14 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   writes that shape, with the required `protocol: "legacy"` pin, when the
   installed OpenCode is 2.0.0 or newer, and keeps the top-level
   `mcp.godot-ai` shape for older versions. Configure moves an existing
-  plugin entry to the shape the installed version reads, and after a major
-  OpenCode update the plugin repins its own entry automatically. Entries
-  that start something else, including a local URL server registered as
-  `godot-ai`, are left alone. Without an `opencode` CLI on PATH the version
-  is unknown and a new config gets the V2 shape
+  plugin entry to the shape the installed version reads. After you upgrade
+  OpenCode, run Configure once; the automatic repin after a Godot AI update
+  also moves the plugin's own entry. Entries that start something else are
+  refused, except the exact URL entry older plugins wrote (`type: "remote"`,
+  a localhost URL ending in `/mcp`, no `command` or `headers`), which
+  Configure replaces and the automatic repin leaves alone. Without an
+  `opencode` CLI on PATH the version is unknown and a new config gets the
+  V2 shape
   ([#1241](https://github.com/hi-godot/godot-ai/issues/1241)).
 
 ## 4.5.0 (2026-12-04)
