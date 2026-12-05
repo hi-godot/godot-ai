@@ -312,6 +312,20 @@ jobs:
         timeout-minutes: 4
         run: GODOT_BIN=godot pytest -v -s tests/integration/test_animation_bezier_editor.py
 
+      - name: Native scene inheritance and persistence
+        if: runner.os == 'Linux' || runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 4
+        env:
+          GODOT_BIN: godot
+          GODOT_VERSION: ${{ matrix.godot-version }}
+        run: |
+          # setup-godot's Windows PATH alias is an extensionless hard link.
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export GODOT_BIN="${USERPROFILE}/godot/Godot_v${GODOT_VERSION%.0}-stable_win64.exe"
+          fi
+          pytest -v -s tests/integration/test_scene_inheritance.py
+
       - name: Real-editor updater scenarios
         # Linux only on pull requests and pushes: the lean updater's real-editor
         # scenarios (signed update, v3 capsule crossing, post-swap rollback) plus
