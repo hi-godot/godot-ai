@@ -464,36 +464,48 @@ func _large_text_owner_is_unrelated(path: String, targets: Dictionary) -> bool:
 		return false
 	var length := file.get_length()
 	var modified := FileAccess.get_modified_time(path)
+	var cleared := await _stream_names_no_target(file, length, needles, keep)
+	# Close before returning on every path: the caller's continuation can run
+	# before this frame is released, and Windows refuses to replace or move a
+	# file that still has an open handle.
+	file.close()
+	if not cleared:
+		if _fault.is_empty():
+			_discovery_fault(may_refer, Errors.DISCOVERY_SUB_OWNER_TOO_LARGE)
+		return false
+	# Rechecked by `_large_owners_unchanged` like an oversized binary owner.
+	_streamed_owners[path] = {"modified": modified, "size": length}
+	return true
+
+
+## False when a piece names a target or might, with no fault, and when the read
+## fails or the request stops, with that fault recorded.
+func _stream_names_no_target(file: FileAccess, length: int, needles: PackedStringArray, keep: int) -> bool:
 	var tail := ""
 	while file.get_position() < length:
 		var part := file.get_buffer(mini(STREAM_CHUNK_BYTES, length - file.get_position()))
 		if part.is_empty():
-			_discovery_fault("Short read while inspecting %s" % path, Errors.DISCOVERY_SUB_OWNER_UNREADABLE)
+			_discovery_fault("Short read while inspecting %s" % file.get_path(), Errors.DISCOVERY_SUB_OWNER_UNREADABLE)
 			return false
 		# Latin-1 keeps every ASCII byte in place, so a piece boundary inside a
 		# multi-byte character cannot hide or invent an ASCII match. A NUL would
 		# end the decoded text early; no script or text resource contains one.
-		var named := part.find(0) >= 0
+		if part.find(0) >= 0:
+			return false
 		var text := tail + part.get_string_from_ascii().to_lower()
 		for ambiguous: String in STREAM_AMBIGUOUS:
-			named = named or text.contains(ambiguous)
+			if text.contains(ambiguous):
+				return false
 		var checked := 0
 		for needle in needles:
-			if named:
-				break
-			named = text.contains(needle)
+			if text.contains(needle):
+				return false
 			checked += 1
 			if checked % 32 == 0 and not await _yield_if_needed():
 				return false
-		if named:
-			_discovery_fault(may_refer, Errors.DISCOVERY_SUB_OWNER_TOO_LARGE)
-			return false
 		tail = text.right(keep)
 		if not await _yield_if_needed():
 			return false
-	file.close()
-	# Rechecked by `_large_owners_unchanged` like an oversized binary owner.
-	_streamed_owners[path] = {"modified": modified, "size": length}
 	return true
 
 
