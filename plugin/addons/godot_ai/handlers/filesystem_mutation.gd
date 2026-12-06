@@ -341,12 +341,14 @@ func _collect_tree(root: String, files: Array[String]) -> bool:
 				return false
 			# Checked as the walk goes, so a project too large to list in the
 			# budget is refused then rather than when the listing ends.
-			if _first_walk and Time.get_ticks_msec() - (_deadline - DEADLINE_MSEC) > _walk_budget_msec:
-				_discovery_fault("Listing the project passed %.0f s after %d entries, too slow to list it again for verification before the %d s limit; nothing changed. %s. %s" % [_walk_budget_msec / 1000.0, _walked, DEADLINE_MSEC / 1000, _most_entries(), TOO_LARGE_ADVICE], Errors.DISCOVERY_SUB_ENTRY_LIMIT)
+			if _walk_over_budget():
 				dir.list_dir_end()
 				return false
 			name = dir.get_next()
 		dir.list_dir_end()
+		# Also once per directory: an empty one never enters the loop above.
+		if _walk_over_budget():
+			return false
 		entries.sort()
 		_directories[path] = entries
 	return true
@@ -364,6 +366,15 @@ func _anchored(path: String) -> bool:
 			if lowered == base + suffix:
 				return true
 	return false
+
+
+## True, with the fault recorded, once the first walk has used its share of
+## the deadline. The revalidation walk is bounded by the deadline alone.
+func _walk_over_budget() -> bool:
+	if not _first_walk or Time.get_ticks_msec() - (_deadline - DEADLINE_MSEC) <= _walk_budget_msec:
+		return false
+	_discovery_fault("Listing the project passed %.0f s after %d entries, too slow to list it again for verification before the %d s limit; nothing changed. %s. %s" % [_walk_budget_msec / 1000.0, _walked, DEADLINE_MSEC / 1000, _most_entries(), TOO_LARGE_ADVICE], Errors.DISCOVERY_SUB_ENTRY_LIMIT)
+	return true
 
 
 ## Names the top-level folder holding the most entries the walk has listed.
