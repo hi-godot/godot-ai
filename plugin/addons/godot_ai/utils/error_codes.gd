@@ -63,8 +63,10 @@ const DISCOVERY_SUB_BINARY_UNREADABLE := "DISCOVERY_BINARY_UNREADABLE"
 const DISCOVERY_SUB_LINKED_ENTRY := "DISCOVERY_LINKED_ENTRY"
 ## Entries or owner bytes changed between discovery and revalidation.
 const DISCOVERY_SUB_CHANGED := "DISCOVERY_CHANGED"
-## An owner refers to a target by a UID the UID cache does not map to it.
+## An owner refers to a target by a UID the UID cache maps to another path.
 const DISCOVERY_SUB_UID_UNRESOLVED := "DISCOVERY_UID_UNRESOLVED"
+## An owner refers to a target by a UID the UID cache has no entry for.
+const DISCOVERY_SUB_UID_UNKNOWN := "DISCOVERY_UID_UNKNOWN"
 ## #1120: why a filesystem mutation refused the request, in `error.data.sub_code`
 ## of an INVALID_PARAMS error from handlers/filesystem_mutation.gd, never as the
 ## top-level `error.code` (which stays INVALID_PARAMS so history compares).
@@ -123,8 +125,10 @@ const MUTATION_SUB_DESTINATION_EXISTS := "MUTATION_DESTINATION_EXISTS"
 const MUTATION_SUB_PROJECT_SETTING_REFERENCE := "MUTATION_PROJECT_SETTING_REFERENCE"
 ## An affected scene is open in an editor tab.
 const MUTATION_SUB_SCENE_OPEN := "MUTATION_SCENE_OPEN"
-## An affected resource's UID no longer maps to it in the UID cache.
+## An affected resource's UID maps to another path in the UID cache.
 const MUTATION_SUB_UID_NOT_AUTHORITATIVE := "MUTATION_UID_NOT_AUTHORITATIVE"
+## An affected resource's UID has no entry in the UID cache.
+const MUTATION_SUB_UID_UNKNOWN := "MUTATION_UID_UNKNOWN"
 ## Python-originated transport/attach bridge codes. GDScript has no emit path,
 ## but the public registry intentionally mirrors protocol/errors.py.
 const TRANSPORT_OUTCOME_UNKNOWN := "TRANSPORT_OUTCOME_UNKNOWN"
