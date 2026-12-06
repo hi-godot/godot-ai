@@ -10,9 +10,16 @@ const OWNER_EXTENSIONS := ["gd", "cs", "gdshader", "gdshaderinc", "tscn", "tres"
 ## owner scan, the member reads and the directory census work from.
 const MAX_ENTRIES := 10000
 ## Every entry the walk lists, including assets and their `.import`/`.uid`
-## sidecars. Those are only listed and link-checked, so the bound is on the
-## census the walk keeps in memory; the deadline bounds its time (#1120).
-const MAX_WALKED_ENTRIES := 100000
+## sidecars. Those are only listed and link-checked. Telemetry puts a walk of
+## 10,000 entries at about 1.4 s (2.3 s at the 90th percentile) and discovery
+## walks twice, so this is about what fits inside the deadline (#1120).
+const MAX_WALKED_ENTRIES := 50000
+## Share of the deadline the first walk may use. Revalidation walks the tree
+## again, so a slower first walk cannot finish in time; refusing then, with
+## what the walk found, beats running on to a bare expiry.
+const WALK_BUDGET_MSEC := DEADLINE_MSEC * 2 / 5
+## What a caller can do about a project that is too large to discover.
+const TOO_LARGE_ADVICE := "Put an empty .gdignore file in a folder that holds no game resources (hidden folders and .gdignore folders are not scanned), or make this change in the editor's FileSystem dock"
 const MAX_FILE_BYTES := 256 * 1024
 const MAX_TOTAL_BYTES := 64 * 1024 * 1024
 const MAX_TARGETS := 256
@@ -41,6 +48,10 @@ var _large_owners: Dictionary = {}
 ## Instance copies of the two entry limits so a test can lower them.
 var _entry_limit := MAX_ENTRIES
 var _walk_limit := MAX_WALKED_ENTRIES
+var _walk_budget_msec := WALK_BUDGET_MSEC
+## The last walk's entry count and its entries per top-level folder.
+var _walked := 0
+var _walk_folders: Dictionary = {}
 var _anchors: Array[String] = []
 var _fault := ""
 var _fault_code := ""
@@ -141,6 +152,10 @@ func _run(params: Dictionary, operation: String) -> Dictionary:
 	_anchors.assign([source] if operation == "remove" else [source, destination])
 	var files: Array[String] = []
 	if not await _collect_tree("res://", files):
+		return _fault_result()
+	var walk_msec := Time.get_ticks_msec() - (_deadline - DEADLINE_MSEC)
+	if walk_msec > _walk_budget_msec:
+		_discovery_fault("Listing the project's %d entries took %.1f s, too long to verify again before the %d s limit; nothing changed. %s. %s" % [_walked, walk_msec / 1000.0, DEADLINE_MSEC / 1000, _most_entries(), TOO_LARGE_ADVICE], Errors.DISCOVERY_SUB_ENTRY_LIMIT)
 		return _fault_result()
 	if directory and not _directories.has(source):
 		return _unchanged("Source directory was excluded or has noncanonical casing; nothing changed", Errors.MUTATION_SUB_SOURCE_EXCLUDED)
@@ -272,8 +287,8 @@ static func _frame_budget(gap_usec: int) -> int:
 func _collect_tree(root: String, files: Array[String]) -> bool:
 	var pending: Array[String] = [root]
 	var count := 0
-	var walked := 0
-	var per_folder: Dictionary = {}
+	_walked = 0
+	_walk_folders.clear()
 	while not pending.is_empty():
 		var path: String = pending.pop_back()
 		var dir := DirAccess.open(path)
@@ -304,17 +319,19 @@ func _collect_tree(root: String, files: Array[String]) -> bool:
 						pending.append(child)
 					else:
 						files.append(child)
-					walked += 1
-					var top := child.trim_prefix("res://").get_slice("/", 0)
-					per_folder[top] = int(per_folder.get(top, 0)) + 1
+					_walked += 1
+					# A file directly under res:// belongs to the root, not to a
+					# folder named after it.
+					var top := name if path == "res://" and dir.current_is_dir() else path.trim_prefix("res://").get_slice("/", 0)
+					_walk_folders[top] = int(_walk_folders.get(top, 0)) + 1
 					# An asset or sidecar outside the mutation is listed for the
 					# census and the link check but holds no owner, so it does
 					# not use up the discovery limit.
 					if skipped or dir.current_is_dir() or child.get_extension().to_lower() in OWNER_EXTENSIONS or _anchored(child):
 						count += 1
-					if count > _entry_limit or walked > _walk_limit:
+					if count > _entry_limit or _walked > _walk_limit:
 						var limit := "%d folders, scripts, scenes and resources" % _entry_limit if count > _entry_limit else "%d entries" % _walk_limit
-						_discovery_fault("Project discovery exceeds %s; nothing changed. Most entries are under res://%s. Hidden folders and folders holding a .gdignore are not scanned" % [limit, _largest(per_folder)], Errors.DISCOVERY_SUB_ENTRY_LIMIT)
+						_discovery_fault("Project discovery exceeds %s; nothing changed. %s. %s" % [limit, _most_entries(), TOO_LARGE_ADVICE], Errors.DISCOVERY_SUB_ENTRY_LIMIT)
 						dir.list_dir_end()
 						return false
 			if not await _yield_if_needed():
@@ -341,12 +358,15 @@ func _anchored(path: String) -> bool:
 	return false
 
 
-static func _largest(counts: Dictionary) -> String:
+## Names the top-level folder holding the most entries the walk has listed.
+## A walk that stopped at a limit has not seen the whole project, so this is
+## the largest so far, not necessarily the largest.
+func _most_entries() -> String:
 	var name := ""
-	for key: String in counts:
-		if name.is_empty() or int(counts[key]) > int(counts[name]):
+	for key: String in _walk_folders:
+		if int(_walk_folders[key]) > int(_walk_folders.get(name, 0)):
 			name = key
-	return name
+	return "Most entries seen so far are under res://%s" % name
 
 
 ## Godot's EditorFileSystem neither imports nor tracks anything inside a hidden

@@ -506,7 +506,8 @@ func test_mutation_owner_files_count_toward_entry_limit() -> void:
 	var result: Dictionary = await mutation.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_ENTRY_LIMIT")
-	assert_contains(result.error.message, "res://tests")
+	assert_contains(result.error.message, "Most entries seen so far are under res://tests")
+	assert_contains(result.error.message, ".gdignore")
 	assert_eq(FileAccess.get_file_as_string(source), "keep")
 	_mutation_drop_many(folder, 60, "tres")
 
@@ -538,6 +539,41 @@ func test_mutation_walk_limit_bounds_every_entry() -> void:
 	assert_contains(result.error.message, "40 entries")
 	assert_eq(FileAccess.get_file_as_string(source), "keep")
 	_mutation_drop_many(folder, 60, "txt")
+
+
+## A first walk that uses too much of the deadline cannot be repeated for
+## revalidation, so it refuses at once with what it found.
+func test_mutation_slow_first_walk_refuses_before_the_deadline() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	_mutation_write(source, "keep")
+	var mutation := Mutation.new()
+	mutation._walk_budget_msec = -1
+	var started := Time.get_ticks_msec()
+	var result: Dictionary = await mutation.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_ENTRY_LIMIT")
+	assert_contains(result.error.message, "too long to verify again")
+	assert_contains(result.error.message, ".gdignore")
+	assert_true(Time.get_ticks_msec() - started < Mutation.DEADLINE_MSEC / 2, "the refusal must not wait for the deadline")
+	assert_eq(FileAccess.get_file_as_string(source), "keep")
+	_mutation_cleanup()
+
+
+## A file directly under res:// is counted for the root, so the refusal never
+## names a file as the folder holding most entries.
+func test_mutation_entry_limit_names_a_folder_not_a_root_file() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	_mutation_write(source, "keep")
+	var mutation := Mutation.new()
+	mutation._walk_limit = 1
+	var result: Dictionary = await mutation.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_ENTRY_LIMIT")
+	var named: String = result.error.message.get_slice("under res://", 1).get_slice(".", 0)
+	assert_true(named.is_empty() or DirAccess.dir_exists_absolute("res://" + named), "must name the root or a folder, got: " + named)
+	_mutation_cleanup()
 
 
 func test_mutation_root_relative_loader_owner_blocks_move() -> void:
