@@ -557,9 +557,10 @@ affected resources, 256 KiB per inspected
 target/small-owner file or 64 MiB of inspected bytes, including revalidation.
 A project whose first listing is still running after 10 seconds is refused
 then, rather than at the 25-second deadline; the deadline can still expire,
-during the listing or after it, with `DISCOVERY_EXPIRED`. These refusals return
-`DISCOVERY_ENTRY_LIMIT`, name the top-level folder holding the most entries
-listed so far, and suggest a `.gdignore` for folders without game resources.
+during the listing or after it, with `DISCOVERY_EXPIRED`. The two entry limits
+and the slow first listing return `DISCOVERY_ENTRY_LIMIT`, name the top-level
+folder (or the project root) holding the most entries listed so far, and
+suggest a `.gdignore` for folders without game resources.
 Larger scripts and text resources that name no affected file do not count
 toward those byte limits.
 

@@ -1027,7 +1027,7 @@ static func _uid_state(target: String, uid: int) -> Dictionary:
 
 
 static func _uid_unknown_message(state: Dictionary) -> String:
-	return "The editor has no record of UID %s for %s; run filesystem_manage(op=\"scan\") and retry" % [state.uid, state.target]
+	return "The editor has no record of UID %s for %s; run filesystem_manage(op=\"scan\") and retry, and restart the editor if it persists" % [state.uid, state.target]
 
 
 static func _uid_elsewhere_message(state: Dictionary) -> String:
