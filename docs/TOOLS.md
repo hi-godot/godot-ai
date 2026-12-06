@@ -535,7 +535,9 @@ removal is refused. None of these operations participates in editor undo.
 Call directly rather than through `batch_execute`. Directory mutations return
 `scan_required=true`; follow with `filesystem_manage(op="scan")` to refresh the
 editor tree. Discovery yields between bounded work units and refuses operations
-exceeding 10,000 project entries, 256 affected resources, 256 KiB per inspected
+exceeding 10,000 folders, scripts, scenes, resources and affected files (assets
+and sidecars elsewhere do not count), 100,000 project entries of any kind, 256
+affected resources, 256 KiB per inspected
 target/small-owner file or 64 MiB of inspected bytes, including revalidation.
 
 Required fixups never fail silently: errors include `data.outcome` (`unchanged`,

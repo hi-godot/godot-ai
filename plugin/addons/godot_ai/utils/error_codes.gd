@@ -45,7 +45,8 @@ const DISCOVERY_SUB_EXPIRED := "DISCOVERY_EXPIRED"
 ## Local to the job: a cancelled job's result is never delivered, so this
 ## never reaches the caller or telemetry.
 const DISCOVERY_SUB_CANCELLED := "DISCOVERY_CANCELLED"
-## The project walk passed MAX_ENTRIES.
+## The project walk passed MAX_ENTRIES (folders, owner-extension files and the
+## mutation's members) or MAX_WALKED_ENTRIES (every entry).
 const DISCOVERY_SUB_ENTRY_LIMIT := "DISCOVERY_ENTRY_LIMIT"
 ## Owner bytes read across the pass passed MAX_TOTAL_BYTES.
 const DISCOVERY_SUB_BYTE_LIMIT := "DISCOVERY_BYTE_LIMIT"

@@ -6,7 +6,13 @@ const ScriptWork := preload("res://addons/godot_ai/utils/script_work.gd")
 const PLUGIN_TREE := "res://addons/godot_ai"
 const SIDECARS := [".uid", ".import"]
 const OWNER_EXTENSIONS := ["gd", "cs", "gdshader", "gdshaderinc", "tscn", "tres", "scn", "res"]
+## Folders, owner-extension files and the mutation's own members: what the
+## owner scan, the member reads and the directory census work from.
 const MAX_ENTRIES := 10000
+## Every entry the walk lists, including assets and their `.import`/`.uid`
+## sidecars. Those are only listed and link-checked, so the bound is on the
+## census the walk keeps in memory; the deadline bounds its time (#1120).
+const MAX_WALKED_ENTRIES := 100000
 const MAX_FILE_BYTES := 256 * 1024
 const MAX_TOTAL_BYTES := 64 * 1024 * 1024
 const MAX_TARGETS := 256
@@ -32,6 +38,9 @@ var _bytes := 0
 var _directories: Dictionary = {}
 var _fingerprints: Dictionary = {}
 var _large_owners: Dictionary = {}
+## Instance copies of the two entry limits so a test can lower them.
+var _entry_limit := MAX_ENTRIES
+var _walk_limit := MAX_WALKED_ENTRIES
 var _anchors: Array[String] = []
 var _fault := ""
 var _fault_code := ""
@@ -263,6 +272,8 @@ static func _frame_budget(gap_usec: int) -> int:
 func _collect_tree(root: String, files: Array[String]) -> bool:
 	var pending: Array[String] = [root]
 	var count := 0
+	var walked := 0
+	var per_folder: Dictionary = {}
 	while not pending.is_empty():
 		var path: String = pending.pop_back()
 		var dir := DirAccess.open(path)
@@ -293,9 +304,17 @@ func _collect_tree(root: String, files: Array[String]) -> bool:
 						pending.append(child)
 					else:
 						files.append(child)
-					count += 1
-					if count > MAX_ENTRIES:
-						_discovery_fault("Project discovery exceeds %d entries; nothing changed. Hidden folders and folders holding a .gdignore are not scanned" % MAX_ENTRIES, Errors.DISCOVERY_SUB_ENTRY_LIMIT)
+					walked += 1
+					var top := child.trim_prefix("res://").get_slice("/", 0)
+					per_folder[top] = int(per_folder.get(top, 0)) + 1
+					# An asset or sidecar outside the mutation is listed for the
+					# census and the link check but holds no owner, so it does
+					# not use up the discovery limit.
+					if skipped or dir.current_is_dir() or child.get_extension().to_lower() in OWNER_EXTENSIONS or _anchored(child):
+						count += 1
+					if count > _entry_limit or walked > _walk_limit:
+						var limit := "%d folders, scripts, scenes and resources" % _entry_limit if count > _entry_limit else "%d entries" % _walk_limit
+						_discovery_fault("Project discovery exceeds %s; nothing changed. Most entries are under res://%s. Hidden folders and folders holding a .gdignore are not scanned" % [limit, _largest(per_folder)], Errors.DISCOVERY_SUB_ENTRY_LIMIT)
 						dir.list_dir_end()
 						return false
 			if not await _yield_if_needed():
@@ -306,6 +325,28 @@ func _collect_tree(root: String, files: Array[String]) -> bool:
 		entries.sort()
 		_directories[path] = entries
 	return true
+
+
+## True for a mutation path, its sidecars and anything beneath it. Matched
+## without regard to case, like `_scanned`; the looser match only counts more.
+func _anchored(path: String) -> bool:
+	var lowered := path.to_lower()
+	for anchor: String in _anchors:
+		var base := anchor.to_lower()
+		if lowered == base or lowered.begins_with(base + "/"):
+			return true
+		for suffix: String in SIDECARS:
+			if lowered == base + suffix:
+				return true
+	return false
+
+
+static func _largest(counts: Dictionary) -> String:
+	var name := ""
+	for key: String in counts:
+		if name.is_empty() or int(counts[key]) > int(counts[name]):
+			name = key
+	return name
 
 
 ## Godot's EditorFileSystem neither imports nor tracks anything inside a hidden
