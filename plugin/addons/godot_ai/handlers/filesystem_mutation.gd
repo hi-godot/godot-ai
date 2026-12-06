@@ -9,6 +9,24 @@ const OWNER_EXTENSIONS := ["gd", "cs", "gdshader", "gdshaderinc", "tscn", "tres"
 const MAX_ENTRIES := 10000
 const MAX_FILE_BYTES := 256 * 1024
 const MAX_TOTAL_BYTES := 64 * 1024 * 1024
+## An oversized script or text resource is streamed in pieces this large and
+## searched for the targets' names, so it is never held whole (#1120).
+const STREAM_CHUNK_BYTES := 64 * 1024
+## A streamed owner must have been written at least this long ago. The last
+## recheck before the disk effect compares size and modified time, and a
+## rewrite that keeps the size is invisible to it only when it lands in the
+## same modified-time unit as the file's previous write. Modified times are
+## whole seconds (two on FAT), so an ordinary save of an owner older than this
+## moves its modified time. A writer that restores the modified time is still
+## not seen; no file is locked (docs/TOOLS.md).
+const STREAM_SETTLE_SEC := 3
+## Bytes whose `String.to_lower()` form is ASCII: U+212A KELVIN SIGN -> "k" and
+## U+0130 -> "i". The full matcher lowercases the owner, so such a character
+## could complete a name the ASCII comparison below would miss. Their UTF-8
+## bytes, as the Latin-1 text the stream decodes to; either one fails closed.
+## They are looked for before that text is lowercased, which would turn the
+## second entry's first character into another one.
+const STREAM_AMBIGUOUS := ["\u00e2\u0084\u00aa", "\u00c4\u00b0"]
 const MAX_TARGETS := 256
 ## Container magic Godot writes for a compressed binary resource.
 const COMPRESSED_MAGIC := "RSCC"
@@ -32,6 +50,7 @@ var _bytes := 0
 var _directories: Dictionary = {}
 var _fingerprints: Dictionary = {}
 var _large_owners: Dictionary = {}
+var _streamed_owners: Dictionary = {}
 var _anchors: Array[String] = []
 var _fault := ""
 var _fault_code := ""
@@ -83,6 +102,7 @@ func run(params: Dictionary, operation: String, active: Callable = Callable()) -
 	_directories.clear()
 	_fingerprints.clear()
 	_large_owners.clear()
+	_streamed_owners.clear()
 	_anchors.clear()
 	_fault = ""
 	_fault_code = ""
@@ -166,9 +186,12 @@ func _run(params: Dictionary, operation: String) -> Dictionary:
 			# owners, but not for scripts or text resources: those can refer to a
 			# target in ordinary strings the graph does not report. Fail closed.
 			if extension not in ["res", "scn"]:
-				_discovery_fault("Cannot safely read owner %s (exceeds %d bytes)" % [path, MAX_FILE_BYTES], Errors.DISCOVERY_SUB_OWNER_TOO_LARGE)
-				return _fault_result()
-			hits = await _large_owner_references(path, targets)
+				# An owner that names no target cannot refer to one, so it need
+				# not block the mutation (#1120). One that does is still refused.
+				if not await _large_text_owner_is_unrelated(path, targets):
+					return _fault_result()
+			else:
+				hits = await _large_owner_references(path, targets)
 		else:
 			var content: Variant = await _read_bounded(path)
 			if content == null:
@@ -415,6 +438,98 @@ func _large_owner_references(path: String, targets: Dictionary) -> Array[Diction
 	return hits
 
 
+## The lowercase ASCII strings one of which every reference `_references` can
+## report must contain: a target's file name (an absolute or relative path
+## literal ends in it) or its `uid://` text. Empty when a name is not ASCII,
+## because the stream compares bytes and cannot fold other letters' case.
+func _stream_needles(targets: Dictionary) -> PackedStringArray:
+	var needles: Dictionary = {}
+	for target: String in targets:
+		var name := target.get_file().to_lower()
+		if name.is_empty() or name.to_utf8_buffer().size() != name.length():
+			return PackedStringArray()
+		needles[name] = true
+		var uid: int = targets[target].uid
+		if uid != ResourceUID.INVALID_ID:
+			needles[ResourceUID.id_to_text(uid).to_lower()] = true
+	return PackedStringArray(needles.keys())
+
+
+## True when an owner over MAX_FILE_BYTES provably names no target, read in
+## STREAM_CHUNK_BYTES pieces. False with a fault otherwise: the owner names a
+## target (or might), it cannot be read, or the request stopped.
+func _large_text_owner_is_unrelated(path: String, targets: Dictionary) -> bool:
+	var too_large := "Cannot safely read owner %s (exceeds %d bytes)" % [path, MAX_FILE_BYTES]
+	var may_refer := "Cannot safely read owner %s (exceeds %d bytes and may refer to the target)" % [path, MAX_FILE_BYTES]
+	var needles := _stream_needles(targets)
+	if needles.is_empty():
+		_discovery_fault(too_large, Errors.DISCOVERY_SUB_OWNER_TOO_LARGE)
+		return false
+	var keep := 2
+	for needle in needles:
+		keep = maxi(keep, needle.length() - 1)
+	var modified := FileAccess.get_modified_time(path)
+	if Time.get_unix_time_from_system() - modified < STREAM_SETTLE_SEC:
+		_discovery_fault("Owner %s was written moments ago; retry in a few seconds" % path, Errors.DISCOVERY_SUB_CHANGED)
+		return false
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		_discovery_fault("Cannot safely read owner %s (unreadable)" % path, Errors.DISCOVERY_SUB_OWNER_UNREADABLE)
+		return false
+	var length := file.get_length()
+	var digest := HashingContext.new()
+	digest.start(HashingContext.HASH_SHA256)
+	var cleared := await _stream_names_no_target(file, length, needles, keep, digest)
+	# Close before returning on every path: the caller's continuation can run
+	# before this frame is released, and Windows refuses to replace or move a
+	# file that still has an open handle.
+	file.close()
+	if not cleared:
+		if _fault.is_empty():
+			_discovery_fault(may_refer, Errors.DISCOVERY_SUB_OWNER_TOO_LARGE)
+		return false
+	# Rechecked by `_large_owners_unchanged`: by content, then by size and
+	# modified time once nothing can suspend before the disk effect.
+	_streamed_owners[path] = {"modified": modified, "size": length, "digest": digest.finish()}
+	return true
+
+
+## False when a piece names a target or might, with no fault, and when the read
+## fails or the request stops, with that fault recorded.
+func _stream_names_no_target(file: FileAccess, length: int, needles: PackedStringArray, keep: int, digest: HashingContext) -> bool:
+	var tail := ""
+	var raw_tail := ""
+	while file.get_position() < length:
+		var part := file.get_buffer(mini(STREAM_CHUNK_BYTES, length - file.get_position()))
+		if part.is_empty():
+			_discovery_fault("Short read while inspecting %s" % file.get_path(), Errors.DISCOVERY_SUB_OWNER_UNREADABLE)
+			return false
+		# Latin-1 keeps every ASCII byte in place, so a piece boundary inside a
+		# multi-byte character cannot hide or invent an ASCII match. A NUL would
+		# end the decoded text early; no script or text resource contains one.
+		if part.find(0) >= 0:
+			return false
+		digest.update(part)
+		var decoded := part.get_string_from_ascii()
+		var raw := raw_tail + decoded
+		for ambiguous: String in STREAM_AMBIGUOUS:
+			if raw.contains(ambiguous):
+				return false
+		raw_tail = raw.right(2)
+		var text := tail + decoded.to_lower()
+		var checked := 0
+		for needle in needles:
+			if text.contains(needle):
+				return false
+			checked += 1
+			if checked % 32 == 0 and not await _yield_if_needed():
+				return false
+		tail = text.right(keep)
+		if not await _yield_if_needed():
+			return false
+	return true
+
+
 func _binary_references(path: String, bytes: PackedByteArray, targets: Dictionary) -> Array[Dictionary]:
 	var hits: Array[Dictionary] = []
 	var payload: Variant = _binary_scan_bytes(path, bytes)
@@ -633,7 +748,45 @@ func _large_owners_unchanged() -> bool:
 			if _fault.is_empty():
 				_discovery_fault("Owner changed during discovery: %s" % path, Errors.DISCOVERY_SUB_CHANGED)
 			return false
+	# No file is locked, here or for any other owner, so revalidation catches
+	# most saves made while discovery runs but not all: one can land after an
+	# owner's re-read, restore a modified time, or race the disk effect
+	# (docs/TOOLS.md).
+	# Streamed owners: compare content first, which yields, then size and
+	# modified time in one pass with no suspension. A save that lands during a
+	# yield above would otherwise go unseen, and nothing suspends between this
+	# pass and the disk effect.
+	for path: String in _streamed_owners:
+		if not await _streamed_owner_content_unchanged(path, _streamed_owners[path]):
+			if _fault.is_empty():
+				_discovery_fault("Owner changed during discovery: %s" % path, Errors.DISCOVERY_SUB_CHANGED)
+			return false
+	for path: String in _streamed_owners:
+		var original: Dictionary = _streamed_owners[path]
+		var size := _file_length(path) if FileAccess.file_exists(path) else -1
+		if size != int(original.size) or FileAccess.get_modified_time(path) != int(original.modified):
+			if _fault.is_empty():
+				_discovery_fault("Owner changed during discovery: %s" % path, Errors.DISCOVERY_SUB_CHANGED)
+			return false
 	return true
+
+
+## Reads a streamed owner again in pieces and compares its SHA-256, so a
+## rewrite made between the scan and this read is seen even if it keeps the
+## size and the modified second. A write to a piece this read has already
+## passed is not.
+func _streamed_owner_content_unchanged(path: String, original: Dictionary) -> bool:
+	if not FileAccess.file_exists(path):
+		return false
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return false
+	var length := file.get_length()
+	var digest := HashingContext.new()
+	digest.start(HashingContext.HASH_SHA256)
+	var read := length == int(original.size) and await _stream_names_no_target(file, length, PackedStringArray(), 2, digest)
+	file.close()
+	return read and digest.finish() == original.digest
 
 
 func _large_owner_unchanged(path: String, original: Dictionary) -> bool:
