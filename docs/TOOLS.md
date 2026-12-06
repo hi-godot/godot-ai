@@ -492,7 +492,17 @@ checked through Godot's resource dependency records, and those whose payload
 is at most 256 KiB, after expanding a compressed container, are also scanned
 for exact serialized path/UID bytes. Serialized strings in larger binary
 owners that are not engine dependencies remain outside static discovery, like
-computed runtime paths. Unreadable
+computed runtime paths. A script or text resource over 256 KiB is searched in
+pieces for each affected file's name and `uid://` text; one that contains
+neither is skipped, and one that contains either (or an affected name that is
+not ASCII) refuses the operation with `DISCOVERY_OWNER_TOO_LARGE`. Such a file
+written within the last three seconds returns `DISCOVERY_CHANGED`; retry.
+Discovery does not lock files. It re-reads the files it inspected before the
+change, which catches most saves made while it runs, but it can miss one
+that lands after a file's re-read or at the instant of the change. Only the
+oversized scripts and text resources above get a last size and modified-time
+check with nothing in between, and that check cannot see a write that
+restores the modified time. Unreadable
 metadata, discovery deadline/cancellation, discovery budgets, a link met in
 the project walk, entries changing during discovery and a UID the cache does
 not resolve return `FILESYSTEM_DISCOVERY_FAILED`, with `data.sub_code` naming
@@ -541,8 +551,17 @@ removal is refused. None of these operations participates in editor undo.
 Call directly rather than through `batch_execute`. Directory mutations return
 `scan_required=true`; follow with `filesystem_manage(op="scan")` to refresh the
 editor tree. Discovery yields between bounded work units and refuses operations
-exceeding 10,000 project entries, 256 affected resources, 256 KiB per inspected
+exceeding 10,000 folders, scripts, scenes, resources and affected files (assets
+and sidecars elsewhere do not count), 50,000 project entries of any kind, 256
+affected resources, 256 KiB per inspected
 target/small-owner file or 64 MiB of inspected bytes, including revalidation.
+A project whose first listing is still running after 10 seconds is refused
+then, rather than at the 25-second deadline; the deadline can still expire,
+during the listing or after it, with `DISCOVERY_EXPIRED`. These refusals return
+`DISCOVERY_ENTRY_LIMIT`, name the top-level folder holding the most entries
+listed so far, and suggest a `.gdignore` for folders without game resources.
+Larger scripts and text resources that name no affected file do not count
+toward those byte limits.
 
 Required fixups never fail silently: errors include `data.outcome` (`unchanged`,
 `rolled_back` or `partial`) and actual affected/unrestored paths. A partial result
