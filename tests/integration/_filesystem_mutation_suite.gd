@@ -825,6 +825,99 @@ func test_mutation_large_text_owner_fails_closed() -> void:
 	_mutation_cleanup()
 
 
+## Writes an oversized script whose text is `lead`, then `padding` bytes of
+## comment filler, then `body`, then enough filler to pass MAX_FILE_BYTES.
+func _mutation_large_owner(path: String, lead: String, padding: int, body: String) -> void:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	assert_true(file != null, "large text owner fixture must open")
+	if file == null:
+		return
+	file.store_string(lead)
+	var filler := "#".repeat(padding - 1) + "\n" if padding > 0 else ""
+	file.store_string(filler)
+	file.store_string(body)
+	for _index in 30000:
+		file.store_string("# padding for the oversized-owner branch\n")
+	file.close()
+	EditorInterface.get_resource_filesystem().update_file(path)
+
+
+func _mutation_drop_owner(owner: String) -> void:
+	for path in [owner, owner + ".uid"]:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)
+	EditorInterface.get_resource_filesystem().update_file(owner)
+	_mutation_cleanup()
+
+
+## #1120: one oversized script or text resource anywhere in the project used to
+## refuse every move, rename and remove, related or not.
+func test_mutation_large_unrelated_text_owner_allows_move() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "keep")
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\nconst Other = \"res://other.txt\"\n", 0, "")
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_has_key(result, "data", str(result))
+	assert_eq(FileAccess.get_file_as_string(destination), "keep")
+	assert_false(FileAccess.file_exists(source))
+	_mutation_drop_owner(owner)
+
+
+func test_mutation_large_text_owner_name_across_pieces_fails_closed() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "keep")
+	# The quoted name starts a few bytes before the first piece ends, in mixed
+	# case, so only the carried-over tail can complete the match.
+	var body := "const Target = \"%s\"\n" % source.to_upper().replace("RES://", "res://")
+	var lead := "@tool\nextends RefCounted\n"
+	var name_at := lead.length() + body.find(source.get_file().to_upper())
+	_mutation_large_owner(owner, lead, Mutation.STREAM_CHUNK_BYTES - name_at - 5, body)
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_true(FileAccess.file_exists(source), "a split name must still preserve source")
+	assert_false(FileAccess.file_exists(destination))
+	_mutation_drop_owner(owner)
+
+
+func test_mutation_large_text_owner_uid_reference_fails_closed() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".gd"
+	var destination := MUTATION_ROOT + "_moved.gd"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "extends RefCounted\n")
+	EditorInterface.get_resource_filesystem().update_file(source)
+	var uid := ResourceLoader.get_resource_uid(source)
+	assert_true(uid != ResourceUID.INVALID_ID, "fixture script must have a UID")
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "const Target = preload(\"%s\")\n" % ResourceUID.id_to_text(uid))
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_true(FileAccess.file_exists(source), "a UID reference must still preserve source")
+	_mutation_drop_owner(owner)
+
+
+func test_mutation_large_text_owner_non_ascii_target_fails_closed() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + "_\u00e9.txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "keep")
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "")
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_true(FileAccess.file_exists(source), "an unfoldable name must still preserve source")
+	DirAccess.remove_absolute(source)
+	_mutation_drop_owner(owner)
+
+
 func test_mutation_gdignore_folder_is_not_scanned_for_owners() -> void:
 	_mutation_cleanup()
 	var source := MUTATION_ROOT + ".gd"

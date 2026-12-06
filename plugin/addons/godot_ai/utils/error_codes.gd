@@ -49,7 +49,8 @@ const DISCOVERY_SUB_CANCELLED := "DISCOVERY_CANCELLED"
 const DISCOVERY_SUB_ENTRY_LIMIT := "DISCOVERY_ENTRY_LIMIT"
 ## Owner bytes read across the pass passed MAX_TOTAL_BYTES.
 const DISCOVERY_SUB_BYTE_LIMIT := "DISCOVERY_BYTE_LIMIT"
-## A script or text-resource owner is larger than MAX_FILE_BYTES.
+## A script or text-resource owner is larger than MAX_FILE_BYTES and names a
+## target (or a target's name is not ASCII, so the owner could not be cleared).
 const DISCOVERY_SUB_OWNER_TOO_LARGE := "DISCOVERY_OWNER_TOO_LARGE"
 ## A project directory could not be opened or listed.
 const DISCOVERY_SUB_DIRECTORY_UNREADABLE := "DISCOVERY_DIRECTORY_UNREADABLE"
