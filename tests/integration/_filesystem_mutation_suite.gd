@@ -465,6 +465,117 @@ func test_mutation_large_tree_yields_and_cancels_before_disk_effects() -> void:
 	_mutation_cleanup()
 
 
+func _mutation_many(folder: String, count: int, extension: String) -> void:
+	assert_eq(DirAccess.make_dir_absolute(folder), OK)
+	for index in count:
+		_mutation_write(folder.path_join("entry_%03d.%s" % [index, extension]), "fixture")
+
+
+func _mutation_drop_many(folder: String, count: int, extension: String) -> void:
+	for index in count:
+		DirAccess.remove_absolute(folder.path_join("entry_%03d.%s" % [index, extension]))
+	DirAccess.remove_absolute(folder)
+	_mutation_cleanup()
+
+
+## #1120: assets and sidecars outside the mutation hold no owner, so they do
+## not use up the discovery limit.
+func test_mutation_unrelated_assets_do_not_count_toward_entry_limit() -> void:
+	_mutation_cleanup()
+	var folder := MUTATION_ROOT + "_many"
+	_mutation_many(folder, 60, "txt")
+	var source := MUTATION_ROOT + ".txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	_mutation_write(source, "keep")
+	var mutation := Mutation.new()
+	mutation._entry_limit = 40
+	var result: Dictionary = await mutation.run({"path": source, "new_path": destination}, "move")
+	assert_has_key(result, "data", str(result))
+	assert_eq(FileAccess.get_file_as_string(destination), "keep")
+	_mutation_drop_many(folder, 60, "txt")
+
+
+func test_mutation_owner_files_count_toward_entry_limit() -> void:
+	_mutation_cleanup()
+	var folder := MUTATION_ROOT + "_many"
+	_mutation_many(folder, 60, "tres")
+	var source := MUTATION_ROOT + ".txt"
+	_mutation_write(source, "keep")
+	var mutation := Mutation.new()
+	mutation._entry_limit = 40
+	var result: Dictionary = await mutation.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_ENTRY_LIMIT")
+	assert_contains(result.error.message, "Most entries seen so far are under res://tests")
+	assert_contains(result.error.message, ".gdignore")
+	assert_eq(FileAccess.get_file_as_string(source), "keep")
+	_mutation_drop_many(folder, 60, "tres")
+
+
+func test_mutation_members_count_toward_entry_limit() -> void:
+	_mutation_cleanup()
+	var folder := MUTATION_ROOT + "_many"
+	_mutation_many(folder, 60, "txt")
+	var mutation := Mutation.new()
+	mutation._entry_limit = 40
+	var result: Dictionary = await mutation.run({"path": folder, "new_path": MUTATION_ROOT + "_many_moved"}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_ENTRY_LIMIT")
+	assert_true(DirAccess.dir_exists_absolute(folder), "a refused folder move must leave the folder")
+	_mutation_drop_many(folder, 60, "txt")
+
+
+func test_mutation_walk_limit_bounds_every_entry() -> void:
+	_mutation_cleanup()
+	var folder := MUTATION_ROOT + "_many"
+	_mutation_many(folder, 60, "txt")
+	var source := MUTATION_ROOT + ".txt"
+	_mutation_write(source, "keep")
+	var mutation := Mutation.new()
+	mutation._walk_limit = 40
+	var result: Dictionary = await mutation.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_ENTRY_LIMIT")
+	assert_contains(result.error.message, "40 entries")
+	assert_eq(FileAccess.get_file_as_string(source), "keep")
+	_mutation_drop_many(folder, 60, "txt")
+
+
+## A first walk that uses too much of the deadline cannot be repeated for
+## revalidation, so it refuses at once with what it found.
+func test_mutation_slow_first_walk_refuses_before_the_deadline() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	_mutation_write(source, "keep")
+	var mutation := Mutation.new()
+	mutation._walk_budget_msec = -1
+	var started := Time.get_ticks_msec()
+	var result: Dictionary = await mutation.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_ENTRY_LIMIT")
+	assert_contains(result.error.message, "too slow to list it again")
+	assert_contains(result.error.message, ".gdignore")
+	assert_true(Time.get_ticks_msec() - started < Mutation.DEADLINE_MSEC / 2, "the refusal must not wait for the deadline")
+	assert_eq(FileAccess.get_file_as_string(source), "keep")
+	_mutation_cleanup()
+
+
+## A file directly under res:// is counted for the root, so the refusal never
+## names a file as the folder holding most entries.
+func test_mutation_entry_limit_names_a_folder_not_a_root_file() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	_mutation_write(source, "keep")
+	var mutation := Mutation.new()
+	mutation._walk_limit = 1
+	var result: Dictionary = await mutation.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_ENTRY_LIMIT")
+	var named: String = result.error.message.get_slice("under res://", 1).get_slice(".", 0)
+	assert_true(named.is_empty() or DirAccess.dir_exists_absolute("res://" + named), "must name the root or a folder, got: " + named)
+	_mutation_cleanup()
+
+
 func test_mutation_root_relative_loader_owner_blocks_move() -> void:
 	_mutation_cleanup()
 	var basename := "_filesystem_" + "root_relative.gd"
