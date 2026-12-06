@@ -812,6 +812,7 @@ func test_mutation_large_text_owner_fails_closed() -> void:
 			file.store_string("# padding for the oversized-owner branch\n")
 		file.close()
 	EditorInterface.get_resource_filesystem().update_file(owner)
+	await _mutation_settle()
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_contains(result.error.message, "exceeds")
@@ -842,6 +843,11 @@ func _mutation_large_owner(path: String, lead: String, padding: int, body: Strin
 	EditorInterface.get_resource_filesystem().update_file(path)
 
 
+## A streamed owner must be older than STREAM_SETTLE_SEC to be scanned.
+func _mutation_settle() -> void:
+	await (Engine.get_main_loop() as SceneTree).create_timer(Mutation.STREAM_SETTLE_SEC + 1.2).timeout
+
+
 func _mutation_drop_owner(owner: String) -> void:
 	for path in [owner, owner + ".uid"]:
 		if FileAccess.file_exists(path):
@@ -859,6 +865,7 @@ func test_mutation_large_unrelated_text_owner_allows_move() -> void:
 	var owner := MUTATION_ROOT + "_large_text_owner.gd"
 	_mutation_write(source, "keep")
 	_mutation_large_owner(owner, "@tool\nextends RefCounted\nconst Other = \"res://other.txt\"\n", 0, "")
+	await _mutation_settle()
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_has_key(result, "data", str(result))
 	assert_eq(FileAccess.get_file_as_string(destination), "keep")
@@ -878,6 +885,7 @@ func test_mutation_large_text_owner_name_across_pieces_fails_closed() -> void:
 	var lead := "@tool\nextends RefCounted\n"
 	var name_at := lead.length() + body.find(source.get_file().to_upper())
 	_mutation_large_owner(owner, lead, Mutation.STREAM_CHUNK_BYTES - name_at - 5, body)
+	await _mutation_settle()
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
@@ -896,6 +904,7 @@ func test_mutation_large_text_owner_uid_reference_fails_closed() -> void:
 	var uid := ResourceLoader.get_resource_uid(source)
 	assert_true(uid != ResourceUID.INVALID_ID, "fixture script must have a UID")
 	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "const Target = preload(\"%s\")\n" % ResourceUID.id_to_text(uid))
+	await _mutation_settle()
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
@@ -912,10 +921,29 @@ func test_mutation_large_text_owner_dotted_capital_i_fails_closed() -> void:
 	var owner := MUTATION_ROOT + "_large_text_owner.gd"
 	_mutation_write(source, "keep")
 	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "const Label = \"\u0130stanbul\"\n")
+	await _mutation_settle()
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
 	assert_true(FileAccess.file_exists(source), "an unfoldable owner character must preserve source")
+	assert_false(FileAccess.file_exists(destination))
+	_mutation_drop_owner(owner)
+
+
+## An owner written moments ago could be rewritten at the same size within
+## the same modified-time second, which the last recheck cannot see.
+func test_mutation_large_text_owner_written_moments_ago_asks_for_retry() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "keep")
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "")
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_CHANGED")
+	assert_contains(result.error.message, "retry")
+	assert_true(FileAccess.file_exists(source), "a just-written owner must preserve source")
 	assert_false(FileAccess.file_exists(destination))
 	_mutation_drop_owner(owner)
 
@@ -935,6 +963,7 @@ func test_mutation_large_text_owner_rewritten_before_revalidation_fails_closed()
 	var owner := MUTATION_ROOT + "_large_text_owner.gd"
 	_mutation_write(source, "keep")
 	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "const A = 1\n")
+	await _mutation_settle()
 	var job := StreamedOwnerRace.new()
 	var invoked := [false]
 	job.before_revalidation = func() -> void:

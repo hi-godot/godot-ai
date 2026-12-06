@@ -495,7 +495,9 @@ owners that are not engine dependencies remain outside static discovery, like
 computed runtime paths. A script or text resource over 256 KiB is searched in
 pieces for each affected file's name and `uid://` text; one that contains
 neither is skipped, and one that contains either (or an affected name that is
-not ASCII) refuses the operation with `DISCOVERY_OWNER_TOO_LARGE`. Unreadable
+not ASCII) refuses the operation with `DISCOVERY_OWNER_TOO_LARGE`. Such a file
+written within the last three seconds returns `DISCOVERY_CHANGED`; retry.
+Unreadable
 metadata, discovery deadline/cancellation, discovery budgets, a link met in
 the project walk, entries changing during discovery and a UID the cache does
 not resolve return `FILESYSTEM_DISCOVERY_FAILED`, with `data.sub_code` naming

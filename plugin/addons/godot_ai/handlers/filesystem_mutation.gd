@@ -12,6 +12,13 @@ const MAX_TOTAL_BYTES := 64 * 1024 * 1024
 ## An oversized script or text resource is streamed in pieces this large and
 ## searched for the targets' names, so it is never held whole (#1120).
 const STREAM_CHUNK_BYTES := 64 * 1024
+## A streamed owner must have been written at least this long ago. The last
+## recheck before the disk effect compares size and modified time, and a
+## rewrite that keeps the size is invisible to it only when it lands in the
+## same modified-time unit as the file's previous write. Modified times are
+## whole seconds (two on FAT), so an owner older than this cannot be rewritten
+## during discovery without its modified time moving.
+const STREAM_SETTLE_SEC := 3
 ## Bytes whose `String.to_lower()` form is ASCII: U+212A KELVIN SIGN -> "k" and
 ## U+0130 -> "i". The full matcher lowercases the owner, so such a character
 ## could complete a name the ASCII comparison below would miss. Their UTF-8
@@ -460,12 +467,15 @@ func _large_text_owner_is_unrelated(path: String, targets: Dictionary) -> bool:
 	var keep := 2
 	for needle in needles:
 		keep = maxi(keep, needle.length() - 1)
+	var modified := FileAccess.get_modified_time(path)
+	if Time.get_unix_time_from_system() - modified < STREAM_SETTLE_SEC:
+		_discovery_fault("Owner %s was written moments ago; retry in a few seconds" % path, Errors.DISCOVERY_SUB_CHANGED)
+		return false
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		_discovery_fault("Cannot safely read owner %s (unreadable)" % path, Errors.DISCOVERY_SUB_OWNER_UNREADABLE)
 		return false
 	var length := file.get_length()
-	var modified := FileAccess.get_modified_time(path)
 	var digest := HashingContext.new()
 	digest.start(HashingContext.HASH_SHA256)
 	var cleared := await _stream_names_no_target(file, length, needles, keep, digest)
