@@ -16,8 +16,9 @@ const STREAM_CHUNK_BYTES := 64 * 1024
 ## recheck before the disk effect compares size and modified time, and a
 ## rewrite that keeps the size is invisible to it only when it lands in the
 ## same modified-time unit as the file's previous write. Modified times are
-## whole seconds (two on FAT), so an owner older than this cannot be rewritten
-## during discovery without its modified time moving.
+## whole seconds (two on FAT), so an ordinary save of an owner older than this
+## moves its modified time. A writer that restores the modified time is still
+## not seen; no file is locked (docs/TOOLS.md).
 const STREAM_SETTLE_SEC := 3
 ## Bytes whose `String.to_lower()` form is ASCII: U+212A KELVIN SIGN -> "k" and
 ## U+0130 -> "i". The full matcher lowercases the owner, so such a character
@@ -771,7 +772,9 @@ func _large_owners_unchanged() -> bool:
 
 
 ## Reads a streamed owner again in pieces and compares its SHA-256, so a
-## rewrite that keeps the size and the modified second is still seen.
+## rewrite made between the scan and this read is seen even if it keeps the
+## size and the modified second. A write to a piece this read has already
+## passed is not.
 func _streamed_owner_content_unchanged(path: String, original: Dictionary) -> bool:
 	if not FileAccess.file_exists(path):
 		return false
