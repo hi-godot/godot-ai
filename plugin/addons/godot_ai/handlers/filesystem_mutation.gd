@@ -747,6 +747,9 @@ func _large_owners_unchanged() -> bool:
 			if _fault.is_empty():
 				_discovery_fault("Owner changed during discovery: %s" % path, Errors.DISCOVERY_SUB_CHANGED)
 			return false
+	# No file is locked, here or for any other owner, so this guards against
+	# saves made while discovery runs, not against a process that restores a
+	# modified time or writes at the instant of the disk effect (docs/TOOLS.md).
 	# Streamed owners: compare content first, which yields, then size and
 	# modified time in one pass with no suspension. A save that lands during a
 	# yield above would otherwise go unseen, and nothing suspends between this

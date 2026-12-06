@@ -497,7 +497,11 @@ pieces for each affected file's name and `uid://` text; one that contains
 neither is skipped, and one that contains either (or an affected name that is
 not ASCII) refuses the operation with `DISCOVERY_OWNER_TOO_LARGE`. Such a file
 written within the last three seconds returns `DISCOVERY_CHANGED`; retry.
-Unreadable
+Discovery does not lock files. It re-reads what it inspected and compares
+size and modified time immediately before the change, which catches saves
+made while it runs; a process that writes at the instant of the change, or
+that restores a file's modified time after writing, is outside what it can
+see. Unreadable
 metadata, discovery deadline/cancellation, discovery budgets, a link met in
 the project walk, entries changing during discovery and a UID the cache does
 not resolve return `FILESYSTEM_DISCOVERY_FAILED`, with `data.sub_code` naming
