@@ -903,6 +903,53 @@ func test_mutation_large_text_owner_uid_reference_fails_closed() -> void:
 	_mutation_drop_owner(owner)
 
 
+## U+0130 lowercases to "i", so the full matcher would read "f\u0130le" as
+## "file". The piecewise scan cannot fold it and must refuse instead.
+func test_mutation_large_text_owner_dotted_capital_i_fails_closed() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "keep")
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "const Label = \"\u0130stanbul\"\n")
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_true(FileAccess.file_exists(source), "an unfoldable owner character must preserve source")
+	assert_false(FileAccess.file_exists(destination))
+	_mutation_drop_owner(owner)
+
+
+class StreamedOwnerRace:
+	extends "res://addons/godot_ai/handlers/filesystem_mutation.gd"
+	var before_revalidation: Callable
+	func _revalidate() -> bool:
+		before_revalidation.call()
+		return await super._revalidate()
+
+
+func test_mutation_large_text_owner_rewritten_before_revalidation_fails_closed() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "keep")
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "const A = 1\n")
+	var job := StreamedOwnerRace.new()
+	var invoked := [false]
+	job.before_revalidation = func() -> void:
+		invoked[0] = true
+		# Same length, different content.
+		_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "const B = 2\n")
+	var result: Dictionary = await job.run({"path": source, "new_path": destination}, "move")
+	assert_true(invoked[0], "the rewrite must happen after the scan cleared the owner")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_CHANGED")
+	assert_true(FileAccess.file_exists(source), "a rewritten owner must preserve source")
+	assert_false(FileAccess.file_exists(destination))
+	_mutation_drop_owner(owner)
+
+
 func test_mutation_large_text_owner_non_ascii_target_fails_closed() -> void:
 	_mutation_cleanup()
 	var source := MUTATION_ROOT + "_\u00e9.txt"

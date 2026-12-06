@@ -16,6 +16,8 @@ const STREAM_CHUNK_BYTES := 64 * 1024
 ## U+0130 -> "i". The full matcher lowercases the owner, so such a character
 ## could complete a name the ASCII comparison below would miss. Their UTF-8
 ## bytes, as the Latin-1 text the stream decodes to; either one fails closed.
+## They are looked for before that text is lowercased, which would turn the
+## second entry's first character into another one.
 const STREAM_AMBIGUOUS := ["\u00e2\u0084\u00aa", "\u00c4\u00b0"]
 const MAX_TARGETS := 256
 ## Container magic Godot writes for a compressed binary resource.
@@ -464,7 +466,9 @@ func _large_text_owner_is_unrelated(path: String, targets: Dictionary) -> bool:
 		return false
 	var length := file.get_length()
 	var modified := FileAccess.get_modified_time(path)
-	var cleared := await _stream_names_no_target(file, length, needles, keep)
+	var digest := HashingContext.new()
+	digest.start(HashingContext.HASH_SHA256)
+	var cleared := await _stream_names_no_target(file, length, needles, keep, digest)
 	# Close before returning on every path: the caller's continuation can run
 	# before this frame is released, and Windows refuses to replace or move a
 	# file that still has an open handle.
@@ -473,15 +477,17 @@ func _large_text_owner_is_unrelated(path: String, targets: Dictionary) -> bool:
 		if _fault.is_empty():
 			_discovery_fault(may_refer, Errors.DISCOVERY_SUB_OWNER_TOO_LARGE)
 		return false
-	# Rechecked by `_large_owners_unchanged` like an oversized binary owner.
-	_streamed_owners[path] = {"modified": modified, "size": length}
+	# Rechecked by `_large_owners_unchanged`: by content, then by size and
+	# modified time once nothing can suspend before the disk effect.
+	_streamed_owners[path] = {"modified": modified, "size": length, "digest": digest.finish()}
 	return true
 
 
 ## False when a piece names a target or might, with no fault, and when the read
 ## fails or the request stops, with that fault recorded.
-func _stream_names_no_target(file: FileAccess, length: int, needles: PackedStringArray, keep: int) -> bool:
+func _stream_names_no_target(file: FileAccess, length: int, needles: PackedStringArray, keep: int, digest: HashingContext) -> bool:
 	var tail := ""
+	var raw_tail := ""
 	while file.get_position() < length:
 		var part := file.get_buffer(mini(STREAM_CHUNK_BYTES, length - file.get_position()))
 		if part.is_empty():
@@ -492,10 +498,14 @@ func _stream_names_no_target(file: FileAccess, length: int, needles: PackedStrin
 		# end the decoded text early; no script or text resource contains one.
 		if part.find(0) >= 0:
 			return false
-		var text := tail + part.get_string_from_ascii().to_lower()
+		digest.update(part)
+		var decoded := part.get_string_from_ascii()
+		var raw := raw_tail + decoded
 		for ambiguous: String in STREAM_AMBIGUOUS:
-			if text.contains(ambiguous):
+			if raw.contains(ambiguous):
 				return false
+		raw_tail = raw.right(2)
+		var text := tail + decoded.to_lower()
 		var checked := 0
 		for needle in needles:
 			if text.contains(needle):
@@ -727,6 +737,15 @@ func _large_owners_unchanged() -> bool:
 			if _fault.is_empty():
 				_discovery_fault("Owner changed during discovery: %s" % path, Errors.DISCOVERY_SUB_CHANGED)
 			return false
+	# Streamed owners: compare content first, which yields, then size and
+	# modified time in one pass with no suspension. A save that lands during a
+	# yield above would otherwise go unseen, and nothing suspends between this
+	# pass and the disk effect.
+	for path: String in _streamed_owners:
+		if not await _streamed_owner_content_unchanged(path, _streamed_owners[path]):
+			if _fault.is_empty():
+				_discovery_fault("Owner changed during discovery: %s" % path, Errors.DISCOVERY_SUB_CHANGED)
+			return false
 	for path: String in _streamed_owners:
 		var original: Dictionary = _streamed_owners[path]
 		var size := _file_length(path) if FileAccess.file_exists(path) else -1
@@ -734,9 +753,23 @@ func _large_owners_unchanged() -> bool:
 			if _fault.is_empty():
 				_discovery_fault("Owner changed during discovery: %s" % path, Errors.DISCOVERY_SUB_CHANGED)
 			return false
-		if not await _yield_if_needed():
-			return false
 	return true
+
+
+## Reads a streamed owner again in pieces and compares its SHA-256, so a
+## rewrite that keeps the size and the modified second is still seen.
+func _streamed_owner_content_unchanged(path: String, original: Dictionary) -> bool:
+	if not FileAccess.file_exists(path):
+		return false
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return false
+	var length := file.get_length()
+	var digest := HashingContext.new()
+	digest.start(HashingContext.HASH_SHA256)
+	var read := length == int(original.size) and await _stream_names_no_target(file, length, PackedStringArray(), 2, digest)
+	file.close()
+	return read and digest.finish() == original.digest
 
 
 func _large_owner_unchanged(path: String, original: Dictionary) -> bool:
