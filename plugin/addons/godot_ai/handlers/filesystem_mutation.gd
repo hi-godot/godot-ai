@@ -51,6 +51,9 @@ var _walk_limit := MAX_WALKED_ENTRIES
 var _walk_budget_msec := WALK_BUDGET_MSEC
 ## The last walk's entry count and its entries per top-level folder.
 var _walked := 0
+## True during the first walk only; the revalidation walk has no time budget
+## of its own beyond the deadline.
+var _first_walk := false
 var _walk_folders: Dictionary = {}
 var _anchors: Array[String] = []
 var _fault := ""
@@ -151,11 +154,10 @@ func _run(params: Dictionary, operation: String) -> Dictionary:
 		return _fault_result()
 	_anchors.assign([source] if operation == "remove" else [source, destination])
 	var files: Array[String] = []
-	if not await _collect_tree("res://", files):
-		return _fault_result()
-	var walk_msec := Time.get_ticks_msec() - (_deadline - DEADLINE_MSEC)
-	if walk_msec > _walk_budget_msec:
-		_discovery_fault("Listing the project's %d entries took %.1f s, too long to verify again before the %d s limit; nothing changed. %s. %s" % [_walked, walk_msec / 1000.0, DEADLINE_MSEC / 1000, _most_entries(), TOO_LARGE_ADVICE], Errors.DISCOVERY_SUB_ENTRY_LIMIT)
+	_first_walk = true
+	var listed := await _collect_tree("res://", files)
+	_first_walk = false
+	if not listed:
 		return _fault_result()
 	if directory and not _directories.has(source):
 		return _unchanged("Source directory was excluded or has noncanonical casing; nothing changed", Errors.MUTATION_SUB_SOURCE_EXCLUDED)
@@ -335,6 +337,12 @@ func _collect_tree(root: String, files: Array[String]) -> bool:
 						dir.list_dir_end()
 						return false
 			if not await _yield_if_needed():
+				dir.list_dir_end()
+				return false
+			# Checked as the walk goes, so a project too large to list in the
+			# budget is refused then rather than when the listing ends.
+			if _first_walk and Time.get_ticks_msec() - (_deadline - DEADLINE_MSEC) > _walk_budget_msec:
+				_discovery_fault("Listing the project passed %.0f s after %d entries, too slow to list it again for verification before the %d s limit; nothing changed. %s. %s" % [_walk_budget_msec / 1000.0, _walked, DEADLINE_MSEC / 1000, _most_entries(), TOO_LARGE_ADVICE], Errors.DISCOVERY_SUB_ENTRY_LIMIT)
 				dir.list_dir_end()
 				return false
 			name = dir.get_next()

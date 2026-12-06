@@ -553,7 +553,7 @@ func test_mutation_slow_first_walk_refuses_before_the_deadline() -> void:
 	var result: Dictionary = await mutation.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_ENTRY_LIMIT")
-	assert_contains(result.error.message, "too long to verify again")
+	assert_contains(result.error.message, "too slow to list it again")
 	assert_contains(result.error.message, ".gdignore")
 	assert_true(Time.get_ticks_msec() - started < Mutation.DEADLINE_MSEC / 2, "the refusal must not wait for the deadline")
 	assert_eq(FileAccess.get_file_as_string(source), "keep")

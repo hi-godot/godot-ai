@@ -539,8 +539,9 @@ exceeding 10,000 folders, scripts, scenes, resources and affected files (assets
 and sidecars elsewhere do not count), 50,000 project entries of any kind, 256
 affected resources, 256 KiB per inspected
 target/small-owner file or 64 MiB of inspected bytes, including revalidation.
-A project whose first listing takes more than 10 seconds is refused then,
-rather than at the 25-second deadline. These refusals return
+A project whose first listing is still running after 10 seconds is refused
+then, rather than at the 25-second deadline; later stages can still end in
+`DISCOVERY_EXPIRED`. These refusals return
 `DISCOVERY_ENTRY_LIMIT`, name the top-level folder holding the most entries
 listed so far, and suggest a `.gdignore` for folders without game resources.
 
