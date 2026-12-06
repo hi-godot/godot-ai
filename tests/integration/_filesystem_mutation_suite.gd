@@ -358,6 +358,67 @@ func test_mutation_settings_added_after_revalidation_prevent_disk_effects() -> v
 	_mutation_cleanup()
 
 
+## #1120: the UID refusals say whether the editor has no record of the UID or
+## has it registered to another file, and name the UID, that file and the owner.
+func test_mutation_owner_uid_registered_elsewhere_names_the_other_file() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".gd"
+	var uid := _mutation_uid_script(source)
+	var owner := MUTATION_ROOT + "_owner.gd"
+	_mutation_write(owner, "extends RefCounted\nconst Target = preload(\"%s\")\n" % ResourceUID.id_to_text(uid))
+	ResourceUID.set_id(uid, owner)
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
+	ResourceUID.set_id(uid, source)
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_UID_UNRESOLVED")
+	assert_eq(result.error.data.uid, ResourceUID.id_to_text(uid))
+	assert_eq(result.error.data.target, source)
+	assert_eq(result.error.data.mapped_path, owner)
+	assert_eq(result.error.data.owner, owner)
+	assert_contains(result.error.message, owner)
+	assert_true(FileAccess.file_exists(source), "a UID registered elsewhere prevents any rename")
+	_mutation_cleanup()
+
+
+func test_mutation_owner_uid_unknown_to_the_editor_is_named() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".gd"
+	var uid := _mutation_uid_script(source)
+	var owner := MUTATION_ROOT + "_owner.gd"
+	_mutation_write(owner, "extends RefCounted\nconst Target = preload(\"%s\")\n" % ResourceUID.id_to_text(uid))
+	ResourceUID.remove_id(uid)
+	var read_back := ResourceLoader.get_resource_uid(source)
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
+	if not ResourceUID.has_id(uid):
+		ResourceUID.add_id(uid, source)
+	assert_eq(read_back, uid, "the file must still carry the UID the cache dropped")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_UID_UNKNOWN")
+	assert_eq(result.error.data.uid, ResourceUID.id_to_text(uid))
+	assert_eq(result.error.data.owner, owner)
+	assert_false(result.error.data.has("mapped_path"), "an unknown UID has no registered path")
+	assert_true(FileAccess.file_exists(source), "an unknown UID prevents any rename")
+	_mutation_cleanup()
+
+
+func test_mutation_unreferenced_uid_unknown_to_the_editor_is_named() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".gd"
+	var uid := _mutation_uid_script(source)
+	ResourceUID.remove_id(uid)
+	var read_back := ResourceLoader.get_resource_uid(source)
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
+	if not ResourceUID.has_id(uid):
+		ResourceUID.add_id(uid, source)
+	assert_eq(read_back, uid, "the file must still carry the UID the cache dropped")
+	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_UID_UNKNOWN")
+	assert_eq(result.error.data.uid, ResourceUID.id_to_text(uid))
+	assert_eq(result.error.data.target, source)
+	assert_true(FileAccess.file_exists(source), "an unknown UID prevents any rename")
+	_mutation_cleanup()
+
+
 func test_mutation_uid_remapped_after_revalidation_prevents_disk_effects() -> void:
 	_mutation_cleanup()
 	var source := MUTATION_ROOT + ".gd"
@@ -373,6 +434,9 @@ func test_mutation_uid_remapped_after_revalidation_prevents_disk_effects() -> vo
 	assert_true(invoked[0], "UID change must happen after yielding revalidation")
 	assert_is_error(result, "INVALID_PARAMS")
 	assert_eq(result.error.data.sub_code, "MUTATION_UID_NOT_AUTHORITATIVE")
+	assert_eq(result.error.data.uid, ResourceUID.id_to_text(uid))
+	assert_eq(result.error.data.target, source)
+	assert_eq(result.error.data.mapped_path, owner)
 	assert_true(FileAccess.file_exists(source), "late UID remap prevents any rename")
 	assert_false(FileAccess.file_exists(MUTATION_ROOT + "_moved.gd"))
 	assert_eq(ResourceUID.get_id_path(uid), owner, "refusal must not overwrite concurrent UID change")

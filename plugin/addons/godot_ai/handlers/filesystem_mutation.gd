@@ -36,6 +36,9 @@ var _anchors: Array[String] = []
 var _fault := ""
 var _fault_code := ""
 var _fault_sub_code := ""
+## Extra `error.data` for the recorded fault (#1120): which UID, where the
+## editor has it registered, and which owner uses it.
+var _fault_details: Dictionary = {}
 ## Why the last `_active()` check failed, so the fault reports what that check
 ## saw instead of re-reading the clock.
 var _stop_sub_code := ""
@@ -87,6 +90,7 @@ func run(params: Dictionary, operation: String, active: Callable = Callable()) -
 	_fault = ""
 	_fault_code = ""
 	_fault_sub_code = ""
+	_fault_details = {}
 	_stop_sub_code = ""
 	var result := await _run(params, operation)
 	_busy = false
@@ -439,7 +443,7 @@ func _binary_references(path: String, bytes: PackedByteArray, targets: Dictionar
 			hits.append({"path": target, "kind": "path", "via": "binary_resource"})
 		elif uses_uid:
 			if not ResourceUID.has_id(uid) or ResourceUID.get_id_path(uid) != target:
-				_discovery_fault("UID mapping is not authoritative for %s" % target, Errors.DISCOVERY_SUB_UID_UNRESOLVED)
+				_uid_fault(target, uid, path)
 				return hits
 			hits.append({"path": target, "kind": "uid"})
 	return hits
@@ -569,7 +573,7 @@ func _references(path: String, bytes: PackedByteArray, targets: Dictionary) -> A
 			uses_uid = true
 		if uses_uid:
 			if not ResourceUID.has_id(uid) or ResourceUID.get_id_path(uid) != target:
-				_discovery_fault("UID mapping is not authoritative for %s" % target, Errors.DISCOVERY_SUB_UID_UNRESOLVED)
+				_uid_fault(target, uid, path)
 				return hits
 			hits.append({"path": target, "kind": "uid"})
 	return hits
@@ -585,7 +589,10 @@ func _editor_state_guard(targets: Dictionary) -> Dictionary:
 	for target: String in targets:
 		var uid: int = targets[target].uid
 		if uid != ResourceUID.INVALID_ID and (not ResourceUID.has_id(uid) or ResourceUID.get_id_path(uid) != target):
-			return _unchanged("UID mapping is no longer authoritative for %s; nothing changed" % target, Errors.MUTATION_SUB_UID_NOT_AUTHORITATIVE)
+			var state := _uid_state(target, uid)
+			if not state.has("mapped_path"):
+				return _unchanged("%s; nothing changed" % _uid_unknown_message(state), Errors.MUTATION_SUB_UID_UNKNOWN, state)
+			return _unchanged("%s; nothing changed" % _uid_elsewhere_message(state), Errors.MUTATION_SUB_UID_NOT_AUTHORITATIVE, state)
 	return {}
 
 
@@ -777,7 +784,36 @@ static func _is_sidecar(path: String) -> bool:
 	return path.ends_with(".uid") or path.ends_with(".import")
 
 
+## What the editor's UID cache holds for a target's UID. `mapped_path` is
+## present only when the cache maps the UID, to a path other than the target.
+static func _uid_state(target: String, uid: int) -> Dictionary:
+	var state := {"target": target, "uid": ResourceUID.id_to_text(uid)}
+	if ResourceUID.has_id(uid):
+		state["mapped_path"] = ResourceUID.get_id_path(uid)
+	return state
+
+
+static func _uid_unknown_message(state: Dictionary) -> String:
+	return "The editor has no record of UID %s for %s; run filesystem_manage(op=\"scan\") and retry" % [state.uid, state.target]
+
+
+static func _uid_elsewhere_message(state: Dictionary) -> String:
+	return "UID %s of %s is registered to %s: two files share that UID, or the file was moved or renamed outside the editor" % [state.uid, state.target, state.mapped_path]
+
+
+## An owner refers to a target by a UID the cache does not map to it. The
+## sub-code says whether the cache has no entry or maps the UID elsewhere, and
+## `error.data` carries the UID, that other path and the owner (#1120).
+func _uid_fault(target: String, uid: int, owner: String) -> void:
+	var state := _uid_state(target, uid)
+	var unknown := not state.has("mapped_path")
+	var message := _uid_unknown_message(state) if unknown else _uid_elsewhere_message(state)
+	_discovery_fault("%s (referenced by %s)" % [message, owner], Errors.DISCOVERY_SUB_UID_UNKNOWN if unknown else Errors.DISCOVERY_SUB_UID_UNRESOLVED)
+	_fault_details = state.merged({"owner": owner})
+
+
 func _set_fault(message: String, code: String = "", sub_code: String = "") -> void:
+	_fault_details = {}
 	_fault = message
 	_fault_code = code
 	_fault_sub_code = sub_code
@@ -806,7 +842,7 @@ func _refusal_fault(message: String, sub_code: String) -> void:
 
 func _fault_result() -> Dictionary:
 	if _fault_code == Errors.FILESYSTEM_DISCOVERY_FAILED:
-		return _failure(_fault, "unchanged", {"sub_code": _fault_sub_code}, _fault_code)
+		return _failure(_fault, "unchanged", _fault_details.merged({"sub_code": _fault_sub_code}, true), _fault_code)
 	return _unchanged(_fault, _fault_sub_code)
 
 
