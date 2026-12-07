@@ -492,15 +492,29 @@ checked through Godot's resource dependency records, and those whose payload
 is at most 256 KiB, after expanding a compressed container, are also scanned
 for exact serialized path/UID bytes. Serialized strings in larger binary
 owners that are not engine dependencies remain outside static discovery, like
-computed runtime paths. Unreadable
+computed runtime paths. A script or text resource over 256 KiB is searched in
+pieces for each affected file's name and `uid://` text; one that contains
+neither is skipped, and one that contains either (or an affected name that is
+not ASCII) refuses the operation with `DISCOVERY_OWNER_TOO_LARGE`. Such a file
+written within the last three seconds returns `DISCOVERY_CHANGED`; retry.
+Discovery does not lock files. It re-reads the files it inspected before the
+change, which catches most saves made while it runs, but it can miss one
+that lands after a file's re-read or at the instant of the change. Only the
+oversized scripts and text resources above get a last size and modified-time
+check with nothing in between, and that check cannot see a write that
+restores the modified time. Unreadable
 metadata, discovery deadline/cancellation, discovery budgets, a link met in
 the project walk, entries changing during discovery and a UID the cache does
 not resolve return `FILESYSTEM_DISCOVERY_FAILED`, with `data.sub_code` naming
 which: `DISCOVERY_EXPIRED`, `DISCOVERY_CANCELLED`, `DISCOVERY_ENTRY_LIMIT`,
 `DISCOVERY_BYTE_LIMIT`, `DISCOVERY_OWNER_TOO_LARGE`,
 `DISCOVERY_DIRECTORY_UNREADABLE`, `DISCOVERY_OWNER_UNREADABLE`,
-`DISCOVERY_BINARY_UNREADABLE`, `DISCOVERY_LINKED_ENTRY`, `DISCOVERY_CHANGED`
-or `DISCOVERY_UID_UNRESOLVED`. A cancelled request's response is never
+`DISCOVERY_BINARY_UNREADABLE`, `DISCOVERY_LINKED_ENTRY`, `DISCOVERY_CHANGED`,
+`DISCOVERY_UID_UNRESOLVED` or `DISCOVERY_UID_UNKNOWN`. The two UID refusals
+also return `data.uid`, `data.target` and the referencing `data.owner`;
+`DISCOVERY_UID_UNRESOLVED` adds `data.mapped_path`, the file the editor has
+that UID registered to, and `DISCOVERY_UID_UNKNOWN` means the editor has no
+record of it. A cancelled request's response is never
 delivered, so callers do not see `DISCOVERY_CANCELLED`; it exists for the
 discovery job itself. Semantic refusals remain `INVALID_PARAMS`, with
 `data.sub_code` naming the refusal: `MUTATION_DIRECT_CALL_REQUIRED`,
@@ -511,7 +525,9 @@ discovery job itself. Semantic refusals remain `INVALID_PARAMS`, with
 `MUTATION_LINK_INSPECTION_UNAVAILABLE`, `MUTATION_SOURCE_EXCLUDED`,
 `MUTATION_TARGET_LIMIT`, `MUTATION_STILL_REFERENCED`,
 `MUTATION_DESTINATION_EXISTS`, `MUTATION_PROJECT_SETTING_REFERENCE`,
-`MUTATION_SCENE_OPEN` or `MUTATION_UID_NOT_AUTHORITATIVE`. A move blocked by
+`MUTATION_SCENE_OPEN`, `MUTATION_UID_NOT_AUTHORITATIVE` (with `data.uid`,
+`data.target` and `data.mapped_path`) or `MUTATION_UID_UNKNOWN` (with
+`data.uid` and `data.target`). A move blocked by
 a literal-path owner returns `MUTATION_PATH_REWRITE_<KIND>` for the first
 blocking reference, and each such entry in `referenced_by[].references` has a
 lowercase `via` naming the same kind: `ext_resource` (`ext_resource` header
@@ -535,8 +551,18 @@ removal is refused. None of these operations participates in editor undo.
 Call directly rather than through `batch_execute`. Directory mutations return
 `scan_required=true`; follow with `filesystem_manage(op="scan")` to refresh the
 editor tree. Discovery yields between bounded work units and refuses operations
-exceeding 10,000 project entries, 256 affected resources, 256 KiB per inspected
+exceeding 10,000 folders, scripts, scenes, resources and affected files (assets
+and sidecars elsewhere do not count), 50,000 project entries of any kind, 256
+affected resources, 256 KiB per inspected
 target/small-owner file or 64 MiB of inspected bytes, including revalidation.
+A project whose first listing is still running after 10 seconds is refused
+then, rather than at the 25-second deadline; the deadline can still expire,
+during the listing or after it, with `DISCOVERY_EXPIRED`. The two entry limits
+and the slow first listing return `DISCOVERY_ENTRY_LIMIT`, name the top-level
+folder (or the project root) holding the most entries listed so far, and
+suggest a `.gdignore` for folders without game resources.
+Larger scripts and text resources that name no affected file do not count
+toward those byte limits.
 
 Required fixups never fail silently: errors include `data.outcome` (`unchanged`,
 `rolled_back` or `partial`) and actual affected/unrestored paths. A partial result

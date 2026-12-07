@@ -397,6 +397,8 @@ func test_send_eval_without_active_session_replies_game_not_ready() -> void:
 	assert_eq(conn.captured.size(), 1, "exactly one deferred reply is sent")
 	assert_eq(conn.captured[0]["payload"]["error"]["code"], ErrorCodes.EVAL_GAME_NOT_READY,
 		"no active debugger session replies with EVAL_GAME_NOT_READY, not INTERNAL_ERROR")
+	assert_eq(conn.captured[0]["payload"]["error"]["data"]["sub_code"],
+		ErrorCodes.GAME_NOT_READY_SUB_SESSION_GONE)
 
 
 ## Records send_message() traffic so tests can prove the editor's Continue
@@ -664,6 +666,7 @@ func test_eval_timeout_replies_not_ready_when_game_in_break() -> void:
 		"a break-parked game replies EVAL_GAME_NOT_READY, not a phantom hang")
 	assert_contains(payload["error"]["message"], "debugger break",
 		"the break state is named in the message")
+	assert_eq(payload["error"]["data"]["sub_code"], ErrorCodes.GAME_NOT_READY_SUB_BREAK)
 	conn.free()
 
 
@@ -695,6 +698,7 @@ func test_eval_timeout_from_prior_run_replies_not_ready() -> void:
 	assert_eq(payload["error"]["code"], ErrorCodes.EVAL_GAME_NOT_READY,
 		"a prior-run timeout must not be attributed as a hang in the new game")
 	assert_contains(payload["error"]["message"], "game run changed")
+	assert_eq(payload["error"]["data"]["sub_code"], ErrorCodes.GAME_NOT_READY_SUB_RUN_CHANGED)
 	conn.free()
 
 

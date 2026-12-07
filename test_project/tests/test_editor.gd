@@ -1094,6 +1094,8 @@ func test_eval_probe_without_active_debugger_session_fails_fast() -> void:
 	assert_eq(conn.captured.size(), 1, "one deferred failure reply")
 	assert_eq(conn.captured[0].payload.error.code, ErrorCodes.EVAL_GAME_NOT_READY)
 	assert_contains(conn.captured[0].payload.error.message, "debugger session")
+	assert_eq(conn.captured[0].payload.error.data.sub_code,
+		ErrorCodes.GAME_NOT_READY_SUB_SESSION_GONE)
 	conn.free()
 
 
@@ -1117,6 +1119,7 @@ func test_eval_liveness_negative_response_fails_fast() -> void:
 	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
 	assert_contains(error.message, "backgrounded",
 		"the fast failure should preserve the existing recovery hint")
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_LOOP_STALLED)
 	conn.free()
 
 
@@ -1131,6 +1134,7 @@ func test_eval_liveness_timeout_fails_fast() -> void:
 	var error: Dictionary = conn.captured[0].payload.error
 	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
 	assert_contains(error.message, "250ms", "the message states the fast budget")
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_LIVENESS_TIMEOUT)
 	conn.free()
 
 
@@ -1152,6 +1156,7 @@ func test_eval_liveness_timeout_names_break_when_parked() -> void:
 	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
 	assert_contains(error.message, "debugger break",
 		"the break state is named in the message")
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_BREAK)
 	conn.free()
 
 
@@ -1179,7 +1184,72 @@ func test_eval_liveness_response_names_break_when_parked() -> void:
 	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
 	assert_contains(error.message, "debugger break",
 		"the break state is named in the message")
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_BREAK)
 	conn.free()
+
+
+func test_eval_liveness_timeout_from_prior_run_ignores_the_new_runs_break() -> void:
+	## A probe left pending by a replaced run must not be labelled with the
+	## replacement run's break state.
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	var rid := "rid-eval-probe-prior-run"
+	_mark_game_live(plugin)
+	plugin._pending[rid] = {
+		"kind": "eval_liveness", "connection": conn, "run_token": plugin._game_run_token,
+	}
+	plugin.begin_game_run()
+	plugin.note_debug_break(false, "Invalid call. Nonexistent function 'foo' in base 'Nil'.")
+	plugin._on_eval_liveness_timeout(rid)
+	assert_eq(conn.captured.size(), 1, "one deferred failure reply")
+	var error: Dictionary = conn.captured[0].payload.error
+	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_contains(error.message, "game run changed")
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_RUN_CHANGED)
+	conn.free()
+
+
+func test_eval_with_no_tracked_run_names_the_missing_run() -> void:
+	## The editor can report a playing scene while the plugin tracks no run.
+	## That reply is told apart from a run that ended while the eval waited.
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree == null:
+		skip("No SceneTree available")
+		return
+	var plugin := _RecordingEvalPlugin.new()
+	var conn := _StubConnection.new()
+	plugin._eval_ready_frame_waiter = func() -> void: pass
+
+	await plugin._wait_then_eval(
+		tree, "return 42", "rid-no-run", conn, 10.0, plugin._game_run_token
+	)
+	plugin._eval_ready_frame_waiter = Callable()
+
+	assert_true(plugin.dispatched.is_empty(), "nothing is dispatched without a run")
+	assert_eq(conn.captured.size(), 1, "one deferred failure reply")
+	var error: Dictionary = conn.captured[0].payload.error
+	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_NO_RUN)
+	conn.free()
+
+
+func test_explain_not_live_names_each_state_for_game_not_ready_only() -> void:
+	var plugin := McpDebuggerPlugin.new()
+	var expected := {
+		"not_live": ErrorCodes.GAME_NOT_READY_SUB_NOT_LIVE,
+		"break": ErrorCodes.GAME_NOT_READY_SUB_BREAK,
+		"no_helper": ErrorCodes.GAME_NOT_READY_SUB_NO_HELPER,
+		"launching": ErrorCodes.GAME_NOT_READY_SUB_LAUNCHING,
+		"stopped": ErrorCodes.GAME_NOT_READY_SUB_RUN_ENDED,
+	}
+	for state in expected:
+		var err := plugin._explain_not_live({"status": state}, ErrorCodes.EVAL_GAME_NOT_READY)
+		assert_eq(err.error.data.sub_code, expected[state], state)
+		var other := plugin._explain_not_live({"status": state}, ErrorCodes.INTERNAL_ERROR)
+		assert_false(other.error.data.has("sub_code"),
+			"other codes built from the same status carry no game-not-ready sub-code")
+	var unknown := plugin._explain_not_live({"status": "live"}, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_false(unknown.error.data.has("sub_code"), "an unmapped state stays a bare code")
 
 
 func test_eval_readiness_wait_stop_then_restart_does_not_cross_runs() -> void:
@@ -1214,6 +1284,8 @@ func test_eval_readiness_wait_stop_then_restart_does_not_cross_runs() -> void:
 		"ending the original run clears the tracked readiness wait")
 	assert_eq(conn.captured.size(), 1, "the stopped request receives one failure")
 	assert_eq(conn.captured[0].payload.error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_eq(conn.captured[0].payload.error.data.sub_code,
+		ErrorCodes.GAME_NOT_READY_SUB_RUN_ENDED)
 	conn.free()
 
 
@@ -1243,6 +1315,8 @@ func test_eval_liveness_response_from_prior_run_is_not_dispatched() -> void:
 	assert_false(plugin._pending.has(rid), "the stale liveness response is consumed")
 	assert_eq(conn.captured.size(), 1, "the stale request receives one failure")
 	assert_eq(conn.captured[0].payload.error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_eq(conn.captured[0].payload.error.data.sub_code,
+		ErrorCodes.GAME_NOT_READY_SUB_RUN_CHANGED)
 	conn.free()
 
 

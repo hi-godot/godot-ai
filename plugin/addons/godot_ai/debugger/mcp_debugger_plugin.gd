@@ -52,6 +52,15 @@ const GAME_READY_WAIT_SEC := 20.0
 ## before the eval still has the 3s grace to register; if it needs longer, the
 ## user gets a fast, clear "is it running?" rather than a 15s hang.
 const EVAL_READY_WAIT_SEC := 3.0
+## game_status state -> EVAL_GAME_NOT_READY sub-code, for replies built by
+## `_explain_not_live`. A state missing here replies without a sub-code.
+const NOT_LIVE_SUB_CODES := {
+	"not_live": ErrorCodes.GAME_NOT_READY_SUB_NOT_LIVE,
+	"break": ErrorCodes.GAME_NOT_READY_SUB_BREAK,
+	"no_helper": ErrorCodes.GAME_NOT_READY_SUB_NO_HELPER,
+	"launching": ErrorCodes.GAME_NOT_READY_SUB_LAUNCHING,
+	"stopped": ErrorCodes.GAME_NOT_READY_SUB_RUN_ENDED,
+}
 ## #859: once the helper has registered, confirm its game loop is still
 ## advancing before dispatching an eval. The helper replies synchronously from
 ## the debugger capture, so 250ms is ample while keeping not-ready failures
@@ -425,19 +434,20 @@ func _fail_pending_evals_not_ready(message: String) -> void:
 		var connection: McpConnection = pending.get("connection")
 		_clear_pending(str(request_id))
 		if connection != null and is_instance_valid(connection):
-			_send_error(connection, str(request_id), ErrorCodes.EVAL_GAME_NOT_READY, message)
+			_send_game_not_ready(connection, str(request_id),
+				ErrorCodes.GAME_NOT_READY_SUB_RUN_ENDED, message)
 
 
 func _is_current_game_run(run_token: int) -> bool:
 	return _game_run_active and _game_run_token == run_token
 
 
-func _fail_eval_not_ready(request_id: String, message: String) -> void:
+func _fail_eval_not_ready(request_id: String, sub_code: String, message: String) -> void:
 	var pending: Dictionary = _pending.get(request_id, {})
 	var connection: McpConnection = pending.get("connection")
 	_clear_pending(request_id)
 	if connection != null and is_instance_valid(connection):
-		_send_error(connection, request_id, ErrorCodes.EVAL_GAME_NOT_READY, message)
+		_send_game_not_ready(connection, request_id, sub_code, message)
 
 
 ## --- #645: boot-time debugger breaks ---------------------------------------
@@ -740,6 +750,8 @@ func _explain_not_live(status: Dictionary, code: String = ErrorCodes.INTERNAL_ER
 			message = "The game is not running. Start the project and retry the game-side tool."
 		_:
 			message = "The game-side tool could not confirm the game is live (status=%s). Check logs_read(source='editor', include_details=true) and retry." % state
+	if code == ErrorCodes.EVAL_GAME_NOT_READY and NOT_LIVE_SUB_CODES.has(state):
+		data["sub_code"] = NOT_LIVE_SUB_CODES[state]
 	var err := ErrorCodes.make(code, message)
 	var inner: Dictionary = err.get("error", {})
 	inner["data"] = data
@@ -1205,6 +1217,24 @@ func _send_error(connection: McpConnection, request_id: String, code: String, me
 	_send_error_response(connection, request_id, ErrorCodes.make(code, message))
 
 
+## Every EVAL_GAME_NOT_READY reply names its cause in `error.data.sub_code`,
+## so telemetry can tell a game parked at a break from one that stopped, is
+## still launching, or has a stalled main loop. The message is unchanged.
+func _send_game_not_ready(
+	connection: McpConnection, request_id: String, sub_code: String, message: String
+) -> void:
+	_send_error_response(connection, request_id, ErrorCodes.make_game_not_ready(sub_code, message))
+
+
+## Why a request's run is no longer the one it started against.
+func _run_gone_sub_code(run_token: int) -> String:
+	if not _game_run_active:
+		return ErrorCodes.GAME_NOT_READY_SUB_RUN_ENDED
+	if _game_run_token != run_token:
+		return ErrorCodes.GAME_NOT_READY_SUB_RUN_CHANGED
+	return ErrorCodes.GAME_NOT_READY_SUB_NOT_LIVE
+
+
 func _send_error_response(connection: McpConnection, request_id: String, err: Dictionary) -> void:
 	if connection == null or not is_instance_valid(connection):
 		return
@@ -1293,6 +1323,9 @@ func _settle_eval_ready(
 	## #500: eval uses EVAL_READY_WAIT_SEC (not the 20s GAME_READY_WAIT_SEC) so
 	## the not-ready path returns its actionable error before the 15s server-side
 	## command timeout fires an opaque TimeoutError. See EVAL_READY_WAIT_SEC.
+	## Read before the first await: a request that arrived with no tracked run
+	## is a different failure from a run that ended while the request waited.
+	var had_run := _game_run_active
 	_pending[request_id] = {
 		"session_id": _game_session_id,
 		"kind": "eval_ready_wait",
@@ -1324,6 +1357,7 @@ func _settle_eval_ready(
 		return
 	if not _is_current_game_run(run_token):
 		_fail_eval_not_ready(request_id,
+			_run_gone_sub_code(run_token) if had_run else ErrorCodes.GAME_NOT_READY_SUB_NO_RUN,
 			"The game run changed before game_eval could start — the game stopped or restarted. Retry against the current run.")
 		return
 	if not is_game_capture_ready():
@@ -1351,12 +1385,12 @@ func _probe_then_eval(
 	run_token: int,
 ) -> void:
 	if not _is_current_game_run(run_token) or not is_game_capture_ready():
-		_send_error(connection, request_id, ErrorCodes.EVAL_GAME_NOT_READY,
+		_send_game_not_ready(connection, request_id, _run_gone_sub_code(run_token),
 			"The game run changed before game_eval could be checked — the game stopped or restarted. Retry against the current run.")
 		return
 	var session: EditorDebuggerSession = _game_session()
 	if session == null:
-		_send_error(connection, request_id, ErrorCodes.EVAL_GAME_NOT_READY,
+		_send_game_not_ready(connection, request_id, ErrorCodes.GAME_NOT_READY_SUB_SESSION_GONE,
 			"Game-side capture registered but its debugger session is no longer active — the game likely just stopped or is restarting. Confirm it is running and retry.")
 		return
 
@@ -1386,6 +1420,12 @@ func _on_eval_liveness_timeout(request_id: String) -> void:
 	_clear_pending(request_id)
 	if connection == null or not is_instance_valid(connection):
 		return
+	## A probe left over from a replaced run says nothing about the current
+	## one, so it must not read the current run's break state.
+	if pending_entry.has("run_token") and int(pending_entry["run_token"]) != _game_run_token:
+		_send_game_not_ready(connection, request_id, ErrorCodes.GAME_NOT_READY_SUB_RUN_CHANGED,
+			"The game run changed while game_eval liveness was being checked — the game stopped or restarted. Retry against the current run.")
+		return
 	## A game parked in a debugger break can't answer the liveness probe —
 	## attribute the break (with its reason) instead of the generic
 	## "backgrounded or frozen" hint that sends the caller chasing the wrong fix.
@@ -1393,7 +1433,7 @@ func _on_eval_liveness_timeout(request_id: String) -> void:
 		_send_error_response(connection, request_id,
 			_explain_not_live(get_game_status(-1, EVAL_READY_WAIT_SEC), ErrorCodes.EVAL_GAME_NOT_READY))
 		return
-	_send_error(connection, request_id, ErrorCodes.EVAL_GAME_NOT_READY,
+	_send_game_not_ready(connection, request_id, ErrorCodes.GAME_NOT_READY_SUB_LIVENESS_TIMEOUT,
 		("The game helper did not answer the liveness probe within %.0fms — the game may be backgrounded, frozen, stopped, or restarting. Focus the game window (or relaunch it) and retry."
 			% (EVAL_LIVENESS_WAIT_SEC * 1000.0)))
 
@@ -1415,7 +1455,7 @@ func _on_eval_liveness_response(data: Array) -> void:
 	if connection == null or not is_instance_valid(connection):
 		return
 	if not _is_current_game_run(run_token) or not is_game_capture_ready():
-		_send_error(connection, request_id, ErrorCodes.EVAL_GAME_NOT_READY,
+		_send_game_not_ready(connection, request_id, _run_gone_sub_code(run_token),
 			"The game run changed while game_eval liveness was being checked — the game stopped or restarted. Retry against the current run.")
 		return
 	if not loop_live:
@@ -1425,7 +1465,7 @@ func _on_eval_liveness_response(data: Array) -> void:
 			_send_error_response(connection, request_id,
 				_explain_not_live(get_game_status(-1, EVAL_READY_WAIT_SEC), ErrorCodes.EVAL_GAME_NOT_READY))
 			return
-		_send_error(connection, request_id, ErrorCodes.EVAL_GAME_NOT_READY,
+		_send_game_not_ready(connection, request_id, ErrorCodes.GAME_NOT_READY_SUB_LOOP_STALLED,
 			"The game helper is registered but its main loop is not advancing — the game window may be backgrounded or the game may be frozen. Focus the game window (or relaunch it) and retry.")
 		return
 	var current_tree := Engine.get_main_loop() as SceneTree
@@ -1471,7 +1511,7 @@ func _send_eval(
 		## #518: capture reported ready but the debugger session is no longer live
 		## (the game just stopped / is restarting) — a not-ready race, so the same
 		## caller-actionable EVAL_GAME_NOT_READY rather than the opaque hang bucket.
-		_send_error(connection, request_id, ErrorCodes.EVAL_GAME_NOT_READY,
+		_send_game_not_ready(connection, request_id, ErrorCodes.GAME_NOT_READY_SUB_SESSION_GONE,
 			"Game-side capture registered but its debugger session is no longer active — the game likely just stopped or is restarting. Confirm it's running and retry.")
 		return
 
@@ -1534,7 +1574,7 @@ func _on_eval_timeout(request_id: String, timeout_sec: float) -> void:
 	if conn == null or not is_instance_valid(conn):
 		return
 	if run_token != _game_run_token:
-		_send_error(conn, request_id, ErrorCodes.EVAL_GAME_NOT_READY,
+		_send_game_not_ready(conn, request_id, _run_gone_sub_code(run_token),
 			"The game run changed before game_eval completed — the original game stopped or restarted. Retry against the current run.")
 		if _log_buffer:
 			_log_buffer.log("[debug] !! eval timeout from prior run (%s, run=%d, current=%d)"
@@ -1906,7 +1946,8 @@ func _on_debug_status_response(data: Array) -> void:
 	if not _is_current_game_run(int(pending_entry.get("run_token", -1))):
 		_clear_pending(request_id)
 		if connection != null and is_instance_valid(connection):
-			_send_error(connection, request_id, ErrorCodes.EVAL_GAME_NOT_READY,
+			_send_game_not_ready(connection, request_id,
+				_run_gone_sub_code(int(pending_entry.get("run_token", -1))),
 				"The game run changed while runtime control was in flight — retry against the current run.")
 		return
 	var state: Dictionary = (data[1] as Dictionary).duplicate(true)
@@ -1995,7 +2036,7 @@ func _request_game_debug_verify(request_id: String) -> void:
 		var connection: McpConnection = pending_entry.get("connection")
 		_clear_pending(request_id)
 		if connection != null and is_instance_valid(connection):
-			_send_error(connection, request_id, ErrorCodes.EVAL_GAME_NOT_READY,
+			_send_game_not_ready(connection, request_id, ErrorCodes.GAME_NOT_READY_SUB_SESSION_GONE,
 				"The debugger session ended before runtime control could be verified")
 		return
 	session.send_message("mcp:debug_status", [request_id])
@@ -2128,7 +2169,8 @@ func _fail_pending_game_debug_controls_not_ready(message: String) -> void:
 		var connection: McpConnection = pending_entry.get("connection")
 		_clear_pending(str(request_id))
 		if connection != null and is_instance_valid(connection):
-			_send_error(connection, str(request_id), ErrorCodes.EVAL_GAME_NOT_READY, message)
+			_send_game_not_ready(connection, str(request_id),
+				ErrorCodes.GAME_NOT_READY_SUB_RUN_ENDED, message)
 
 
 ## --- game_command: curated runtime game operations ---

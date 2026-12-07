@@ -45,11 +45,13 @@ const DISCOVERY_SUB_EXPIRED := "DISCOVERY_EXPIRED"
 ## Local to the job: a cancelled job's result is never delivered, so this
 ## never reaches the caller or telemetry.
 const DISCOVERY_SUB_CANCELLED := "DISCOVERY_CANCELLED"
-## The project walk passed MAX_ENTRIES.
+## The project walk passed MAX_ENTRIES (folders, owner-extension files and the
+## mutation's members) or MAX_WALKED_ENTRIES (every entry).
 const DISCOVERY_SUB_ENTRY_LIMIT := "DISCOVERY_ENTRY_LIMIT"
 ## Owner bytes read across the pass passed MAX_TOTAL_BYTES.
 const DISCOVERY_SUB_BYTE_LIMIT := "DISCOVERY_BYTE_LIMIT"
-## A script or text-resource owner is larger than MAX_FILE_BYTES.
+## A script or text-resource owner is larger than MAX_FILE_BYTES and names a
+## target (or a target's name is not ASCII, so the owner could not be cleared).
 const DISCOVERY_SUB_OWNER_TOO_LARGE := "DISCOVERY_OWNER_TOO_LARGE"
 ## A project directory could not be opened or listed.
 const DISCOVERY_SUB_DIRECTORY_UNREADABLE := "DISCOVERY_DIRECTORY_UNREADABLE"
@@ -61,8 +63,10 @@ const DISCOVERY_SUB_BINARY_UNREADABLE := "DISCOVERY_BINARY_UNREADABLE"
 const DISCOVERY_SUB_LINKED_ENTRY := "DISCOVERY_LINKED_ENTRY"
 ## Entries or owner bytes changed between discovery and revalidation.
 const DISCOVERY_SUB_CHANGED := "DISCOVERY_CHANGED"
-## An owner refers to a target by a UID the UID cache does not map to it.
+## An owner refers to a target by a UID the UID cache maps to another path.
 const DISCOVERY_SUB_UID_UNRESOLVED := "DISCOVERY_UID_UNRESOLVED"
+## An owner refers to a target by a UID the UID cache has no entry for.
+const DISCOVERY_SUB_UID_UNKNOWN := "DISCOVERY_UID_UNKNOWN"
 ## #1120: why a filesystem mutation refused the request, in `error.data.sub_code`
 ## of an INVALID_PARAMS error from handlers/filesystem_mutation.gd, never as the
 ## top-level `error.code` (which stays INVALID_PARAMS so history compares).
@@ -121,8 +125,10 @@ const MUTATION_SUB_DESTINATION_EXISTS := "MUTATION_DESTINATION_EXISTS"
 const MUTATION_SUB_PROJECT_SETTING_REFERENCE := "MUTATION_PROJECT_SETTING_REFERENCE"
 ## An affected scene is open in an editor tab.
 const MUTATION_SUB_SCENE_OPEN := "MUTATION_SCENE_OPEN"
-## An affected resource's UID no longer maps to it in the UID cache.
+## An affected resource's UID maps to another path in the UID cache.
 const MUTATION_SUB_UID_NOT_AUTHORITATIVE := "MUTATION_UID_NOT_AUTHORITATIVE"
+## An affected resource's UID has no entry in the UID cache.
+const MUTATION_SUB_UID_UNKNOWN := "MUTATION_UID_UNKNOWN"
 ## Python-originated transport/attach bridge codes. GDScript has no emit path,
 ## but the public registry intentionally mirrors protocol/errors.py.
 const TRANSPORT_OUTCOME_UNKNOWN := "TRANSPORT_OUTCOME_UNKNOWN"
@@ -219,6 +225,34 @@ const SUB_EDITOR_UNAVAILABLE := "EDITOR_UNAVAILABLE"
 ## future expires. See connection.gd::service_transport_during_exclusive_run.
 const SUB_EDITOR_TEST_RUNNING := "EDITOR_TEST_RUNNING"
 
+## Why a game-side request replied EVAL_GAME_NOT_READY, in
+## `error.data.sub_code`. The top-level code stays EVAL_GAME_NOT_READY; these
+## name which state the game was in, so telemetry can separate a game parked
+## at a debugger break from one that stopped, is still starting, or has a
+## stalled main loop. Keep in sync with
+## protocol/errors.py::GameNotReadySubCode — enforced by
+## tests/unit/test_game_not_ready_sub_codes.py.
+## The editor is playing, but no run was tracked when the request arrived.
+const GAME_NOT_READY_SUB_NO_RUN := "GAME_NOT_READY_NO_RUN"
+## The run ended while the request waited or was in flight.
+const GAME_NOT_READY_SUB_RUN_ENDED := "GAME_NOT_READY_RUN_ENDED"
+## A different run replaced the one the request started against.
+const GAME_NOT_READY_SUB_RUN_CHANGED := "GAME_NOT_READY_RUN_CHANGED"
+## The helper registered, but its debugger session is no longer active.
+const GAME_NOT_READY_SUB_SESSION_GONE := "GAME_NOT_READY_SESSION_GONE"
+## The game is still starting and the helper has not registered yet.
+const GAME_NOT_READY_SUB_LAUNCHING := "GAME_NOT_READY_LAUNCHING"
+## The helper never registered within the ready window.
+const GAME_NOT_READY_SUB_NOT_LIVE := "GAME_NOT_READY_NOT_LIVE"
+## The game is parked at a debugger break.
+const GAME_NOT_READY_SUB_BREAK := "GAME_NOT_READY_BREAK"
+## The running game has no helper autoload.
+const GAME_NOT_READY_SUB_NO_HELPER := "GAME_NOT_READY_NO_HELPER"
+## The helper did not answer the liveness probe in time.
+const GAME_NOT_READY_SUB_LIVENESS_TIMEOUT := "GAME_NOT_READY_LIVENESS_TIMEOUT"
+## The helper answered, but reported that its main loop is not advancing.
+const GAME_NOT_READY_SUB_LOOP_STALLED := "GAME_NOT_READY_LOOP_STALLED"
+
 ## Terminal code for a test run that hit its between-test abort ceiling
 ## before finishing. error.data carries the partial summary; full partial
 ## results stay retrievable via get_test_results.
@@ -244,6 +278,14 @@ static func make_not_ready(
 	if not hint.is_empty():
 		data["hint"] = hint
 	err["error"]["data"] = data
+	return err
+
+
+## Build an EVAL_GAME_NOT_READY error naming its cause in `data.sub_code`
+## (one of the GAME_NOT_READY_SUB_* constants).
+static func make_game_not_ready(sub_code: String, message: String) -> Dictionary:
+	var err := make(EVAL_GAME_NOT_READY, message)
+	err["error"]["data"] = {"sub_code": sub_code}
 	return err
 
 

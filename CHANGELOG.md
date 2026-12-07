@@ -20,6 +20,44 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   answered via its error probe, and eval errors that hit a game parked at a
   debugger break now say so instead of claiming the game is backgrounded.
 
+## 4.5.2 (2026-12-06)
+
+### Fixed
+
+- `filesystem_manage` move, rename and remove are no longer refused because
+  an unrelated script or text resource in the project is over 256 KiB. Such
+  a file is now searched in pieces for each affected file's name and
+  `uid://` text, and one that contains neither is skipped. One that
+  contains either still refuses with `DISCOVERY_OWNER_TOO_LARGE`, as does
+  an affected file whose name is not ASCII. A large file written within
+  the last three seconds returns `DISCOVERY_CHANGED`; retry
+  ([#1120](https://github.com/hi-godot/godot-ai/issues/1120)).
+- The 10,000-entry discovery limit for move, rename and remove now counts
+  only folders, scripts, shaders, scenes, resources and the affected files.
+  Images, other assets and their `.import`/`.uid` sidecars elsewhere in
+  the project no longer count, so asset-heavy projects stop hitting it. A
+  separate limit of 50,000 entries of any kind applies, and a project whose
+  first listing is still running after 10 seconds is refused then instead
+  of at the 25-second deadline. These refusals return
+  `DISCOVERY_ENTRY_LIMIT`, name the top-level folder (or the project root)
+  holding the most entries listed so far, and suggest a `.gdignore` for a
+  folder without game resources or making the change in the editor's
+  FileSystem dock
+  ([#1120](https://github.com/hi-godot/godot-ai/issues/1120)).
+
+### Changed
+
+- A move, rename or remove refused because the editor's UID cache does not
+  map a file's UID to it now says which case it is. `DISCOVERY_UID_UNKNOWN`
+  and `MUTATION_UID_UNKNOWN` are new and mean the editor has no record of
+  the UID; the message suggests a scan, then an editor restart.
+  `DISCOVERY_UID_UNRESOLVED` and `MUTATION_UID_NOT_AUTHORITATIVE` now mean
+  only that the UID is registered to another file. `error.data` carries
+  `uid` and `target`, `mapped_path` when the UID is registered elsewhere,
+  and the referencing `owner` on the discovery refusals. No operation is
+  refused or allowed that was not before
+  ([#1120](https://github.com/hi-godot/godot-ai/issues/1120)).
+
 ## 4.5.1 (2026-12-05)
 
 ### Fixed

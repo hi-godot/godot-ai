@@ -141,6 +141,30 @@ class FilesystemDiscoverySubCode(StrEnum):
     DISCOVERY_LINKED_ENTRY = "DISCOVERY_LINKED_ENTRY"
     DISCOVERY_CHANGED = "DISCOVERY_CHANGED"
     DISCOVERY_UID_UNRESOLVED = "DISCOVERY_UID_UNRESOLVED"
+    DISCOVERY_UID_UNKNOWN = "DISCOVERY_UID_UNKNOWN"
+
+
+class GameNotReadySubCode(StrEnum):
+    """Sub-codes carried in ``error.data.sub_code`` on EVAL_GAME_NOT_READY.
+
+    The top-level code stays EVAL_GAME_NOT_READY. Each sub-code names the
+    game state that stopped a game-side request, so telemetry can separate a
+    game parked at a debugger break from one that stopped, is still starting,
+    or has a stalled main loop. Keep in sync with
+    utils/error_codes.gd GAME_NOT_READY_SUB_* — enforced by
+    tests/unit/test_game_not_ready_sub_codes.py.
+    """
+
+    GAME_NOT_READY_NO_RUN = "GAME_NOT_READY_NO_RUN"
+    GAME_NOT_READY_RUN_ENDED = "GAME_NOT_READY_RUN_ENDED"
+    GAME_NOT_READY_RUN_CHANGED = "GAME_NOT_READY_RUN_CHANGED"
+    GAME_NOT_READY_SESSION_GONE = "GAME_NOT_READY_SESSION_GONE"
+    GAME_NOT_READY_LAUNCHING = "GAME_NOT_READY_LAUNCHING"
+    GAME_NOT_READY_NOT_LIVE = "GAME_NOT_READY_NOT_LIVE"
+    GAME_NOT_READY_BREAK = "GAME_NOT_READY_BREAK"
+    GAME_NOT_READY_NO_HELPER = "GAME_NOT_READY_NO_HELPER"
+    GAME_NOT_READY_LIVENESS_TIMEOUT = "GAME_NOT_READY_LIVENESS_TIMEOUT"
+    GAME_NOT_READY_LOOP_STALLED = "GAME_NOT_READY_LOOP_STALLED"
 
 
 class FilesystemMutationSubCode(StrEnum):
@@ -183,6 +207,7 @@ class FilesystemMutationSubCode(StrEnum):
     MUTATION_PROJECT_SETTING_REFERENCE = "MUTATION_PROJECT_SETTING_REFERENCE"
     MUTATION_SCENE_OPEN = "MUTATION_SCENE_OPEN"
     MUTATION_UID_NOT_AUTHORITATIVE = "MUTATION_UID_NOT_AUTHORITATIVE"
+    MUTATION_UID_UNKNOWN = "MUTATION_UID_UNKNOWN"
 
 
 class EditorTransportSubCode(StrEnum):
