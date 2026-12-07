@@ -451,12 +451,22 @@ func test_kill_build_tree_reaches_descendants_on_windows() -> void:
 	var parent := int(info.get("pid", -1))
 	assert_gt(parent, 0, "fixture cmd.exe must start")
 	var child := _wait_for_child(parent, "PING.EXE", 5000)
-	var killed := DotnetBuild._kill_build_tree(parent)
+	var diagnostics: Array = []
+	var killed := DotnetBuild._kill_build_tree(parent, diagnostics)
 	var child_gone := _wait_until_dead(child, 5000)
+	var parent_gone := _wait_until_dead(parent, 5000)
+	if child > 0 and not child_gone:
+		OS.execute("taskkill", ["/PID", str(child), "/F"], [], true)
 	DotnetBuild._close_pipes(info)
+	## Assert what the build relies on (no descendant outlives a timed-out
+	## build) rather than the `killed` flag: taskkill's exit code can be
+	## nonzero for a tree that is gone, which only makes the result report
+	## termination_confirmed=false, the conservative answer.
 	assert_gt(child, 0, "fixture must have a ping.exe descendant to prove anything")
-	assert_true(killed, "taskkill /T must report the tree killed")
-	assert_true(child_gone, "the descendant must not outlive the timed-out build")
+	assert_true(parent_gone, "the build process must be gone (diagnostics: %s)" % str(diagnostics))
+	assert_true(child_gone,
+		"the descendant must not outlive the timed-out build (killed=%s, diagnostics: %s)"
+		% [str(killed), str(diagnostics)])
 
 
 func _wait_for_child(parent: int, image: String, timeout_ms: int) -> int:

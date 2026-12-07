@@ -21,7 +21,9 @@ extends RefCounted
 ##     a second one against the same output directory; every waiter gets the
 ##     same result.
 ##   * A wall-clock timeout kills the `dotnet` process and reports
-##     `timed_out: true` with `diagnostics_status: "not_checked"`.
+##     `timed_out: true` with `diagnostics_status: "not_checked"`. That kill
+##     is the one blocking step: about a second of main thread on Windows
+##     (see `_kill_build_tree`), once per timed-out build.
 ##
 ## The editor's loaded assembly is not reloaded here. Godot's .NET editor picks
 ## up a changed assembly on its own (window focus / its Build button); the
@@ -53,6 +55,7 @@ const _FINAL_DRAIN_PASSES := 8
 ## How long a killed build may take to disappear before the result reports
 ## `termination_confirmed: false` and the next build is admitted anyway.
 const KILL_GRACE_MS := 3000
+const _KILL_GRANT_ATTEMPTS := 2
 ## How often the kill grace re-checks the killed process.
 const KILL_POLL_INTERVAL_MS := 100
 ## Headroom the dispatcher gets over the build's own timeout so the build's
@@ -559,15 +562,28 @@ static func _drain(build: Dictionary) -> bool:
 ## the same exact-identity grant McpCliExec uses) covers the MSBuild nodes and
 ## compiler server the build launched and reports success only when Windows
 ## accepted the whole tree; POSIX `OS.kill` reaches only the exact PID.
-## Returns true only when the tree kill is proven. Runs once, on timeout, and
-## blocks the main thread for the duration of the identity probe and taskkill.
-static func _kill_build_tree(pid: int) -> bool:
-	var grant := PortResolver.capture_process_kill_grant(pid)
-	if not grant.is_empty():
+## Returns true only when the tree kill is proven.
+##
+## Not frame-friendly: on Windows each attempt runs two synchronous PowerShell
+## process snapshots (the identity grant) plus `taskkill`, about a second on
+## the main thread, and a failed identity capture is retried once. It runs
+## only once per timed-out build, so the stall is accepted rather than spread
+## across frames. `diagnostics` collects why a grant or kill fell short.
+static func _kill_build_tree(pid: int, diagnostics: Array = []) -> bool:
+	for _attempt in _KILL_GRANT_ATTEMPTS:
+		if not OS.is_process_running(pid):
+			break
+		var grant := PortResolver.capture_process_kill_grant(pid, false, diagnostics)
+		if grant.is_empty():
+			## A PowerShell snapshot can fail transiently under load; the child
+			## is still ours (we hold its handle), so try the grant again.
+			continue
 		var grants: Array[Dictionary] = [grant]
 		var killed := PortResolver.kill_exact_processes(grants, false, true)
 		if killed.has(pid):
 			return OS.get_name() == "Windows"
+		diagnostics.append("tree_kill_unproven")
+		break
 	OS.kill(pid)
 	return false
 

@@ -236,7 +236,8 @@ explicit build, `script_manage(op="build")` (#1251), described below.
   `dotnet build` on the project's `.csproj` (named by
   `dotnet/project/assembly_name`, else the only `.csproj` in the project
   root) in the Debug configuration the editor uses, without blocking the
-  editor, and returns `succeeded`, `exit_code`, `duration_ms`,
+  editor while it runs (on a timeout, killing the build tree takes about a
+  second on the editor's main thread on Windows), and returns `succeeded`, `exit_code`, `duration_ms`,
   `error_count`, `warning_count`, `diagnostics_status: "checked"` and
   `diagnostics: [{severity, code, message, path, line, column}]`. `path` is
   `res://...` for project files, absolute for files outside the project
@@ -275,7 +276,8 @@ explicit build, `script_manage(op="build")` (#1251), described below.
     running the game. This is not a new privilege class (the same client can
     already edit scripts the editor runs as `@tool`), but only connect
     clients you would let run commands on this machine. The command line
-    itself is fixed: no request parameter reaches the `dotnet` arguments.
+    itself is fixed: only `restore` toggles `--no-restore`; no request
+    string reaches the command line.
   - The project file is `res://<assembly_name>.csproj` or the only `.csproj`
     in the project root. An `assembly_name` holding a path separator, `:` or
     `..` is refused, as is a `.csproj` that is, or sits under, a symlink,
