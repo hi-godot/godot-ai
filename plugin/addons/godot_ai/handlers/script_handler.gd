@@ -668,6 +668,14 @@ func build_csharp(params: Dictionary) -> Dictionary:
 			+ "install locations, the dotnet-install defaults, or PATH of the process that launched "
 			+ "the editor. Install the .NET SDK or set DOTNET_ROOT, then restart the editor.",
 		)
+	if bool(started.get("join_conflict", false)):
+		return ErrorCodes.make(
+			ErrorCodes.VALUE_OUT_OF_RANGE,
+			"A C# build of %s with restore=%s is already running, and this request asks for %s "
+			% [started.active_project, str(started.active_restore).to_lower(), project]
+			+ "with restore=%s. Retry after it finishes, or with matching settings to share its result."
+			% str(restore).to_lower(),
+		)
 	if bool(started.get("join_refused", false)):
 		return ErrorCodes.make(
 			ErrorCodes.VALUE_OUT_OF_RANGE,

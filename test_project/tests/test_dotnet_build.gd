@@ -193,6 +193,7 @@ func test_resolve_dotnet_never_returns_a_bare_name() -> void:
 	## reports a missing SDK instead of letting the OS resolve `dotnet`).
 	var exe := DotnetBuild.resolve_dotnet_executable()
 	if exe.is_empty():
+		skip("dotnet host is not installed")
 		return
 	assert_true(exe.is_absolute_path(), "resolved host must be absolute: %s" % exe)
 	assert_true(FileAccess.file_exists(exe))
@@ -348,6 +349,9 @@ func test_build_result_unrestored_project_carries_restore_hint() -> void:
 	var data := DotnetBuild.build_result("res://Game.csproj", 1, false, 900, out, false, true, 200)
 	assert_eq(data.diagnostics[0].code, "NETSDK1004")
 	assert_eq(data.restore_hint, DotnetBuild.RESTORE_HINT)
+	assert_eq(data.diagnostics_status, "not_checked",
+		"an SDK/restore error is not the compiler's verdict on the source")
+	assert_has_key(data, "output_tail")
 	var clean := DotnetBuild.build_result("res://Game.csproj", 0, false, 900, "", false, true, 200)
 	assert_false(clean.has("restore_hint"))
 
@@ -371,7 +375,8 @@ func test_join_budget_covers_remaining_build_plus_grace() -> void:
 func test_join_refused_when_budget_ends_before_running_build() -> void:
 	var saved: Dictionary = DotnetBuild._active
 	DotnetBuild._active = {
-		"pid": 999999, "deadline_ms": Time.get_ticks_msec() + 300000, "waiters": [{}],
+		"pid": 999999, "project": "res://Game.csproj", "restore": false,
+		"deadline_ms": Time.get_ticks_msec() + 300000, "waiters": [{}],
 	}
 	var refused := DotnetBuild.start(null, "r2", "res://Game.csproj", 10, true, 200)
 	var waiters_after_refusal: int = DotnetBuild._active.waiters.size()
@@ -382,6 +387,34 @@ func test_join_refused_when_budget_ends_before_running_build() -> void:
 	assert_gt(int(refused.needed_timeout_sec), 290, "names the timeout that would cover the build")
 	assert_eq(waiters_after_refusal, 1, "a refused joiner must not be queued")
 	assert_true(bool(joined.get("joined", false)))
+	assert_eq(waiters_after_join, 2)
+
+
+func test_build_result_compiler_error_beside_sdk_error_is_checked() -> void:
+	var out := "C:\\sdk\\Some.targets(1,1): error NETSDK1004: Assets file not found.\n" \
+		+ "C:\\p\\Player.cs(3,5): error CS0103: The name 'x' does not exist in the current context"
+	var data := DotnetBuild.build_result("res://Game.csproj", 1, false, 900, out, false, true, 200)
+	assert_eq(data.error_count, 2)
+	assert_eq(data.diagnostics_status, "checked")
+
+
+func test_join_conflict_when_restore_or_project_differs() -> void:
+	var saved: Dictionary = DotnetBuild._active
+	DotnetBuild._active = {
+		"pid": 999999, "project": "res://Game.csproj", "restore": false,
+		"deadline_ms": Time.get_ticks_msec() + 60000, "waiters": [{}],
+	}
+	var other_restore := DotnetBuild.start(null, "r2", "res://Game.csproj", 300, true, 200, true)
+	var other_project := DotnetBuild.start(null, "r3", "res://Other.csproj", 300, true, 200, false)
+	var waiters: int = DotnetBuild._active.waiters.size()
+	var same := DotnetBuild.start(null, "r4", "res://Game.csproj", 300, true, 200, false)
+	var waiters_after_join: int = DotnetBuild._active.waiters.size()
+	DotnetBuild._active = saved
+	assert_true(bool(other_restore.get("join_conflict", false)), "restore=true must not join a --no-restore build")
+	assert_eq(other_restore.active_restore, false)
+	assert_true(bool(other_project.get("join_conflict", false)), "a different project must not share the result")
+	assert_eq(waiters, 1, "a conflicting request must not be queued")
+	assert_true(bool(same.get("joined", false)))
 	assert_eq(waiters_after_join, 2)
 
 

@@ -3233,6 +3233,17 @@ async def test_script_build_handler_defaults():
     assert call["timeout"] > script_handlers.SCRIPT_BUILD_DEFAULT_TIMEOUT_SECONDS
 
 
+async def test_script_build_negative_timeout_keeps_transport_deadline_positive():
+    """The plugin rejects timeout_sec=-20 with VALUE_OUT_OF_RANGE; the
+    transport must not time out first on a negative deadline."""
+    client = StubClient()
+    runtime = DirectRuntime(registry=SessionRegistry(), client=client)
+    await script_handlers.script_build(runtime, timeout_sec=-20)
+    call = client.calls[-1]
+    assert call["params"]["timeout_sec"] == -20
+    assert call["timeout"] == script_handlers.SCRIPT_BUILD_TIMEOUT_GRACE_SECONDS
+
+
 async def test_script_build_requires_writable_while_playing():
     """A running game holds the built assembly; the build must not start."""
     from godot_ai.godot_client.client import GodotCommandError

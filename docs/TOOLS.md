@@ -244,7 +244,9 @@ explicit build, `script_manage(op="build")` (#1251), described below.
   diagnostics not tied to a file. Duplicate MSBuild lines are collapsed;
   past `max_diagnostics` (default 200) the list keeps errors first and sets
   `diagnostics_truncated`. A failed build with no parseable diagnostic
-  (restore failure, missing SDK) carries `output_tail` and reports
+  (restore failure, missing SDK), or whose only errors come from the SDK,
+  NuGet or MSBuild (`NETSDK*`, `NU*`, `MSB*`, e.g. `NETSDK1004`), carries
+  `output_tail` and reports
   `diagnostics_status: "not_checked"`, since the compiler's verdict is not
   in the list.
   - Params: `timeout_sec` (10–900, default 180; the process tree is killed
@@ -284,8 +286,10 @@ explicit build, `script_manage(op="build")` (#1251), described below.
     when none exists the op fails with `RESOURCE_NOT_FOUND` instead of
     launching a bare `dotnet`.
   - A second request while a build runs joins it and receives the same
-    result (`shared_build: true`) instead of starting a parallel build. A
-    joiner whose `timeout_sec` would expire before the running build can
+    result (`shared_build: true`) instead of starting a parallel build. It
+    joins only a build of the same project with the same `restore` value;
+    otherwise it is refused (`VALUE_OUT_OF_RANGE`) and can retry once the
+    running build finishes. A joiner whose `timeout_sec` would expire before the running build can
     finish is refused (`VALUE_OUT_OF_RANGE`, naming the `timeout_sec` that
     would cover it) rather than left to time out.
   - It builds only. The editor loads the rebuilt assembly when its window

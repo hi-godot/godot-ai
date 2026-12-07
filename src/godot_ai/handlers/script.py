@@ -77,5 +77,8 @@ async def script_build(
             "max_diagnostics": max_diagnostics,
             "restore": restore,
         },
-        timeout=float(timeout_sec) + SCRIPT_BUILD_TIMEOUT_GRACE_SECONDS,
+        # The plugin owns the 10-900 range check and answers VALUE_OUT_OF_RANGE
+        # at once; clamp here only so an out-of-range value (timeout_sec=-20)
+        # cannot make the transport deadline negative and mask that error.
+        timeout=float(max(timeout_sec, 0)) + SCRIPT_BUILD_TIMEOUT_GRACE_SECONDS,
     )

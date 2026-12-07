@@ -39,6 +39,11 @@ const MAX_MAX_DIAGNOSTICS := 1000
 ## cap is generous; it only bounds a pathological build log.
 const MAX_OUTPUT_BYTES := 4 * 1024 * 1024
 const OUTPUT_TAIL_CHARS := 2000
+## Error-code prefixes from the SDK, NuGet and MSBuild itself (NETSDK1004
+## missing assets file, NU1101 unknown package, MSB4019 missing import). Such
+## an error stops the build before or around the compiler, so it says nothing
+## about the source and must not make a failed build read as "checked".
+const _INFRASTRUCTURE_CODE_PREFIXES := ["NETSDK", "NU", "MSB"]
 const _READ_CHUNK := 65536
 ## Most bytes one drain call reads across stdout + stderr before returning to
 ## the poll loop (which yields a frame and re-checks the deadline).
@@ -219,7 +224,8 @@ static func build_args(project_abs_path: String, restore: bool = false) -> Packe
 
 
 ## Parse MSBuild console output into structured diagnostics.
-## Returns {diagnostics, error_count, warning_count, truncated}. Duplicate
+## Returns {diagnostics, error_count, compiler_error_count, warning_count,
+## truncated}; `compiler_error_count` leaves out SDK / NuGet / MSBuild errors. Duplicate
 ## lines (MSBuild repeats a diagnostic once per target framework / pass) are
 ## collapsed; counts are of unique diagnostics, before truncation.
 static func parse_output(
@@ -233,6 +239,7 @@ static func parse_output(
 	var diagnostics: Array = []
 	var seen := {}
 	var error_count := 0
+	var compiler_error_count := 0
 	var warning_count := 0
 	for raw_line in text.replace("\r\n", "\n").split("\n"):
 		var line := raw_line.strip_edges()
@@ -253,6 +260,8 @@ static func parse_output(
 		seen[key] = true
 		if severity == "error":
 			error_count += 1
+			if not is_infrastructure_code(code):
+				compiler_error_count += 1
 		else:
 			warning_count += 1
 			if not include_warnings:
@@ -278,9 +287,18 @@ static func parse_output(
 	return {
 		"diagnostics": diagnostics,
 		"error_count": error_count,
+		"compiler_error_count": compiler_error_count,
 		"warning_count": warning_count,
 		"truncated": truncated,
 	}
+
+
+static func is_infrastructure_code(code: String) -> bool:
+	var upper := code.to_upper()
+	for prefix in _INFRASTRUCTURE_CODE_PREFIXES:
+		if upper.begins_with(prefix):
+			return true
+	return false
 
 
 ## A diagnostic origin as a path the other tools accept: `res://...` inside
@@ -323,12 +341,13 @@ static func build_result(
 	var parsed := parse_output(output, include_warnings, max_diagnostics)
 	var succeeded := not timed_out and exit_code == 0
 	## "checked" means the compiler's verdict is in the list: a clean build, or
-	## a failed one whose errors were parsed. A failure with no parsed error
-	## (missing SDK, restore failure, killed by timeout) proves nothing about
-	## the source, so it must not read as "checked, no errors".
+	## a failed one whose compiler errors were parsed. A failure with no parsed
+	## error, or only SDK / NuGet / MSBuild errors (missing SDK, NETSDK1004
+	## restore failure, killed by timeout), proves nothing about the source,
+	## so it must not read as "checked".
 	## A timed-out build is never "checked", even when it printed an error
 	## before it was killed: the list is a partial view of an unfinished run.
-	var compiler_verdict: bool = not timed_out and (succeeded or parsed.error_count > 0)
+	var compiler_verdict: bool = not timed_out and (succeeded or parsed.compiler_error_count > 0)
 	var data := {
 		"project": project,
 		"succeeded": succeeded,
@@ -381,6 +400,15 @@ static func start(
 		"max_diagnostics": max_diagnostics,
 	}
 	if not _active.is_empty():
+		## A joiner gets the running build's result, so it may only join a
+		## build of the same project with the same restore setting. Otherwise a
+		## restore=true caller would get the NETSDK1004 of a --no-restore build.
+		if str(_active.get("project", "")) != project or bool(_active.get("restore", false)) != restore:
+			return {
+				"join_conflict": true,
+				"active_project": str(_active.get("project", "")),
+				"active_restore": bool(_active.get("restore", false)),
+			}
 		## A joiner keeps its own deferred budget. If that budget ends before
 		## the running build can finish (its deadline plus the kill grace), the
 		## joiner would get DEFERRED_TIMEOUT instead of the shared result, so
@@ -410,6 +438,7 @@ static func start(
 		"pid": pid,
 		"info": info,
 		"project": project,
+		"restore": restore,
 		"started_ms": Time.get_ticks_msec(),
 		"deadline_ms": Time.get_ticks_msec() + timeout_sec * 1000,
 		"output": PackedByteArray(),
