@@ -60,6 +60,11 @@ const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 ## path, not class_name: this autoload runs in the game process and must not
 ## depend on the editor's global-class cache being warm.
 const ScreenshotEncode := preload("res://addons/godot_ai/utils/screenshot_encode.gd")
+## Eval wrapper source builder, shared with the editor-side debugger plugin:
+## the editor compiles the same wrapper before sending mcp:eval so a parse
+## error never reaches this process (there it would park a debug build in the
+## engine's debugger interrupt loop).
+const EvalScript := preload("res://addons/godot_ai/utils/eval_script.gd")
 
 var _registered := false
 ## Captures game-process print, warning, and error output for the editor.
@@ -1275,7 +1280,7 @@ func _handle_eval(data: Array) -> void:
 	_eval_token_counter += 1
 	var token := str(_eval_token_counter)
 	var run_fn := "_mcp_run_%s" % token
-	var script_source := _build_eval_script_source(run_fn, code)
+	var script_source := EvalScript._build_eval_script_source(run_fn, code)
 
 	## Snapshot the logger's script-error seq BEFORE running so we only attribute
 	## errors raised by this eval. In a debug build a parse error aborts reload()
@@ -1319,31 +1324,50 @@ func _handle_eval(data: Array) -> void:
 		_reply_eval_error(request_id, "Internal error: eval wrapper is missing execute().")
 		return
 
+	var holder := {"done": false, "value": null, "abandoned": false}
 	## Register in-flight BEFORE running: a runtime error aborts execute() (and
 	## may unwind this function) before we could record it afterward, and the
 	## editor probe / poll loop need the entry to attribute and report the error.
-	_inflight_evals[request_id] = {"node": temp_node, "token": token, "baseline": baseline}
+	## `holder` rides along so a report made outside this poll loop (the editor's
+	## eval_check probe while the game is parked in a debugger break) can mark
+	## it abandoned — otherwise this loop would later double-reply for a request
+	## the editor already answered.
+	_inflight_evals[request_id] = {
+		"node": temp_node, "token": token, "baseline": baseline, "holder": holder,
+	}
 
 	## Drive execute() as a fire-and-forget coroutine that records its outcome
 	## into `holder`, then poll frames until it finishes or the deadline passes
 	## (#488's hung-await guard). A plain `await temp_node.execute()` has no
 	## escape hatch: if user code never returns, we never reach the reply/cleanup
 	## below and the request hangs with the node leaked.
-	var holder := {"done": false, "value": null, "abandoned": false}
 	_drive_eval(temp_node, holder)
 
 	var tree := get_tree()
 	var deadline_ms := int(EVAL_TIMEOUT_SEC * 1000.0)
 	var start_ms := Time.get_ticks_msec()
-	while not holder["done"] and (Time.get_ticks_msec() - start_ms) < deadline_ms:
+	while (
+		not holder["done"]
+		and not holder["abandoned"]
+		and (Time.get_ticks_msec() - start_ms) < deadline_ms
+	):
 		## #490 focused fast path: a runtime error aborts _drive_eval (holder
 		## never completes), so check each frame whether THIS eval's token now
 		## appears in a logged error and report it immediately. (Backgrounded,
 		## this loop is frozen and the editor probe does the same job.)
+		## _try_report_eval_runtime_error marks the holder abandoned itself, so
+		## a probe-reported error exits the loop through the same flag below.
 		if _try_report_eval_runtime_error(request_id):
-			holder["abandoned"] = true
 			return
 		await tree.process_frame
+
+	## The editor's eval_check probe may have reported this eval's runtime
+	## error while this poll loop was frozen (a debug build parks the game in
+	## the engine's debugger interrupt loop). The editor already replied for
+	## the request and resumed the game — return without a second reply: no
+	## timeout error, no spurious mcp:eval_response on a clean finish.
+	if holder["abandoned"]:
+		return
 
 	if not holder["done"]:
 		## Past the 8s deadline. Disambiguate a runtime error (its token is in a
@@ -1451,6 +1475,14 @@ func _try_report_eval_runtime_error(request_id: String) -> bool:
 	if text.is_empty():
 		return false
 	_inflight_evals.erase(request_id)
+	## The report may have come from the editor's eval_check probe while this
+	## eval's poll loop was suspended (a debug build parks the game in the
+	## engine's debugger interrupt loop until the editor resumes it). Mark the
+	## holder abandoned so the resumed loop returns instead of double-replying.
+	## Older hand-written in-flight entries (tests) may carry no holder — the
+	## missing-key default tolerates that.
+	var holder: Dictionary = entry.get("holder", {})
+	holder["abandoned"] = true
 	var node: Node = entry["node"]
 	if node != null and is_instance_valid(node):
 		node.queue_free()
@@ -1470,30 +1502,6 @@ func _handle_eval_check(data: Array) -> void:
 	if request_id.is_empty():
 		return
 	_try_report_eval_runtime_error(request_id)
-
-
-## `execute()` always returns, so it carries a return type. The inner function
-## holds caller code that need not return on every path; a declared return type
-## there makes Godot reject it with "Not all code paths return a value". It
-## stays untyped and suppresses `untyped_declaration` on its own declaration
-## instead (#1119). The annotation shares the `func` line so the line numbers
-## reported for caller code do not move.
-static func _build_eval_script_source(run_fn: String, code: String) -> String:
-	return (
-		"extends Node\n"
-		+ "func execute() -> Variant:\n"
-		+ "\treturn await %s()\n\n" % run_fn
-		+ "@warning_ignore(\"untyped_declaration\") func %s():\n" % run_fn
-		+ _indent_eval_code(code)
-	)
-
-
-static func _indent_eval_code(code: String) -> String:
-	var lines: PackedStringArray = code.split("\n")
-	var out := ""
-	for line in lines:
-		out += "\t" + line + "\n"
-	return out
 
 
 ## Serialize any Godot Variant to a JSON-safe dictionary/array/primitive.

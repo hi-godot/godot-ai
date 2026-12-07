@@ -1138,21 +1138,74 @@ func test_eval_liveness_timeout_fails_fast() -> void:
 	conn.free()
 
 
-func test_eval_liveness_timeout_at_a_break_names_the_break() -> void:
-	## A game that went live and then parked at a debugger break cannot answer
-	## the probe. The reply keeps its message; the sub-code records the break.
+func test_eval_liveness_timeout_names_break_when_parked() -> void:
+	## A game parked at a debugger break can't answer the liveness probe; the
+	## timeout must attribute the break (with its reason) instead of the
+	## generic backgrounded/frozen hint that sends the caller chasing the
+	## wrong fix.
 	var plugin := McpDebuggerPlugin.new()
-	var conn := _StubConnection.new()
-	var rid := "rid-eval-probe-break"
 	_mark_game_live(plugin)
 	plugin.note_debug_break(false, "Invalid call. Nonexistent function 'foo' in base 'Nil'.")
+	var conn := _StubConnection.new()
+	var rid := "rid-eval-probe-timeout-break"
 	plugin._pending[rid] = {"kind": "eval_liveness", "connection": conn}
+	plugin._on_eval_liveness_timeout(rid)
+	assert_false(plugin._pending.has(rid), "the timeout clears the probe")
+	assert_eq(conn.captured.size(), 1, "one deferred failure reply")
+	var error: Dictionary = conn.captured[0].payload.error
+	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_contains(error.message, "debugger break",
+		"the break state is named in the message")
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_BREAK)
+	conn.free()
+
+
+func test_eval_liveness_response_names_break_when_parked() -> void:
+	## A parked game that does answer the probe reports its loop as not
+	## advancing; the reply must attribute the break (with its reason) instead
+	## of the generic backgrounded/frozen hint.
+	var plugin := _RecordingEvalPlugin.new()
+	var conn := _StubConnection.new()
+	var rid := "rid-eval-live-break"
+	_mark_game_live(plugin)
+	plugin.note_debug_break(false, "Invalid call. Nonexistent function 'foo' in base 'Nil'.")
+	plugin._pending[rid] = {
+		"kind": "eval_liveness",
+		"connection": conn,
+		"code": "return 42",
+		"eval_timeout_sec": 10.0,
+		"run_token": plugin._game_run_token,
+	}
+	plugin._on_eval_liveness_response([rid, false])
+	assert_true(plugin.dispatched.is_empty(), "a parked game's eval is not dispatched")
+	assert_false(plugin._pending.has(rid), "the liveness reply clears the probe")
+	assert_eq(conn.captured.size(), 1, "one deferred failure reply")
+	var error: Dictionary = conn.captured[0].payload.error
+	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_contains(error.message, "debugger break",
+		"the break state is named in the message")
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_BREAK)
+	conn.free()
+
+
+func test_eval_liveness_timeout_from_prior_run_ignores_the_new_runs_break() -> void:
+	## A probe left pending by a replaced run must not be labelled with the
+	## replacement run's break state.
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	var rid := "rid-eval-probe-prior-run"
+	_mark_game_live(plugin)
+	plugin._pending[rid] = {
+		"kind": "eval_liveness", "connection": conn, "run_token": plugin._game_run_token,
+	}
+	plugin.begin_game_run()
+	plugin.note_debug_break(false, "Invalid call. Nonexistent function 'foo' in base 'Nil'.")
 	plugin._on_eval_liveness_timeout(rid)
 	assert_eq(conn.captured.size(), 1, "one deferred failure reply")
 	var error: Dictionary = conn.captured[0].payload.error
 	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
-	assert_contains(error.message, "250ms")
-	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_BREAK)
+	assert_contains(error.message, "game run changed")
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_RUN_CHANGED)
 	conn.free()
 
 

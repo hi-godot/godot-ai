@@ -19,6 +19,8 @@ const GameLogger := preload("res://addons/godot_ai/runtime/game_logger.gd")
 const GameHelper := preload("res://addons/godot_ai/runtime/game_helper.gd")
 const StubBacktrace := preload("res://tests/stub_backtrace.gd")
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
+const EvalScript := preload("res://addons/godot_ai/utils/eval_script.gd")
+const EvalCompileProbe := preload("res://addons/godot_ai/utils/eval_compile_probe.gd")
 
 const _SCRIPT_ERROR := 2  ## ERROR_TYPE_SCRIPT
 const _WARNING := 1       ## ERROR_TYPE_WARNING (push_warning)
@@ -155,6 +157,29 @@ func test_try_report_ignores_unrelated_game_error() -> void:
 	assert_false(helper._try_report_eval_runtime_error("REQ1"),
 		"an unrelated error (no eval token in its backtrace) must not fail the eval")
 	assert_true(helper._inflight_evals.has("REQ1"), "eval stays in flight")
+	helper.free()
+
+
+func test_try_report_marks_holder_abandoned() -> void:
+	## The editor's eval_check probe can report this eval's error while the
+	## poll loop is frozen (a debug build parks the game in the interrupt
+	## loop). The holder must come back marked abandoned so the resumed loop
+	## returns instead of double-replying (clean-finish success or EVAL_HUNG).
+	var pair := _build_helper_with_logger()
+	var helper: Node = pair[0]
+	var logger = pair[1]
+	var holder := {"done": false, "value": null, "abandoned": false}
+	helper._inflight_evals["REQ1"] = {
+		"node": null,
+		"token": "7",
+		"baseline": helper._logger.script_error_seq(),
+		"holder": holder,
+	}
+	_log_script_error(logger, "_mcp_run_7")
+	assert_true(helper._try_report_eval_runtime_error("REQ1"),
+		"the matching error reports as before")
+	assert_true(holder["abandoned"],
+		"the reported eval's holder is marked abandoned")
 	helper.free()
 
 
@@ -311,7 +336,7 @@ func test_on_eval_ack_sets_flag() -> void:
 func test_eval_grace_fires_compile_error_when_acked_but_not_compiled() -> void:
 	## The positive compile-failure signal: the game acked (started reload) but
 	## never sent mcp:eval_compiled → the source failed to parse.
-	var plugin := McpDebuggerPlugin.new()
+	var plugin := _ResumeRecordingPlugin.new()
 	var conn := _StubConnection.new()
 	var rid := "rid-grace-compile"
 	plugin._pending[rid] = {"connection": conn, "acked": true, "compiled": false}
@@ -320,6 +345,7 @@ func test_eval_grace_fires_compile_error_when_acked_but_not_compiled() -> void:
 	assert_eq(conn.captured.size(), 1, "one deferred reply")
 	assert_eq(conn.captured[0]["payload"]["error"]["code"], ErrorCodes.EVAL_COMPILE_ERROR,
 		"replies with EVAL_COMPILE_ERROR")
+	assert_eq(plugin.resumed, 1, "the compile-error break is resumed like a runtime one")
 	conn.free()
 
 
@@ -373,6 +399,152 @@ func test_send_eval_without_active_session_replies_game_not_ready() -> void:
 		"no active debugger session replies with EVAL_GAME_NOT_READY, not INTERNAL_ERROR")
 	assert_eq(conn.captured[0]["payload"]["error"]["data"]["sub_code"],
 		ErrorCodes.GAME_NOT_READY_SUB_SESSION_GONE)
+
+
+## Records send_message() traffic so tests can prove the editor's Continue
+## equivalents ("continue" + "servers:foreground") were or weren't sent.
+## EditorDebuggerSession is an abstract native class that GDScript can neither
+## subclass nor instantiate, so this is a plain object with the same three
+## methods — resume_breaked_session takes any such object.
+class _BreakRecordingSession:
+	extends RefCounted
+	var sent: Array = []
+	var breaked := false
+
+	func is_active() -> bool:
+		return true
+
+	func is_breaked() -> bool:
+		return breaked
+
+	func send_message(message: String, _data: Array) -> void:
+		sent.append(message)
+
+
+## Counts the resumes the eval error handlers ask for.
+class _ResumeRecordingPlugin:
+	extends McpDebuggerPlugin
+	var resumed := 0
+
+	func _resume_game_after_eval_error() -> void:
+		resumed += 1
+
+
+func test_send_eval_pre_compile_error_replies_immediately() -> void:
+	## A parse error must be caught in the editor: reload() of the exact
+	## wrapper source fails here, the request is answered with
+	## EVAL_COMPILE_ERROR right away, and no timers/pending state are armed
+	## (the broken source never reaches the game process).
+	## The editor-side reload logs the parse error as a SCRIPT ERROR: allow its
+	## copies, as test_filesystem's broken-script test does.
+	for _i in 3:
+		expect_script_error_containing("Expected parameter name")
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	var rid := "rid-pre-compile-error"
+	plugin._send_eval(null, "func broken(:", rid, conn, 10.0)
+	assert_eq(conn.captured.size(), 1, "exactly one deferred reply is sent")
+	assert_eq(conn.captured[0]["payload"]["error"]["code"], ErrorCodes.EVAL_COMPILE_ERROR,
+		"a parse error is rejected in the editor with EVAL_COMPILE_ERROR")
+	assert_false(plugin._pending.has(rid),
+		"no pending entry or timers are armed for a pre-compile failure")
+	var message: String = conn.captured[0]["payload"]["error"]["message"]
+	assert_true(message.contains("line 1") and message.contains("Expected parameter name"),
+		"the reply carries the parser's message at the caller's line")
+	conn.free()
+
+
+func test_compile_reports_caller_lines() -> void:
+	## A failed editor-side reload reports the engine's own parse errors, with
+	## line numbers shifted back to the caller's code. The reload logs its
+	## error as a SCRIPT ERROR: allow its copies.
+	for _i in 3:
+		expect_script_error_containing("Expected statement, found \"Indent\" instead")
+	var mixed: Dictionary = EvalCompileProbe.compile("var a = 1\n\tvar b = 2\nreturn a + b", "_probe")
+	assert_false(mixed["ok"], "mixed indentation does not compile")
+	var mixed_errors: PackedStringArray = mixed["errors"]
+	assert_eq(mixed_errors.size(), 1, "one parse error for one bad line")
+	assert_true(mixed_errors[0].begins_with("line 2: Parse Error: "),
+		"the parser's message, at the caller's line")
+	assert_contains(mixed_errors[0], "Indent", "names the offending indentation")
+	var valid: Dictionary = EvalCompileProbe.compile("return 1", "_probe")
+	assert_true(valid["ok"], "code that compiles reports no errors")
+
+
+func test_compile_report_keeps_only_reload_errors() -> void:
+	## Errors other code prints during the reload window are not the caller's.
+	var entries: Array[Dictionary] = [
+		{"function": "Node::_process", "file": "core/foo.cpp", "line": 3, "message": "unrelated"},
+		{"function": "GDScript::reload", "file": "built-in", "line": EvalScript.CALLER_FIRST_LINE + 1, "message": "Parse Error: second"},
+		{"function": "GDScript::reload", "file": "built-in", "line": EvalScript.CALLER_FIRST_LINE + 1, "message": "Parse Error: second"},
+	]
+	var report: Dictionary = EvalCompileProbe._report(1, entries)
+	assert_false(report["ok"], "a failed reload is reported as failing")
+	assert_eq(report["errors"], PackedStringArray(["line 2: Parse Error: second"]),
+		"only the reload's own errors, once each, at the caller's line")
+	assert_true(EvalCompileProbe._report(0, entries)["ok"], "a reload that returns OK compiles, whatever else was printed")
+
+
+func test_send_eval_pre_compile_passes_valid_code() -> void:
+	## The pre-compile must not reject valid caller code: "return 1" compiles
+	## in the editor, so a failure reply (if any) can only come from the later
+	## no-session branch, never EVAL_COMPILE_ERROR.
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	var rid := "rid-pre-compile-ok"
+	plugin._send_eval(null, "return 1", rid, conn, 10.0)
+	if conn.captured.is_empty():
+		assert_true(true, "no immediate failure for valid code")
+	else:
+		assert_ne(conn.captured[0]["payload"]["error"]["code"], ErrorCodes.EVAL_COMPILE_ERROR,
+			"valid caller code is not rejected by the editor-side pre-compile")
+	conn.free()
+
+
+func test_resume_breaked_session_sends_continue_pair() -> void:
+	## In a debug build the eval's runtime error parks the game at a debugger
+	## break. Resuming sends the editor Continue button's exact message pair.
+	var session := _BreakRecordingSession.new()
+	session.breaked = true
+	assert_true(McpDebuggerPlugin.resume_breaked_session(session), "a breaked session is resumed")
+	assert_eq(session.sent, ["continue", "servers:foreground"],
+		"the breaked session receives the editor Continue message pair")
+
+
+func test_resume_skips_session_without_break() -> void:
+	## No break, nothing to resume: a running session — or no session at all —
+	## must not receive continue/foreground messages.
+	var session := _BreakRecordingSession.new()
+	session.breaked = false
+	assert_false(McpDebuggerPlugin.resume_breaked_session(session), "a running session needs no resume")
+	assert_eq(session.sent, [], "a running session is not touched")
+	assert_false(McpDebuggerPlugin.resume_breaked_session(null), "no session, nothing to resume")
+
+
+func test_on_eval_runtime_error_resumes_after_reply() -> void:
+	## Once the error reply is attributed to this eval, the plugin resumes the
+	## game that the eval's break parked.
+	var plugin := _ResumeRecordingPlugin.new()
+	var conn := _StubConnection.new()
+	plugin._pending["rid-resume"] = {"connection": conn}
+	plugin._on_eval_runtime_error(["rid-resume", "boom"])
+	assert_eq(conn.captured.size(), 1, "the error reply is sent as before")
+	assert_eq(conn.captured[0]["payload"]["error"]["code"], ErrorCodes.EVAL_RUNTIME_ERROR)
+	assert_eq(plugin.resumed, 1, "the reported error resumes the game once")
+	conn.free()
+
+
+func test_eval_error_handlers_resume_without_connection() -> void:
+	## The reply has nowhere to go once the MCP connection is gone, but the
+	## break the eval caused still has to be undone.
+	var plugin := _ResumeRecordingPlugin.new()
+	plugin._pending["rid-gone-runtime"] = {"connection": null}
+	plugin._on_eval_runtime_error(["rid-gone-runtime", "boom"])
+	plugin._pending["rid-gone-grace"] = {"connection": null, "acked": true, "compiled": false}
+	plugin._on_eval_grace("rid-gone-grace")
+	assert_eq(plugin.resumed, 2, "both error handlers resume with no connection to answer")
+	assert_false(plugin._pending.has("rid-gone-runtime") or plugin._pending.has("rid-gone-grace"),
+		"both pending entries are cleared")
 
 
 # --- #518: EVAL_HUNG / EVAL_RESULT_TOO_LARGE classification ---
