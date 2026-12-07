@@ -5,20 +5,37 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
-## Unreleased
+## 4.5.3 (2026-12-07)
 
 ### Fixed
 
-- `game_eval` no longer freezes a debug-build game at the engine's debugger
-  interrupt loop. Caller code that fails to parse is now compiled in the
-  editor first and rejected with `EVAL_COMPILE_ERROR` before the game ever
-  sees it, with the parser's message and the caller's line number in the
-  reply, and when an eval raises a runtime error the plugin resumes the
-  game (the same Continue + foreground messages the Debugger panel's
-  Continue button sends) after reporting the error. The game-side helper
-  also no longer sends a second reply for an eval the editor already
-  answered via its error probe, and eval errors that hit a game parked at a
-  debugger break now say so instead of claiming the game is backgrounded.
+- A failed `game_eval` no longer freezes a debug-build game. Eval code that
+  failed to parse, or raised a runtime error, parked the game at the
+  engine's debugger break, and every later `game_eval` answered
+  `EVAL_GAME_NOT_READY` until someone pressed Continue in the Debugger
+  panel. Eval code is now compiled in the editor first; code that fails to
+  parse returns `EVAL_COMPILE_ERROR` and never reaches the game. The reply
+  carries the parser's message and the line in your code whenever the
+  editor captures them. After an eval raises a runtime error the plugin
+  reports it and then resumes the game. The game's own script errors and
+  breakpoints you set stay parked, except a breakpoint on the eval's own
+  path, which the resume passes
+  ([#1349](https://github.com/hi-godot/godot-ai/pull/1349)).
+- A `game_eval` sent to a game that is already parked at a debugger break
+  now says so, with the break's reason, instead of saying the game is
+  backgrounded or frozen
+  ([#1349](https://github.com/hi-godot/godot-ai/pull/1349)).
+
+### Changed
+
+- `EVAL_GAME_NOT_READY` now names its cause in `error.data.sub_code`:
+  `GAME_NOT_READY_BREAK`, `GAME_NOT_READY_LAUNCHING`,
+  `GAME_NOT_READY_NOT_LIVE`, `GAME_NOT_READY_NO_HELPER`,
+  `GAME_NOT_READY_NO_RUN`, `GAME_NOT_READY_RUN_ENDED`,
+  `GAME_NOT_READY_RUN_CHANGED`, `GAME_NOT_READY_SESSION_GONE`,
+  `GAME_NOT_READY_LIVENESS_TIMEOUT` or `GAME_NOT_READY_LOOP_STALLED`. The
+  top-level code is unchanged
+  ([#1354](https://github.com/hi-godot/godot-ai/pull/1354)).
 
 ## 4.5.2 (2026-12-06)
 
