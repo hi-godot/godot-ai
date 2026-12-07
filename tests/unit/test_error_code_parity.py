@@ -44,11 +44,13 @@ def _parse_gdscript_codes() -> dict[str, str]:
     ## FilesystemDiscoverySubCode by test_filesystem_discovery_sub_codes.py.
     ## `MUTATION_SUB_` constants are the #1120 filesystem_manage INVALID_PARAMS
     ## refusal sub-codes, synced against FilesystemMutationSubCode by
-    ## test_filesystem_mutation_sub_codes.py.
+    ## test_filesystem_mutation_sub_codes.py. `GAME_NOT_READY_SUB_` constants
+    ## are the EVAL_GAME_NOT_READY sub-codes, synced against
+    ## GameNotReadySubCode by test_game_not_ready_sub_codes.py.
     return {
         name: value
         for name, value in _CONST_RE.findall(text)
-        if not name.startswith(("SUB_", "DISCOVERY_SUB_", "MUTATION_SUB_"))
+        if not name.startswith(("SUB_", "DISCOVERY_SUB_", "MUTATION_SUB_", "GAME_NOT_READY_SUB_"))
     }
 
 

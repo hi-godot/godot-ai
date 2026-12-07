@@ -225,6 +225,34 @@ const SUB_EDITOR_UNAVAILABLE := "EDITOR_UNAVAILABLE"
 ## future expires. See connection.gd::service_transport_during_exclusive_run.
 const SUB_EDITOR_TEST_RUNNING := "EDITOR_TEST_RUNNING"
 
+## Why a game-side request replied EVAL_GAME_NOT_READY, in
+## `error.data.sub_code`. The top-level code stays EVAL_GAME_NOT_READY; these
+## name which state the game was in, so telemetry can separate a game parked
+## at a debugger break from one that stopped, is still starting, or has a
+## stalled main loop. Keep in sync with
+## protocol/errors.py::GameNotReadySubCode — enforced by
+## tests/unit/test_game_not_ready_sub_codes.py.
+## The editor is playing, but no run was tracked when the request arrived.
+const GAME_NOT_READY_SUB_NO_RUN := "GAME_NOT_READY_NO_RUN"
+## The run ended while the request waited or was in flight.
+const GAME_NOT_READY_SUB_RUN_ENDED := "GAME_NOT_READY_RUN_ENDED"
+## A different run replaced the one the request started against.
+const GAME_NOT_READY_SUB_RUN_CHANGED := "GAME_NOT_READY_RUN_CHANGED"
+## The helper registered, but its debugger session is no longer active.
+const GAME_NOT_READY_SUB_SESSION_GONE := "GAME_NOT_READY_SESSION_GONE"
+## The game is still starting and the helper has not registered yet.
+const GAME_NOT_READY_SUB_LAUNCHING := "GAME_NOT_READY_LAUNCHING"
+## The helper never registered within the ready window.
+const GAME_NOT_READY_SUB_NOT_LIVE := "GAME_NOT_READY_NOT_LIVE"
+## The game is parked at a debugger break.
+const GAME_NOT_READY_SUB_BREAK := "GAME_NOT_READY_BREAK"
+## The running game has no helper autoload.
+const GAME_NOT_READY_SUB_NO_HELPER := "GAME_NOT_READY_NO_HELPER"
+## The helper did not answer the liveness probe in time.
+const GAME_NOT_READY_SUB_LIVENESS_TIMEOUT := "GAME_NOT_READY_LIVENESS_TIMEOUT"
+## The helper answered, but reported that its main loop is not advancing.
+const GAME_NOT_READY_SUB_LOOP_STALLED := "GAME_NOT_READY_LOOP_STALLED"
+
 ## Terminal code for a test run that hit its between-test abort ceiling
 ## before finishing. error.data carries the partial summary; full partial
 ## results stay retrievable via get_test_results.
@@ -250,6 +278,14 @@ static func make_not_ready(
 	if not hint.is_empty():
 		data["hint"] = hint
 	err["error"]["data"] = data
+	return err
+
+
+## Build an EVAL_GAME_NOT_READY error naming its cause in `data.sub_code`
+## (one of the GAME_NOT_READY_SUB_* constants).
+static func make_game_not_ready(sub_code: String, message: String) -> Dictionary:
+	var err := make(EVAL_GAME_NOT_READY, message)
+	err["error"]["data"] = {"sub_code": sub_code}
 	return err
 
 

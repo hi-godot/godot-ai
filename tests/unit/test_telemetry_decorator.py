@@ -144,6 +144,46 @@ class TestTelemetryToolSync:
         assert rec.data["error_sub_code"] == "DISCOVERY_LINKED_ENTRY"
         assert "secret-project" not in str(rec.data)
 
+    def test_records_game_not_ready_sub_code(self, isolated_collector) -> None:
+        """EVAL_GAME_NOT_READY carries data.sub_code naming the game state;
+        telemetry records it as error_sub_code and nothing else from data."""
+        _, sent = isolated_collector
+
+        @tel.telemetry_tool("editor_manage")
+        def my_tool() -> None:
+            raise GodotCommandError(
+                code="EVAL_GAME_NOT_READY",
+                message="The game is paused at a debugger break: res://secret-project/a.gd",
+                data={"sub_code": "GAME_NOT_READY_BREAK", "game_status": {"status": "break"}},
+            )
+
+        with pytest.raises(GodotCommandError):
+            my_tool()
+        _wait_for(sent, 1)
+
+        rec = sent[0]
+        assert rec.data["error"] == "EVAL_GAME_NOT_READY"
+        assert rec.data["error_sub_code"] == "GAME_NOT_READY_BREAK"
+        assert "secret-project" not in str(rec.data)
+        assert "game_status" not in str(rec.data)
+
+    def test_game_not_ready_drops_other_families_sub_codes(self, isolated_collector) -> None:
+        _, sent = isolated_collector
+
+        @tel.telemetry_tool("editor_manage")
+        def my_tool() -> None:
+            raise GodotCommandError(
+                code="EVAL_GAME_NOT_READY",
+                message="not ready",
+                data={"sub_code": "EDITOR_PLAYING"},
+            )
+
+        with pytest.raises(GodotCommandError):
+            my_tool()
+        _wait_for(sent, 1)
+
+        assert "error_sub_code" not in sent[0].data
+
     def test_discovery_drops_other_families_sub_codes(self, isolated_collector) -> None:
         """Each error code admits only its own vocabulary: an EDITOR_NOT_READY
         sub-code on a discovery failure is dropped, not mis-attributed."""
