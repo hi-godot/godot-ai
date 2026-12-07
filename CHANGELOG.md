@@ -14,10 +14,12 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   engine's debugger break, and every later `game_eval` answered
   `EVAL_GAME_NOT_READY` until someone pressed Continue in the Debugger
   panel. Eval code is now compiled in the editor first; code that fails to
-  parse returns `EVAL_COMPILE_ERROR` with the parser's message and the
-  line in your code, and never reaches the game. After an eval raises a
-  runtime error the plugin reports it and then resumes the game. The game's
-  own script errors and breakpoints you set stay parked
+  parse returns `EVAL_COMPILE_ERROR` and never reaches the game. The reply
+  carries the parser's message and the line in your code whenever the
+  editor captures them. After an eval raises a runtime error the plugin
+  reports it and then resumes the game. The game's own script errors and
+  breakpoints you set stay parked, except a breakpoint on the eval's own
+  path, which the resume passes
   ([#1349](https://github.com/hi-godot/godot-ai/pull/1349)).
 - A `game_eval` sent to a game that is already parked at a debugger break
   now says so, with the break's reason, instead of saying the game is
