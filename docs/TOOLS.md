@@ -696,11 +696,16 @@ debugger only while a capture runs.
 - `visual`: render `cpu_ms`/`gpu_ms` stats and the 200 most expensive passes
   and categories (`areas_total` counts all), keyed by the Visual Profiler's
   tree path; `leaf=true` marks a pass, `leaf=false` a category that sums the
-  passes under it.
-- `monitors`: `avg`, `min`, percentiles, `max` and `last`, in the raw units
-  `Performance` reports (seconds, bytes, counts). Custom monitors are labelled
-  with the names the game helper reports at `profiler_start`; a game without
-  the helper reports them as `custom_0`, `custom_1`, ...
+  passes under it plus the interval from its opening mark, as the Visual
+  Profiler panel does. A tick that drew nothing new repeats the last render's
+  frame number and is counted once.
+- `monitors`: the built-in `Performance` monitors, each with `avg`, `min`,
+  percentiles, `max` and `last`, in the raw units `Performance` reports
+  (seconds, bytes, counts).
+- `custom_monitors`: the game's custom monitors, kept apart from the built-in
+  names (a custom ID may repeat one). They are labelled with the names the game
+  helper reports at `profiler_start`; a game without the helper reports them as
+  `custom_0`, `custom_1`, ...
 
 Functions, server steps and render passes are summed as frames arrive and
 cover the whole capture. `last_frames=N` limits the time stats and per-frame

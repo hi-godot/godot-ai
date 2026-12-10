@@ -106,7 +106,8 @@ to this editor's debugger: one started with project_run, or one launched with
         physics/script time stats (avg, min, p50, p90, p99, max, in ms), the
         top_n (max 200) script functions by "self", "total" or "calls",
         server step averages, render CPU/GPU stats and per-pass averages,
-        monitor stats, and the frame-rate cap (capped=true when frames sat at
+        monitor stats (custom monitors under custom_monitors), and the
+        frame-rate cap (capped=true when frames sat at
         it). Functions, servers and render passes cover the whole capture;
         last_frames=N limits the time stats and per-frame rows to the newest
         N frames of each stream. per_frame=True adds per-frame timing rows, paged by

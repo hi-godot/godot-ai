@@ -46,8 +46,9 @@ const PROFILERS_ON_META := &"_godot_ai_profilers_on"
 ## packed float array: about 4 MB at the caps, plus 4 KB of median samples per
 ## distinct script function.
 class Capture extends RefCounted:
-	## Timing rows kept per stream (10 minutes at 60 fps). Reaching a cap ends
-	## the capture (the handler switches the profilers off) with truncated=true.
+	## Timing rows kept per stream (10 minutes at 60 fps). The frame that fills
+	## a cap ends the capture (the handler switches the profilers off) with
+	## truncated=true.
 	const MAX_FRAMES := 36000
 	## Monitor samples arrive about once a second: one hour.
 	const MAX_MONITOR_FRAMES := 3600
@@ -91,6 +92,8 @@ class Capture extends RefCounted:
 		timing.append(f.process_time * 1000.0)
 		timing.append(f.physics_time * 1000.0)
 		timing.append(f.script_time * 1000.0)
+		if script_frames() >= MAX_FRAMES:
+			truncated = true
 		for server in f.servers:
 			var funcs: Dictionary = f.servers[server]
 			for fn in funcs:
@@ -110,12 +113,19 @@ class Capture extends RefCounted:
 
 	## `v` is decode_visual_frame()'s result.
 	func add_visual_frame(v: Dictionary) -> void:
+		## The game sends the RenderingServer's last profile every tick, so a
+		## tick that drew nothing new (low-processor mode, an unchanged scene)
+		## repeats the previous frame number. Count each render once.
+		if not render.is_empty() and float(v.frame) <= render[render.size() - RENDER_STRIDE]:
+			return
 		if render_frames() >= MAX_FRAMES:
 			truncated = true
 			return
 		render.append(float(v.frame))
 		render.append(v.cpu_ms)
 		render.append(v.gpu_ms)
+		if render_frames() >= MAX_FRAMES:
+			truncated = true
 		for path in v.areas:
 			var area: Array = v.areas[path]
 			var acc: Array = areas.get(path, [])
@@ -134,6 +144,8 @@ class Capture extends RefCounted:
 		for i in raw.size():
 			values[i] = float(raw[i]) if (raw[i] is int or raw[i] is float) else NAN
 		monitors.append([names, values])
+		if monitors.size() >= MAX_MONITOR_FRAMES:
+			truncated = true
 
 	## Reservoir sampling: keeps a uniform sample of every frame the function
 	## ran in. `seen` counts frames including this one.
@@ -275,7 +287,9 @@ func profiler_get(params: Dictionary) -> Dictionary:
 	data["functions"] = summarize_functions(_capture, _signatures, top_n, sort_by)
 	data["servers"] = summarize_servers(_capture.servers, _capture.script_frames())
 	data["visual"] = summarize_visual(render, _capture.areas, _capture.render_frames())
-	data["monitors"] = summarize_monitors(_capture.monitors, _custom_monitor_names)
+	var monitors := summarize_monitors(_capture.monitors, _custom_monitor_names)
+	data["monitors"] = monitors.builtin
+	data["custom_monitors"] = monitors.custom
 	data["hardware"] = _hardware
 	if per_frame:
 		var page := per_frame_page(timing, render, page_offset, page_limit)
@@ -594,12 +608,16 @@ static func decode_visual_frame(raw: Array) -> Dictionary:
 		if name.begins_with("<"):
 			stack.pop_back()
 			continue
-		if name.begins_with(">"):
-			stack.append(name.substr(1).strip_edges())
-			continue
-		name = name.strip_edges()
 		var cpu: float = areas[i + 1][1] - areas[i][1]
 		var gpu: float = areas[i + 1][2] - areas[i][2]
+		if name.begins_with(">"):
+			## As in the editor's Visual Profiler: a category starts with the
+			## interval from its opening mark to the next one, then sums the
+			## passes inside it. The enclosing categories don't get that interval.
+			stack.append(name.substr(1).strip_edges())
+			_add_area(result.areas, "/".join(PackedStringArray(stack)), cpu, gpu, false)
+			continue
+		name = name.strip_edges()
 		var path := ""
 		for category in stack:
 			path += category
@@ -743,9 +761,12 @@ static func summarize_visual(render: PackedFloat64Array, area_sums: Dictionary, 
 ## ones in the order the game announced them. A frame recorded before its
 ## names arrived takes the latest names when their count matches, otherwise
 ## placeholders (custom_0, ...), so no value is silently dropped.
+## Returns {"builtin": {name: stats}, "custom": {id: stats}}: custom monitor
+## IDs are kept apart from the built-in names, as the editor's own Monitors
+## panel does, since a game may register a custom ID such as "time_fps".
 static func summarize_monitors(frames: Array, latest_custom_names: Array = []) -> Dictionary:
 	var builtin := monitor_names()
-	var series := {}
+	var series := [{}, {}]  # built-in, custom
 	for frame in frames:
 		var custom: Array = frame[0]
 		var raw: PackedFloat64Array = frame[1]
@@ -757,19 +778,23 @@ static func summarize_monitors(frames: Array, latest_custom_names: Array = []) -
 				custom = []
 				for i in extra:
 					custom.append("custom_%d" % i)
-		var names: Array = builtin + custom
-		for i in mini(raw.size(), names.size()):
-			if names[i] == null or is_nan(raw[i]):
+		for i in raw.size():
+			var is_custom := i >= builtin.size()
+			var name: Variant = custom[i - builtin.size()] if is_custom else builtin[i]
+			if name == null or is_nan(raw[i]):
 				continue
-			if not series.has(names[i]):
-				series[names[i]] = []
-			series[names[i]].append(raw[i])
-	var out := {}
-	for key in series:
-		var values: Array = series[key]
-		var s := stats(values)
-		s["last"] = values[-1]
-		out[key] = s
+			var bucket: Dictionary = series[1 if is_custom else 0]
+			if not bucket.has(name):
+				bucket[name] = []
+			bucket[name].append(raw[i])
+	var out := {"builtin": {}, "custom": {}}
+	for k in 2:
+		var target: Dictionary = out["custom" if k == 1 else "builtin"]
+		for key in series[k]:
+			var values: Array = series[k][key]
+			var s := stats(values)
+			s["last"] = values[-1]
+			target[key] = s
 	return out
 
 

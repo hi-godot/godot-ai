@@ -106,6 +106,22 @@ func test_decode_visual_frame_turns_timestamps_into_durations() -> void:
 	assert_eq(v.areas["Render"], [2.0, 2.5, false], "a category sums the passes inside it")
 
 
+func test_visual_category_includes_its_opening_interval() -> void:
+	## As the editor's panel adds it up: Render opens at 1 ms, its pass runs
+	## from 2 to 4 ms, so Render is 3 ms and the pass 2 ms.
+	var raw := [
+		10, 15,
+		"Begin", 0.0, 0.0,
+		"> Render", 1.0, 1.0,
+		"Pass A", 2.0, 2.0,
+		"<", 4.0, 4.0,
+		"End", 5.0, 5.0,
+	]
+	var v: Dictionary = ProfilerHandler.decode_visual_frame(raw)
+	assert_eq(v.areas["Render"], [3.0, 3.0, false])
+	assert_eq(v.areas["Render/Pass A"], [2.0, 2.0, true])
+
+
 func test_truncated_frames_decode_without_error() -> void:
 	assert_eq(ProfilerHandler.decode_servers_frame([1, 2]), {})
 	var partial: Dictionary = ProfilerHandler.decode_servers_frame(SERVERS_FRAME.slice(0, 12))
@@ -379,7 +395,7 @@ func test_monitor_names_stay_bound_to_their_frames() -> void:
 	_handler._on_debug_data("performance:profile_names", [["ai/jobs"], [0]])
 	_handler._on_debug_data("performance:profile_frame", _monitor_frame([20]))
 	_handler._capturing = false
-	var monitors: Dictionary = _handler.profiler_get({}).data.monitors
+	var monitors: Dictionary = _handler.profiler_get({}).data.custom_monitors
 	assert_has_key(monitors, "ai/agents")
 	assert_eq(monitors["ai/agents"].count, 1)
 	assert_eq(monitors["ai/agents"].last, 10.0)
@@ -398,7 +414,7 @@ func test_start_asks_the_game_for_custom_monitor_names() -> void:
 	debugger.emit_signal("debug_data", "mcp:monitor_names_response", [["ai/agents"]])
 	debugger.emit_signal("debug_data", "performance:profile_frame", _monitor_frame([7]))
 	_handler.profiler_stop({})
-	var agents: Dictionary = _handler.profiler_get({}).data.monitors["ai/agents"]
+	var agents: Dictionary = _handler.profiler_get({}).data.custom_monitors["ai/agents"]
 	assert_eq(agents.count, 2)
 	assert_eq(agents.last, 7.0)
 
@@ -408,9 +424,39 @@ func test_unnamed_custom_monitors_keep_placeholder_names() -> void:
 	_handler._profilers.assign(["monitors"])
 	_handler._on_debug_data("performance:profile_frame", _monitor_frame([4, 5]))
 	_handler._capturing = false
-	var monitors: Dictionary = _handler.profiler_get({}).data.monitors
+	var monitors: Dictionary = _handler.profiler_get({}).data.custom_monitors
 	assert_eq(monitors["custom_0"].last, 4.0, "a game without the helper still reports its values")
 	assert_eq(monitors["custom_1"].last, 5.0)
+
+
+func test_custom_monitor_ids_stay_apart_from_built_in_names() -> void:
+	## Godot only checks a custom ID against other custom IDs, so a game may
+	## register one called "time_fps" next to the built-in FPS monitor.
+	_handler._capturing = true
+	_handler._profilers.assign(["monitors"])
+	_handler._on_debug_data("performance:profile_names", [["time_fps"], [0]])
+	var raw := _monitor_frame([5])
+	raw[Performance.TIME_FPS] = 60
+	_handler._on_debug_data("performance:profile_frame", raw)
+	_handler._capturing = false
+	var data: Dictionary = _handler.profiler_get({}).data
+	assert_eq(data.monitors.time_fps.count, 1)
+	assert_eq(data.monitors.time_fps.last, 60.0)
+	assert_eq(data.custom_monitors.time_fps.last, 5.0)
+
+
+func test_a_repeated_render_frame_counts_once() -> void:
+	## A tick that drew nothing new resends the last render profile.
+	_handler._capturing = true
+	_handler._profilers.assign(["visual"])
+	_handler._on_debug_data("visual:profile_frame", _visual_frame(10))
+	_handler._on_debug_data("visual:profile_frame", _visual_frame(10))
+	_handler._on_debug_data("visual:profile_frame", _visual_frame(11))
+	_handler._capturing = false
+	var data: Dictionary = _handler.profiler_get({"per_frame": true}).data
+	assert_eq(data.frames.visual, 2)
+	assert_eq(data.per_frame.map(func(r): return r.frame), [10, 11])
+	assert_eq(data.visual.gpu_ms.count, 2)
 
 
 func test_start_accepts_a_session_the_editor_did_not_launch() -> void:
@@ -475,12 +521,12 @@ func test_reaching_the_frame_cap_ends_the_capture() -> void:
 	var debugger := _fake_debugger()
 	_handler._target_finder = func(): return {"session": session, "debugger": debugger}
 	_handler.profiler_start({"profilers": ["scripts"]})
-	var full := PackedFloat64Array()
-	full.resize(ProfilerHandler.Capture.MAX_FRAMES * ProfilerHandler.Capture.TIMING_STRIDE)
-	_handler._capture.timing = full
+	var one_slot_left := PackedFloat64Array()
+	one_slot_left.resize((ProfilerHandler.Capture.MAX_FRAMES - 1) * ProfilerHandler.Capture.TIMING_STRIDE)
+	_handler._capture.timing = one_slot_left
 	debugger.emit_signal("debug_data", "servers:profile_frame", SERVERS_FRAME)
 	var data: Dictionary = _handler.profiler_status({}).data
-	assert_false(data.capturing, "a full capture stops itself")
+	assert_false(data.capturing, "the frame that fills the cap ends the capture")
 	assert_true(data.truncated)
 	assert_eq(data.frames.scripts, ProfilerHandler.Capture.MAX_FRAMES)
 	assert_eq(session.calls, [["servers", true, [128, false]], ["servers", false, []]],
