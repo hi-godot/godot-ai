@@ -130,6 +130,7 @@ var _post_update_replaced_version := ""
 ## plugin may replace without the user's click.
 var _post_update_owned_instance_id := ""
 var _pre_update_owned_instance_id := ""
+var _post_update_owned_recorded := false
 var _post_update_refusal_logged := ""
 ## Clients the post-update migration left unchanged (`{id, reason}`), named
 ## in the dock's completion banner so the user knows to click Configure.
@@ -1046,8 +1047,7 @@ func _finish_post_update() -> void:
 	## files until a fresh editor process can safely prune older generations.
 	if not get_tree().root.has_meta("godot_ai_retained_update_scripts"):
 		UpdateInstaller.prune_backups(str(_post_update_outcome.get("from_version", "")))
-	_post_update_replaced_version = str(_post_update_outcome.get("from_version", ""))
-	_post_update_owned_instance_id = str(_post_update_outcome.get("owned_server_instance_id", ""))
+	_adopt_post_update_identity(_post_update_outcome)
 	_post_update_reprobes_left = POST_UPDATE_REPROBE_LIMIT
 	_post_update_stale_reprobes_left = POST_UPDATE_STALE_REPROBE_LIMIT
 	_post_update_replacements_left = POST_UPDATE_REPLACEMENT_LIMIT
@@ -1062,6 +1062,15 @@ func _finish_post_update() -> void:
 	_present_post_update_complete()
 	_fan_post_update_outcome()
 	_release_normal_startup()
+
+
+## What the update record says about the server this editor owned before
+## the update. Plugins with the field always write it ("" when they owned no
+## server); only a record from an older plugin lacks it entirely.
+func _adopt_post_update_identity(outcome: Dictionary) -> void:
+	_post_update_replaced_version = str(outcome.get("from_version", ""))
+	_post_update_owned_instance_id = str(outcome.get("owned_server_instance_id", ""))
+	_post_update_owned_recorded = outcome.has("owned_server_instance_id")
 
 
 func _present_post_update_failure() -> void:
@@ -1611,6 +1620,13 @@ func _update_may_replace(snapshot: Dictionary) -> bool:
 	if not _post_update_owned_instance_id.is_empty() and instance_id == _post_update_owned_instance_id:
 		return true
 	if str(snapshot.get("conflict_owner_type", "")) != "attach":
+		return false
+	## An AI client's bridge respawned a backend on this editor's port. That
+	## is ours to replace only when this editor held the port before the
+	## update. An editor that only adopted a shared bridge backend owned
+	## nothing, and that backend may still serve other editors. A record from
+	## an older plugin cannot say, so it keeps the earlier rule.
+	if _post_update_owned_recorded and _post_update_owned_instance_id.is_empty():
 		return false
 	if conflict_version == _post_update_replaced_version:
 		return true
