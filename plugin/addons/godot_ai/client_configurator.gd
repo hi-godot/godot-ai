@@ -1501,16 +1501,38 @@ static func _preview_json_entries(client: Client, context: Dictionary, entries: 
 			elif gated:
 				_append_json_entries(client, tier.get("data", {}), path, true, entries)
 		return true
-	var path := effective_authoritative_path(client.id, context)
+	var path := _authoritative_path_for(client, context)
 	if path.is_empty():
 		return false
-	if not FileAccess.file_exists(path):
+	var read_path := _preview_read_path(client, path)
+	if read_path.is_empty():
 		return true
-	var read: Dictionary = JsonStrategy._read_file_text(path, true)
+	var read: Dictionary = JsonStrategy._read_file_text(read_path, true)
 	if not bool(read.get("ok", false)):
 		return false
-	_append_json_entries(client, read.get("data", {}), path, false, entries)
+	var start := entries.size()
+	_append_json_entries(client, read.get("data", {}), read_path, false, entries)
+	_name_seed_entries(entries, start, read_path, path)
 	return true
+
+
+## The file Configure reads: the client's own, or, while that does not exist
+## yet, the seed it copies from (wildcard-package clients). "" when neither
+## exists, so there is nothing to change.
+static func _preview_read_path(client: Client, path: String) -> String:
+	if FileAccess.file_exists(path):
+		return path
+	var seed := str(client.resolved_config_path_details().get("seed_path", ""))
+	if not seed.is_empty() and FileAccess.file_exists(seed):
+		return seed
+	return ""
+
+
+static func _name_seed_entries(entries: Array[Dictionary], start: int, read_path: String, path: String) -> void:
+	if read_path == path:
+		return
+	for index in range(start, entries.size()):
+		entries[index]["where"] = "%s (Configure copies it into %s)" % [read_path, path]
 
 
 static func _preview_toml_entries(client: Client, entries: Array[Dictionary]) -> bool:
@@ -1518,9 +1540,10 @@ static func _preview_toml_entries(client: Client, entries: Array[Dictionary]) ->
 	var path := str(resolution.get("path", ""))
 	if not str(resolution.get("error", "")).is_empty() or path.is_empty():
 		return false
-	if not FileAccess.file_exists(path):
+	var read_path := _preview_read_path(client, path)
+	if read_path.is_empty():
 		return true
-	var read: Dictionary = TomlStrategy._read_or_init(path)
+	var read: Dictionary = TomlStrategy._read_or_init(read_path)
 	if not bool(read.get("ok", false)):
 		return false
 	var lines: Array[String] = TomlStrategy._split_lines(String(read.get("data", "")))
@@ -1541,7 +1564,8 @@ static func _preview_toml_entries(client: Client, entries: Array[Dictionary]) ->
 		if not bool(decoded.get("ok", false)):
 			return false
 		launch[key] = decoded["value"]
-	entries.append(_preview_entry(path, path, Client.entry_launch_values(launch), false))
+	entries.append(_preview_entry(read_path, read_path, Client.entry_launch_values(launch), false))
+	_name_seed_entries(entries, entries.size() - 1, read_path, path)
 	return true
 
 
@@ -1550,9 +1574,10 @@ static func _preview_yaml_entries(client: Client, entries: Array[Dictionary]) ->
 	var path := str(resolution.get("path", ""))
 	if not str(resolution.get("error", "")).is_empty() or path.is_empty():
 		return false
-	if not FileAccess.file_exists(path):
+	var read_path := _preview_read_path(client, path)
+	if read_path.is_empty():
 		return true
-	var read: Dictionary = YamlStrategy._read(path)
+	var read: Dictionary = YamlStrategy._read(read_path)
 	if not bool(read.get("ok", false)):
 		return false
 	var doc: Dictionary = YamlStrategy._scan_document(String(read.get("data", "")))
@@ -1562,7 +1587,8 @@ static func _preview_yaml_entries(client: Client, entries: Array[Dictionary]) ->
 	if found.has("error"):
 		return false
 	if bool(found.get("found", false)) and found.get("data") is Dictionary:
-		entries.append(_preview_entry(path, path, Client.entry_launch_values(found["data"]), false))
+		entries.append(_preview_entry(read_path, read_path, Client.entry_launch_values(found["data"]), false))
+		_name_seed_entries(entries, entries.size() - 1, read_path, path)
 	return true
 
 
@@ -1677,29 +1703,42 @@ const ATTACH_DEFAULT_HTTP_PORT := 8000
 
 
 static func endpoint_from_launch_values(values: PackedStringArray) -> Dictionary:
-	var attach := false
-	for index in values.size():
-		var value := values[index].strip_edges()
-		if value == "attach":
-			attach = true
-		if value == "--port" and index + 1 < values.size():
-			var next := values[index + 1].strip_edges()
-			if next.is_valid_int():
-				return {"port": int(next), "host": "", "known": true}
-		elif value.begins_with("--port="):
-			var tail := value.trim_prefix("--port=")
-			if tail.is_valid_int():
-				return {"port": int(tail), "host": "", "known": true}
-		elif value.contains("://"):
-			var url := RegEx.create_from_string("^([a-zA-Z][a-zA-Z0-9+.-]*)://(\\[[^\\]]+\\]|[^/:?#]+)(?::(\\d+))?").search(value)
-			if url != null:
-				var scheme := url.get_string(1).to_lower()
-				var port_text := url.get_string(3)
-				var port := int(port_text) if not port_text.is_empty() else (443 if scheme == "https" else 80)
-				return {"port": port, "host": _remote_host(url.get_string(2)), "known": true}
-	if attach:
-		return {"port": ATTACH_DEFAULT_HTTP_PORT, "host": "", "known": true}
+	## An attach launch is local whatever else its argv holds: uvx's own
+	## `--index https://…` / `--find-links` URLs precede `attach` and name a
+	## package index, not the server.
+	var attach_at := values.find("attach")
+	if attach_at >= 0 or values.has("--port") or _has_port_assignment(values):
+		for index in range(maxi(attach_at, 0), values.size()):
+			var value := values[index].strip_edges()
+			if value == "--port" and index + 1 < values.size():
+				var next := values[index + 1].strip_edges()
+				if next.is_valid_int():
+					return {"port": int(next), "host": "", "known": true}
+			elif value.begins_with("--port="):
+				var tail := value.trim_prefix("--port=")
+				if tail.is_valid_int():
+					return {"port": int(tail), "host": "", "known": true}
+		if attach_at >= 0:
+			return {"port": ATTACH_DEFAULT_HTTP_PORT, "host": "", "known": true}
+	## Without attach or --port only a URL entry names the server.
+	for raw in values:
+		var value := raw.strip_edges()
+		if not value.contains("://"):
+			continue
+		var url := RegEx.create_from_string("^([a-zA-Z][a-zA-Z0-9+.-]*)://(\\[[^\\]]+\\]|[^/:?#]+)(?::(\\d+))?").search(value)
+		if url != null:
+			var scheme := url.get_string(1).to_lower()
+			var port_text := url.get_string(3)
+			var port := int(port_text) if not port_text.is_empty() else (443 if scheme == "https" else 80)
+			return {"port": port, "host": _remote_host(url.get_string(2)), "known": true}
 	return {"port": 0, "host": "", "known": false}
+
+
+static func _has_port_assignment(values: PackedStringArray) -> bool:
+	for value in values:
+		if value.strip_edges().begins_with("--port="):
+			return true
+	return false
 
 
 ## Empty for this machine; the host otherwise.
@@ -1795,6 +1834,10 @@ static func effective_authoritative_path(id: String, launch_context: Dictionary 
 	var client := ClientRegistry.get_by_id(id)
 	if client == null:
 		return ""
+	return _authoritative_path_for(client, launch_context)
+
+
+static func _authoritative_path_for(client: Client, launch_context: Dictionary) -> String:
 	var resolution := client.resolved_config_path_details()
 	var fallback := str(resolution.get("path", ""))
 	var context := launch_context

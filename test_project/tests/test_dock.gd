@@ -953,6 +953,154 @@ func test_dsh_plain_row_that_configure_migrates_is_previewed() -> void:
 	assert_eq(int(entries[0].port), 47999)
 
 
+func test_real_uvx_launch_reads_as_this_editor() -> void:
+	## Review of #1370: Configure's own uvx launch puts `--index https://…`
+	## before `attach --port N`. That URL names a package index, not a
+	## server, so the entry Configure writes must read as this machine.
+	var context := McpClientConfigurator.capture_launch_context()
+	context["allow_dev_venv"] = false
+	context["http_port"] = 47123
+	var launch := McpClientConfigurator.resolve_attach_launch(context, {
+		"venv_python": "", "uvx_path": OS.get_executable_path(),
+	})
+	assert_true(bool(launch.get("ok", false)), str(launch))
+	var values := PackedStringArray([str(launch.get("command", ""))])
+	for arg in launch.get("args", []):
+		values.append(str(arg))
+	var has_url := false
+	for value in values:
+		has_url = has_url or value.contains("://")
+	if not has_url:
+		skip("this build's uv policy adds no index URL, so the case cannot arise")
+		return
+	assert_eq(
+		McpClientConfigurator.endpoint_from_launch_values(values),
+		{"port": 47123, "host": "", "known": true},
+		"the attach port, never the package index"
+	)
+	## The same values as the JSON entry Configure writes for a client.
+	var client := McpClientRegistry.get_by_id("cursor")
+	var entry := McpClientConfigurator.JsonStrategy.build_entry(client, "http://127.0.0.1:47123/mcp", null, launch, false)
+	assert_eq(
+		McpClientConfigurator.endpoint_from_launch_values(McpClient.entry_launch_values(entry)),
+		{"port": 47123, "host": "", "known": true}
+	)
+
+
+func test_preview_reads_the_seed_a_new_private_config_copies() -> void:
+	## Review of #1370: while a wildcard package's own file does not exist,
+	## Configure copies the shared seed's entry into it. The preview reads the
+	## same file, so a seed entry on another live port is still caught.
+	var dir := _preview_scratch_dir("seed")
+	DirAccess.make_dir_recursive_absolute(dir.path_join("Pkg_abc"))
+	DirAccess.make_dir_recursive_absolute(dir.path_join("shared"))
+	var private_path := dir.path_join("Pkg_abc/cfg.json")
+	if FileAccess.file_exists(private_path):
+		DirAccess.remove_absolute(private_path)
+	var seed := dir.path_join("shared/cfg.json")
+	_write_text(seed, JSON.stringify({"mcpServers": {"godot-ai": {"url": "http://127.0.0.1:47999/mcp"}}}))
+	var templates := [dir.path_join("Pkg_*/cfg.json"), seed]
+	var client := McpClient.new()
+	client.id = "seed_fixture"
+	client.display_name = "Seed"
+	client.config_type = "json"
+	client.config_path_candidates = {"windows": templates, "linux": templates, "darwin": templates}
+	client.server_key_path = PackedStringArray(["mcpServers"])
+	assert_eq(str(client.resolved_config_path_details().get("seed_path", "")), seed, "fixture: a seeded private config")
+	if str(client.resolved_config_path_details().get("seed_path", "")) != seed:
+		return
+	var entries: Array[Dictionary] = []
+	assert_true(McpClientConfigurator._preview_json_entries(client, {"project_roots": PackedStringArray()}, entries))
+	assert_eq(entries.size(), 1)
+	assert_eq(int(entries[0].port), 47999)
+	assert_contains(str(entries[0].where), "copies it into")
+
+
+func test_preview_lists_exactly_the_files_configure_then_writes() -> void:
+	## Review of #1370: compare the preview with a real write. A layered JSON
+	## client's Configure changes exactly the tiers the preview listed.
+	var dir := _preview_scratch_dir("write_compare")
+	var v1 := dir.path_join("opencode.json")
+	var v2 := dir.path_join("opencode.jsonc")
+	var untouched := dir.path_join("other.json")
+	_write_text(v1, JSON.stringify({"mcp": {"godot-ai": {"type": "remote", "url": "http://127.0.0.1:47999/mcp"}}}))
+	_write_text(v2, JSON.stringify({"mcp": {"servers": {"godot-ai": {"type": "remote", "url": "http://127.0.0.1:47998/mcp"}}}}))
+	_write_text(untouched, "{}")
+	var client := McpClient.new()
+	client.id = "write_compare_fixture"
+	client.display_name = "Layered"
+	client.config_type = "json"
+	client.path_template = {"windows": v1, "unix": v1}
+	client.config_merge_path_templates = {"windows": PackedStringArray([v1, v2]), "unix": PackedStringArray([v1, v2])}
+	client.server_key_path = PackedStringArray(["mcp", "servers"])
+	client.server_key_path_legacy = PackedStringArray(["mcp"])
+	client.server_key_path_version_min = "2.0.0"
+	client.entry_extra_fields = {"type": "remote"}
+	var entries: Array[Dictionary] = []
+	assert_true(McpClientConfigurator._preview_json_entries(client, {"project_roots": PackedStringArray()}, entries))
+	var previewed := {}
+	for entry in entries:
+		previewed[str(entry.path)] = true
+	var before := {}
+	for path in [v1, v2, untouched]:
+		before[path] = FileAccess.get_file_as_string(path)
+	var result := McpClientConfigurator.JsonStrategy.configure(client, "godot-ai", "http://127.0.0.1:8123/mcp")
+	assert_eq(str(result.get("status", "")), "ok", str(result))
+	var changed := {}
+	for path in [v1, v2, untouched]:
+		if FileAccess.get_file_as_string(path) != before[path]:
+			changed[path] = true
+	assert_eq(changed, previewed, "the preview named exactly the files Configure changed")
+
+
+func test_claude_code_preview_matches_the_cli_sweep_and_the_fallback_write() -> void:
+	## Review of #1370: with the CLI, the preview lists an entry for every
+	## scope Configure's sweep removes from; without it, the fallback write
+	## changes exactly the file the preview names.
+	var client := McpClientRegistry.get_by_id("claude_code")
+	var home := _preview_scratch_dir("claude_compare_home")
+	var project := _preview_scratch_dir("claude_compare_project")
+	var user_file := home.path_join(".claude.json")
+	var project_file := project.path_join(".mcp.json")
+	var attach := func(port: int) -> Dictionary:
+		return {"type": "stdio", "command": "uvx", "args": ["godot-ai", "attach", "--port", str(port)]}
+	_write_text(user_file, JSON.stringify({
+		"mcpServers": {"godot-ai": attach.call(8000)},
+		"projects": {project: {"mcpServers": {"godot-ai": attach.call(47999)}}},
+	}))
+	_write_text(project_file, JSON.stringify({"mcpServers": {"godot-ai": attach.call(47998)}}))
+	var previous := OS.get_environment("CLAUDE_CONFIG_DIR")
+	OS.set_environment("CLAUDE_CONFIG_DIR", home)
+	var swept: Array[Dictionary] = []
+	McpClientConfigurator.preview_cli_entries_for(client, PackedStringArray([project]), true, "user", swept)
+	var listed_scopes := {}
+	for entry in swept:
+		for scope in McpClientConfigurator.CliStrategy._cleanup_scopes(client):
+			if str(entry.where).contains("(%s scope" % scope):
+				listed_scopes[scope] = true
+	var fallback: Array[Dictionary] = []
+	McpClientConfigurator.preview_cli_entries_for(client, PackedStringArray([project]), false, "user", fallback)
+	var context := McpClientConfigurator.capture_launch_context()
+	context["allow_dev_venv"] = false
+	var launch := McpClientConfigurator.resolve_attach_launch(context, {
+		"venv_python": "", "uvx_path": OS.get_executable_path(),
+	})
+	var before := {user_file: FileAccess.get_file_as_string(user_file), project_file: FileAccess.get_file_as_string(project_file)}
+	var result := McpClientConfigurator.JsonStrategy.configure(client, "godot-ai", "http://127.0.0.1:8000/mcp", launch)
+	OS.set_environment("CLAUDE_CONFIG_DIR", previous)
+	var sweep_scopes := McpClientConfigurator.CliStrategy._cleanup_scopes(client)
+	assert_eq(listed_scopes.size(), sweep_scopes.size(), "one previewed entry per scope the sweep removes from")
+	assert_eq(str(result.get("status", "")), "ok", str(result))
+	var changed: Array = []
+	for path in before:
+		if FileAccess.get_file_as_string(path) != before[path]:
+			changed.append(path)
+	var previewed: Array = []
+	for entry in fallback:
+		previewed.append(str(entry.path))
+	assert_eq(changed, previewed, "the fallback writes only the file its preview names")
+
+
 func test_entry_port_is_read_from_attach_args_and_urls() -> void:
 	var port := McpClientConfigurator.port_from_launch_values(PackedStringArray([
 		"uvx", "godot-ai==4.5.3", "attach", "--ws-port", "9501", "--port", "8002",
