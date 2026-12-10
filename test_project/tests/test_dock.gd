@@ -773,22 +773,96 @@ func test_row_configure_of_another_editors_client_needs_the_preview() -> void:
 
 
 func test_an_entry_that_could_not_be_read_is_not_safe_to_repoint() -> void:
-	## CodeRabbit #1370: "could not inspect" is not "no entry". A client
-	## whose last status shows an entry stays unticked; one known to have
-	## none (or already ours) is still configured.
+	## CodeRabbit #1370: "could not inspect" is not "no entry", and an earlier
+	## status read cannot vouch for a file this read failed on (another
+	## editor may have written it since). Every unreadable client is unticked.
 	var unread := {"target": "t", "entries": [], "inspected": false}
-	var dock := _preview_stub_dock({"codex": unread, "grok": unread, "hermes": unread})
+	var dock := _preview_stub_dock({"codex": unread, "grok": unread, "hermes": unread, "cursor": {
+		"target": "t", "entries": [], "inspected": true,
+	}})
 	dock._client_rows["codex"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
 	dock._client_rows["grok"] = {"status": McpClient.Status.NOT_CONFIGURED}
 	dock._client_rows["hermes"] = {"status": McpClient.Status.CONFIGURED}
-	var plan := dock.configure_plan(["codex", "grok", "hermes"])
-	assert_true(plan[0].unreadable)
-	assert_false(plan[1].unreadable, "a row with no entry has nothing to lose")
+	dock._client_rows["cursor"] = {"status": McpClient.Status.NOT_CONFIGURED}
+	var plan := dock.configure_plan(["codex", "grok", "hermes", "cursor"])
+	assert_true(plan[0].unreadable and plan[1].unreadable and plan[2].unreadable,
+		"the cached row status does not exempt a failed read")
+	assert_false(plan[3].unreadable, "a file that is simply missing was read")
 	assert_contains(McpDockScript.configure_plan_line(plan[0], 8000), "could not be read")
 	dock._present_configure_confirm(plan, false)
 	var configured := dock.configured_ids.duplicate()
 	dock.free()
-	assert_eq(configured, ["grok", "hermes"] as Array[String])
+	assert_eq(configured, ["cursor"] as Array[String])
+
+
+func test_entries_on_another_machine_or_with_no_endpoint_need_review() -> void:
+	## CodeRabbit #1370: a LAN URL on this editor's port is another server;
+	## an entry that names no endpoint may still reach one. Neither is
+	## configured on one click or ticked by default.
+	var our_port := McpClientConfigurator.http_port()
+	var dock := _preview_stub_dock({
+		"vscode": {"target": "t", "inspected": true, "entries": [
+			{"path": "v", "where": "v", "port": our_port, "host": "192.168.1.5", "known": true, "removes": false},
+		]},
+		"cursor": {"target": "t", "inspected": true, "entries": [
+			{"path": "c", "where": "c", "port": 0, "host": "", "known": false, "removes": false},
+		]},
+		"zed": {"target": "t", "inspected": true, "entries": [
+			{"path": "z", "where": "z", "port": our_port, "host": "", "known": true, "removes": false},
+		]},
+	})
+	for id in ["vscode", "cursor", "zed"]:
+		dock._client_rows[id] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
+	var plan := dock.configure_plan(["vscode", "cursor", "zed"])
+	assert_true(plan[0].remote and plan[0].repoints, "same port, different machine")
+	assert_contains(McpDockScript.configure_plan_line(plan[0], our_port), "192.168.1.5:%d on another machine" % our_port)
+	assert_true(plan[1].unknown_endpoint)
+	assert_contains(McpDockScript.configure_plan_line(plan[1], our_port), "does not say which server")
+	assert_false(McpDockScript._plan_item_needs_review(plan[2]), "already this editor's endpoint")
+	dock._on_client_action_button_pressed("vscode", "configure")
+	dock._on_client_action_button_pressed("cursor", "configure")
+	dock._present_configure_confirm(plan, false)
+	var configured := dock.configured_ids.duplicate()
+	dock.free()
+	assert_eq(configured, ["zed"] as Array[String])
+
+
+func test_confirm_asks_again_when_a_file_changed_while_the_preview_was_open() -> void:
+	## CodeRabbit #1370: the approval covers what the preview showed. If
+	## another editor rewrites a ticked client's entry while the dialog is
+	## open, Confirm shows the new state instead of writing over it.
+	var state := {"port": 47998}
+	var dock := _ClientActionRecordingDock.new()
+	dock.client_preview_lookup = func(_id: String, _context: Dictionary) -> Dictionary:
+		return {"target": "t", "inspected": true, "entries": [
+			{"path": "f", "where": "f", "port": int(state.port), "host": "", "known": true, "removes": false},
+		]}
+	dock.endpoint_ports_in_use = func(checked: Array) -> Dictionary:
+		var result := {}
+		for port in checked:
+			result[int(port)] = int(port) == 47999
+		return result
+	dock._client_rows["cursor"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
+	dock.hide()
+	var root := EditorInterface.get_base_control().get_tree().root
+	root.add_child(dock)
+	dock.set_process(false)
+	dock._present_configure_confirm(dock.configure_plan(["cursor"]), false)
+	assert_true((dock._configure_confirm_checks["cursor"] as CheckBox).button_pressed, "a stale port starts ticked")
+	state.port = 47999
+	dock._on_configure_confirmed()
+	assert_eq(dock.configured_ids.size(), 0, "nothing is written over the newer entry")
+	assert_true(dock._configure_confirm.visible, "the preview is shown again")
+	assert_contains(dock._configure_confirm_label.text, "changed while this list was open")
+	assert_false((dock._configure_confirm_checks["cursor"] as CheckBox).button_pressed,
+		"the new entry is served by another editor, so it is unticked")
+	(dock._configure_confirm_checks["cursor"] as CheckBox).button_pressed = true
+	dock._on_configure_confirmed()
+	var configured := dock.configured_ids.duplicate()
+	dock._configure_confirm.hide()
+	root.remove_child(dock)
+	dock.free()
+	assert_eq(configured, ["cursor"] as Array[String], "an unchanged approval goes through")
 
 
 func test_configure_lists_and_guards_entries_it_removes_elsewhere() -> void:
@@ -844,6 +918,41 @@ func test_in_tree_preview_leaves_live_and_unreadable_entries_unticked() -> void:
 	assert_eq(configured, ["gemini_cli", "codex"] as Array[String])
 
 
+func test_endpoint_names_host_default_port_and_unknowns() -> void:
+	## CodeRabbit #1370: attach without --port uses the bridge default; a URL
+	## keeps its host; a launch naming neither is unknown, not "port 0".
+	var attach := McpClientConfigurator.endpoint_from_launch_values(PackedStringArray(["uvx", "godot-ai", "attach"]))
+	assert_eq(attach, {"port": 8000, "host": "", "known": true})
+	var lan := McpClientConfigurator.endpoint_from_launch_values(PackedStringArray(["http://192.168.1.5:8000/mcp"]))
+	assert_eq(lan, {"port": 8000, "host": "192.168.1.5", "known": true})
+	var local := McpClientConfigurator.endpoint_from_launch_values(PackedStringArray(["http://localhost:8001/mcp"]))
+	assert_eq(local, {"port": 8001, "host": "", "known": true})
+	var bare := McpClientConfigurator.endpoint_from_launch_values(PackedStringArray(["https://mcp.example.com/mcp"]))
+	assert_eq(bare, {"port": 443, "host": "mcp.example.com", "known": true})
+	var unknown := McpClientConfigurator.endpoint_from_launch_values(PackedStringArray(["uvx", "godot-ai"]))
+	assert_false(bool(unknown.known))
+
+
+func test_dsh_plain_row_that_configure_migrates_is_previewed() -> void:
+	## CodeRabbit #1370: Configure replaces a plain `- id: mcp-godot-ai` row,
+	## so the preview reads it too.
+	var dsh := preload("res://addons/godot_ai/clients/_dsh_strategy.gd")
+	var plain: PackedStringArray = dsh.render_nested_entry(dsh.entry_id("godot-ai"), {
+		"command": "uvx", "args": ["godot-ai", "attach", "--port", "47999"],
+	}, 0)
+	var path := _preview_scratch_dir("dsh").path_join("patches.yaml")
+	_write_text(path, "\n".join(plain) + "\n")
+	var client := McpClient.new()
+	client.id = "dsh_fixture"
+	client.display_name = "DSH"
+	client.config_type = "dsh"
+	client.path_template = {"windows": path, "unix": path}
+	var entries: Array[Dictionary] = []
+	assert_true(McpClientConfigurator._preview_dsh_entries(client, entries))
+	assert_eq(entries.size(), 1, "the plain row is an entry Configure changes")
+	assert_eq(int(entries[0].port), 47999)
+
+
 func test_entry_port_is_read_from_attach_args_and_urls() -> void:
 	var port := McpClientConfigurator.port_from_launch_values(PackedStringArray([
 		"uvx", "godot-ai==4.5.3", "attach", "--ws-port", "9501", "--port", "8002",
@@ -876,7 +985,10 @@ func test_codex_toml_entry_port_is_read_for_the_preview() -> void:
 		"command = [\"uvx\", \"other\", \"--port\", \"1234\"]",
 		"",
 		"[mcp_servers.godot-ai]",
-		"command = [\"uvx\", \"godot-ai==4.5.3\", \"attach\", \"--port\", \"47999\", \"--ws-port\", \"48000\"]",
+		"# don't change this launcher",
+		"command = \"uvx\"",
+		"args = [\"godot-ai==4.5.3\", \"attach\", \"--ws-port\", \"48000\", \"--port\", \"47999\"]",
+		"# it's used by another editor",
 		"enabled = true",
 		"",
 	]))

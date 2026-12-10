@@ -1452,8 +1452,18 @@ static func configure_preview(id: String, launch_context: Dictionary = {}) -> Di
 	return preview
 
 
-static func _preview_entry(path: String, where: String, port: int, removes: bool) -> Dictionary:
-	return {"path": path, "where": where, "port": port, "removes": removes}
+## `launch` is the entry's command/args/url values; `known` is false when
+## they name no endpoint, which a caller must treat as unknown, not absent.
+static func _preview_entry(path: String, where: String, launch: PackedStringArray, removes: bool) -> Dictionary:
+	var endpoint := endpoint_from_launch_values(launch)
+	return {
+		"path": path,
+		"where": where,
+		"port": int(endpoint.port),
+		"host": str(endpoint.host),
+		"known": bool(endpoint.known),
+		"removes": removes,
+	}
 
 
 ## Entries under the client's current and legacy server maps in one parsed
@@ -1470,8 +1480,7 @@ static func _append_json_entries(
 		seen[str(key_path)] = true
 		var servers: Variant = JsonStrategy._walk_path(data, key_path)
 		if servers is Dictionary and (servers as Dictionary).get(SERVER_NAME) is Dictionary:
-			var port := port_from_launch_values(Client.entry_launch_values(servers[SERVER_NAME]))
-			entries.append(_preview_entry(path, path, port, removes))
+			entries.append(_preview_entry(path, path, Client.entry_launch_values(servers[SERVER_NAME]), removes))
 
 
 static func _preview_json_entries(client: Client, context: Dictionary, entries: Array[Dictionary]) -> bool:
@@ -1518,8 +1527,21 @@ static func _preview_toml_entries(client: Client, entries: Array[Dictionary]) ->
 	var section: Dictionary = TomlStrategy._find_section(lines, TomlStrategy._all_headers(client))
 	if section.is_empty():
 		return true
-	var body := "\n".join(lines.slice(int(section["start"]), int(section["end"])))
-	entries.append(_preview_entry(path, path, port_from_launch_values(quoted_strings(body)), false))
+	## Decode the launch assignments with the strategy's own readers, so
+	## comments and other keys' strings never stand in for the launch.
+	var launch := {}
+	for item in TomlStrategy._value_items(lines, int(section["start"]), int(section["end"])):
+		var key := str(item.get("key", ""))
+		if key not in ["command", "args", "url"]:
+			continue
+		var raw := TomlStrategy._item_value(item)
+		var decoded: Dictionary = TomlStrategy._decode_toml_string_array(raw)
+		if not bool(decoded.get("ok", false)):
+			decoded = TomlStrategy._decode_toml_string(raw)
+		if not bool(decoded.get("ok", false)):
+			return false
+		launch[key] = decoded["value"]
+	entries.append(_preview_entry(path, path, Client.entry_launch_values(launch), false))
 	return true
 
 
@@ -1540,8 +1562,7 @@ static func _preview_yaml_entries(client: Client, entries: Array[Dictionary]) ->
 	if found.has("error"):
 		return false
 	if bool(found.get("found", false)) and found.get("data") is Dictionary:
-		var port := port_from_launch_values(Client.entry_launch_values(found["data"]))
-		entries.append(_preview_entry(path, path, port, false))
+		entries.append(_preview_entry(path, path, Client.entry_launch_values(found["data"]), false))
 	return true
 
 
@@ -1561,9 +1582,17 @@ static func _preview_dsh_entries(client: Client, entries: Array[Dictionary]) -> 
 	var lines: PackedStringArray = DshStrategy._split_lines(text)
 	var block: Dictionary = DshStrategy._find_entry_block(lines, DshStrategy.entry_id(SERVER_NAME), true)
 	if block.is_empty():
+		## Same fallback Configure uses: a plain `- id:` row is migrated
+		## (replaced), so it is an entry Configure changes.
+		block = DshStrategy._find_entry_block(lines, DshStrategy.entry_id(SERVER_NAME), false)
+	if block.is_empty():
 		return true
 	var config: Dictionary = DshStrategy._extract_config(lines, block)
-	entries.append(_preview_entry(path, path, port_from_launch_values(Client.entry_launch_values(config)), false))
+	var entry := _preview_entry(path, path, Client.entry_launch_values(config), false)
+	if config.is_empty():
+		## An inert plain row launches nothing, so it reaches no server.
+		entry["known"] = true
+	entries.append(entry)
 	return true
 
 
@@ -1633,37 +1662,52 @@ static func _same_dir(left: String, right: String) -> bool:
 	return a.to_lower() == b.to_lower() if OS.get_name() == "Windows" else a == b
 
 
-## The string values written in a TOML body, in order, so its launch argv or
-## URL can be read without a full TOML parser.
-static func quoted_strings(text: String) -> PackedStringArray:
-	var values := PackedStringArray()
-	var pattern := RegEx.create_from_string("\"((?:[^\"\\\\]|\\\\.)*)\"|'([^']*)'")
-	for found in pattern.search_all(text):
-		var basic := found.get_string(1)
-		values.append(basic if not basic.is_empty() else found.get_string(2))
-	return values
-
-
-## The HTTP port named by an attach launch (`--port N` / `--port=N`) or a URL
-## entry (`http://host:N/...`); 0 when none is named. `--ws-port` never counts.
+## The HTTP port named by an attach launch or a URL entry; 0 when the launch
+## does not say. See `endpoint_from_launch_values`.
 static func port_from_launch_values(values: PackedStringArray) -> int:
+	return int(endpoint_from_launch_values(values).get("port", 0))
+
+
+## Which server an existing launch reaches: `{"port", "host", "known"}`.
+## `--port N` / `--port=N` name it; `godot-ai attach` without `--port` uses
+## the bridge's own default (8000, src/godot_ai/attach/main.py); a URL entry
+## names host and port. `host` is empty for this machine. `known` is false
+## when the launch names no endpoint at all. `--ws-port` never counts.
+const ATTACH_DEFAULT_HTTP_PORT := 8000
+
+
+static func endpoint_from_launch_values(values: PackedStringArray) -> Dictionary:
+	var attach := false
 	for index in values.size():
 		var value := values[index].strip_edges()
+		if value == "attach":
+			attach = true
 		if value == "--port" and index + 1 < values.size():
 			var next := values[index + 1].strip_edges()
 			if next.is_valid_int():
-				return int(next)
+				return {"port": int(next), "host": "", "known": true}
 		elif value.begins_with("--port="):
 			var tail := value.trim_prefix("--port=")
 			if tail.is_valid_int():
-				return int(tail)
+				return {"port": int(tail), "host": "", "known": true}
 		elif value.contains("://"):
-			var found := RegEx.create_from_string("://[^/:\\[]+:(\\d+)").search(value)
-			if found == null:
-				found = RegEx.create_from_string("://\\[[^\\]]+\\]:(\\d+)").search(value)
-			if found != null:
-				return int(found.get_string(1))
-	return 0
+			var url := RegEx.create_from_string("^([a-zA-Z][a-zA-Z0-9+.-]*)://(\\[[^\\]]+\\]|[^/:?#]+)(?::(\\d+))?").search(value)
+			if url != null:
+				var scheme := url.get_string(1).to_lower()
+				var port_text := url.get_string(3)
+				var port := int(port_text) if not port_text.is_empty() else (443 if scheme == "https" else 80)
+				return {"port": port, "host": _remote_host(url.get_string(2)), "known": true}
+	if attach:
+		return {"port": ATTACH_DEFAULT_HTTP_PORT, "host": "", "known": true}
+	return {"port": 0, "host": "", "known": false}
+
+
+## Empty for this machine; the host otherwise.
+static func _remote_host(host: String) -> String:
+	var bare := host.trim_prefix("[").trim_suffix("]").to_lower()
+	if bare in ["127.0.0.1", "localhost", "::1", "0.0.0.0"] or bare.begins_with("127."):
+		return ""
+	return host
 
 
 ## Where Configure writes this client's entry, in words for a confirmation.

@@ -136,6 +136,11 @@ var _configure_confirm_list: VBoxContainer
 var _configure_confirm_scroll: ScrollContainer
 var _configure_confirm_checks := {}
 var _configure_confirm_refresh_after := false
+## What the open preview showed, per client, so Confirm can tell whether a
+## file changed while the dialog was up (another editor configuring the same
+## client) and ask again instead of writing over it.
+var _configure_confirm_shown := {}
+var _configure_confirm_note := ""
 var client_preview_lookup: Callable = Callable(ClientConfigurator, "configure_preview")
 ## One listener observation per preview, shared by every client in it.
 var endpoint_ports_in_use: Callable = Callable(PortResolver, "ports_in_use")
@@ -2002,23 +2007,29 @@ func configure_plan(client_ids: Array) -> Array[Dictionary]:
 		var current := 0
 		var repoints := false
 		var elsewhere := false
+		var unknown_endpoint := false
+		var remote := false
 		for raw_entry in preview.get("entries", []):
 			var entry: Dictionary = (raw_entry as Dictionary).duplicate()
 			var port := int(entry.get("port", 0))
-			var foreign := port > 0 and port != our_port
+			var host := str(entry.get("host", ""))
+			## An entry that names no endpoint may still reach a server; one
+			## on another machine is a different server even on our port.
+			entry["unknown"] = not bool(entry.get("known", true))
+			entry["remote"] = not host.is_empty()
+			var foreign := host.is_empty() and port > 0 and port != our_port
 			entry["elsewhere"] = foreign and bool(in_use.get(port, false))
 			entries.append(entry)
-			if foreign:
+			unknown_endpoint = unknown_endpoint or bool(entry["unknown"])
+			remote = remote or bool(entry["remote"])
+			if foreign or bool(entry["remote"]):
 				repoints = true
 				elsewhere = elsewhere or bool(entry["elsewhere"])
 				if current == 0 or not bool(entry.get("removes", false)):
 					current = port
-		## An entry we could not read is unknown, not absent; the row's last
-		## status says whether there is anything there to lose.
-		var unreadable := (
-			not bool(preview.get("inspected", false))
-			and _row_status(id) not in [Client.Status.NOT_CONFIGURED, Client.Status.CONFIGURED]
-		)
+		## An entry we could not read is unknown, not absent. A missing file
+		## reads as inspected; only a real failure to read lands here.
+		var unreadable := not bool(preview.get("inspected", false))
 		plan.append({
 			"id": id,
 			"name": ClientConfigurator.client_display_name(id),
@@ -2027,20 +2038,17 @@ func configure_plan(client_ids: Array) -> Array[Dictionary]:
 			"repoints": repoints,
 			"elsewhere": elsewhere,
 			"unreadable": unreadable,
+			"unknown_endpoint": unknown_endpoint,
+			"remote": remote,
 			"entries": entries,
 		})
 	return plan
 
 
-func _row_status(client_id: String) -> int:
-	var row: Dictionary = _client_rows.get(client_id, {})
-	return int(row.get("status", Client.Status.ERROR)) if not row.is_empty() else Client.Status.ERROR
-
-
 ## Single-row Configure asks only when it would move or delete something the
 ## user may not expect.
 static func _plan_item_needs_review(item: Dictionary) -> bool:
-	if bool(item.get("repoints", false)) or bool(item.get("unreadable", false)):
+	if not _plan_item_default_on(item) or bool(item.get("repoints", false)):
 		return true
 	for entry in item.get("entries", []):
 		if bool(entry.get("removes", false)):
@@ -2049,7 +2057,10 @@ static func _plan_item_needs_review(item: Dictionary) -> bool:
 
 
 static func _plan_item_default_on(item: Dictionary) -> bool:
-	return not (bool(item.get("elsewhere", false)) or bool(item.get("unreadable", false)))
+	for key in ["elsewhere", "unreadable", "unknown_endpoint", "remote"]:
+		if bool(item.get(key, false)):
+			return false
+	return true
 
 
 static func configure_plan_line(item: Dictionary, our_port: int) -> String:
@@ -2058,11 +2069,26 @@ static func configure_plan_line(item: Dictionary, our_port: int) -> String:
 		line += "\n    Its current godot-ai entry could not be read, so Configure may replace an entry another editor uses."
 	for entry in item.get("entries", []):
 		var port := int(entry.get("port", 0))
+		var host := str(entry.get("host", ""))
 		var where := str(entry.get("where", entry.get("path", "")))
 		var on_other := " (port %d, where another server is running — probably another Godot editor)" % port
 		var named := (on_other if bool(entry.get("elsewhere", false)) else (" (port %d)" % port if port > 0 else ""))
+		if bool(entry.get("remote", false)):
+			named = " (%s:%d, another machine)" % [host, port]
+		elif bool(entry.get("unknown", false)):
+			named = " (it does not say which server it uses)"
 		if bool(entry.get("removes", false)):
 			line += "\n    Also removes the godot-ai entry in %s%s." % [where, named]
+		elif bool(entry.get("remote", false)):
+			line += (
+				"\n    Now points at %s:%d on another machine. Configure would point it at this editor (port %d) instead."
+				% [host, port, our_port]
+			)
+		elif bool(entry.get("unknown", false)):
+			line += (
+				"\n    Its current godot-ai entry does not say which server it uses. Configure would point it at port %d."
+				% our_port
+			)
 		elif bool(entry.get("elsewhere", false)):
 			line += (
 				"\n    Now points at port %d, where another server is running (probably another Godot editor). Configure would move it to port %d."
@@ -2105,6 +2131,7 @@ func _ensure_configure_confirm() -> ConfirmationDialog:
 func _present_configure_confirm(plan: Array[Dictionary], refresh_after: bool) -> void:
 	_configure_confirm_refresh_after = refresh_after
 	_configure_confirm_checks.clear()
+	_configure_confirm_shown.clear()
 	if not is_inside_tree():
 		for item in plan:
 			if _plan_item_default_on(item):
@@ -2125,11 +2152,15 @@ func _present_configure_confirm(plan: Array[Dictionary], refresh_after: bool) ->
 		check.custom_minimum_size = Vector2(520, 0)
 		_configure_confirm_list.add_child(check)
 		_configure_confirm_checks[str(item.id)] = check
+		_configure_confirm_shown[str(item.id)] = _plan_item_signature(item)
 		if not _plan_item_default_on(item):
 			elsewhere_count += 1
 	var intro := "Configure writes a godot-ai entry for port %d (this editor) into:" % our_port
 	if elsewhere_count > 0:
-		intro += " Clients that point at another running server, or whose current entry could not be read, are unticked; tick them only if you want them to use this editor instead."
+		intro += " Clients that point at another running server or another machine, or whose current entry could not be read, are unticked; tick them only if you want them to use this editor instead."
+	if not _configure_confirm_note.is_empty():
+		intro = _configure_confirm_note + "\n\n" + intro
+		_configure_confirm_note = ""
 	_configure_confirm_label.text = intro
 	var long_list := plan.size() > 5
 	_configure_confirm_scroll.vertical_scroll_mode = (
@@ -2145,12 +2176,35 @@ func _present_configure_confirm(plan: Array[Dictionary], refresh_after: bool) ->
 func _on_configure_confirmed() -> void:
 	if _configure_confirm != null:
 		_configure_confirm.hide()
+	var ticked: Array[String] = []
 	for id in _configure_confirm_checks:
 		var check: CheckBox = _configure_confirm_checks[id]
 		if is_instance_valid(check) and check.button_pressed:
-			_on_configure_client(String(id))
+			ticked.append(String(id))
+	## Re-read just before writing: if what a ticked client's files hold
+	## changed while the dialog was open, the approval was for something else.
+	if not ticked.is_empty() and not _configure_confirm_shown.is_empty():
+		var fresh := configure_plan(ticked)
+		for item in fresh:
+			if _plan_item_signature(item) != str(_configure_confirm_shown.get(str(item.id), "")):
+				_configure_confirm_note = "A client's configuration changed while this list was open. Check it again before configuring."
+				_present_configure_confirm(fresh, _configure_confirm_refresh_after)
+				return
 	_configure_confirm_checks.clear()
+	_configure_confirm_shown.clear()
+	for id in ticked:
+		_on_configure_client(id)
 	_after_configure_confirm()
+
+
+## What the user approved for one client: where it writes and every entry it
+## touches, with the endpoint and listener state shown.
+static func _plan_item_signature(item: Dictionary) -> String:
+	return JSON.stringify({
+		"target": item.get("target", ""),
+		"unreadable": item.get("unreadable", false),
+		"entries": item.get("entries", []),
+	}, "", true)
 
 
 func _after_configure_confirm() -> void:
