@@ -1063,6 +1063,50 @@ func test_same_port_entry_needs_review_while_another_server_holds_the_port() -> 
 	assert_eq(configured.size(), 0, "not rewritten on one click while blocked")
 
 
+class _ReplaceRecordingDock extends McpDockScript:
+	var actions: Array = []
+
+	func _init() -> void:
+		lifecycle_action_requested.connect(func(action) -> void: actions.append(action))
+		port_pid_lookup = func(_port: int) -> Array: return []
+
+
+func test_stop_and_replace_acts_only_on_the_server_it_named() -> void:
+	## Review of #1370: the confirmation names one server; if another took
+	## the port before the click, that one is shown instead of stopped.
+	var dock := _ReplaceRecordingDock.new()
+	var named := {
+		"state": McpServerState.INCOMPATIBLE, "conflict_port": 8310,
+		"conflict_version": "4.1.0", "conflict_instance_id": "aaaa",
+	}
+	dock.present_lifecycle_snapshot(named)
+	dock._on_restart_stale_server()
+	assert_eq(dock.actions.size(), 0, "a confirmation comes first")
+	var replaced := named.duplicate()
+	replaced["conflict_instance_id"] = "bbbb"
+	dock.present_lifecycle_snapshot(replaced)
+	dock._on_replace_confirm_action(&"replace")
+	assert_eq(dock.actions.size(), 0, "a different server is never stopped unseen")
+	assert_contains(dock._replace_confirm.dialog_text, "changed since this was shown")
+	assert_contains(dock._replace_confirm.dialog_text, "bbbb")
+	dock._on_replace_confirm_action(&"replace")
+	assert_eq(dock.actions, [McpDockScript.LifecycleAction.RECOVER_INCOMPATIBLE], "the shown server is replaced")
+	dock.present_lifecycle_snapshot({"state": McpServerState.READY})
+	dock._on_replace_confirm_action(&"replace")
+	assert_eq(dock.actions.size(), 1, "nothing to replace once the port is no longer blocked")
+	dock.free()
+
+
+func test_replace_wording_says_when_the_blocking_server_is_this_editors() -> void:
+	var foreign := McpDockScript.replace_confirm_text({"conflict_version": "4.1.0"}, "4.5.3", 8000)
+	assert_contains(foreign, "This editor did not start it.")
+	var own := McpDockScript.replace_confirm_text(
+		{"conflict_version": "4.1.0", "can_restart_managed": true}, "4.5.3", 8000
+	)
+	assert_false(own.contains("did not start it"), own)
+	assert_contains(own, "This editor started it")
+
+
 func test_preview_lists_exactly_the_files_configure_then_writes() -> void:
 	## Review of #1370: compare the preview with a real write. A layered JSON
 	## client's Configure changes exactly the tiers the preview listed.

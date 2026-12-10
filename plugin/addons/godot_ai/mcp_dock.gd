@@ -124,6 +124,10 @@ var _update_confirm: ConfirmationDialog
 ## Restart Server on a server this editor did not start asks first (A1). The
 ## default answer keeps that server running and offers this editor new ports.
 var _replace_confirm: ConfirmationDialog
+## Which blocking server the open confirmation named, and a note for the
+## next presentation when that changed before the user chose.
+var _replace_confirm_target := ""
+var _replace_confirm_note := ""
 var _port_picker_requested := false
 ## Who holds the contested port, for the confirmation only. Never authority:
 ## replacement stays bound to the lifecycle's authenticated instance.
@@ -1502,6 +1506,12 @@ func _ensure_replace_confirm() -> ConfirmationDialog:
 
 func _present_replace_confirm() -> void:
 	var dialog := _ensure_replace_confirm()
+	_replace_confirm_target = _replace_target_identity(_lifecycle_snapshot)
+	dialog.title = (
+		"Replace this editor's server?"
+		if bool(_lifecycle_snapshot.get("can_restart_managed", false))
+		else "Replace a server this editor did not start?"
+	)
 	var port := int(_lifecycle_snapshot.get("conflict_port", 0))
 	if port <= 0:
 		port = ClientConfigurator.http_port()
@@ -1513,6 +1523,9 @@ func _present_replace_confirm() -> void:
 	dialog.dialog_text = replace_confirm_text(
 		_lifecycle_snapshot, ClientConfigurator.get_plugin_version(), port, pids
 	)
+	if not _replace_confirm_note.is_empty():
+		dialog.dialog_text = _replace_confirm_note + "\n\n" + dialog.dialog_text
+		_replace_confirm_note = ""
 	if is_inside_tree():
 		dialog.popup_centered()
 		dialog.get_ok_button().grab_focus.call_deferred()
@@ -1532,7 +1545,14 @@ static func replace_confirm_text(snapshot: Dictionary, plugin_version: String, p
 		for pid in pids:
 			listed.append(str(int(pid)))
 		pid_text = " (PIDs %s)" % ", ".join(listed)
-	var text := "Port %d is held by %s%s. This editor did not start it." % [port, occupant, pid_text]
+	var text := "Port %d is held by %s%s. %s" % [
+		port, occupant, pid_text,
+		(
+			"This editor started it, but it reports a version this plugin cannot use."
+			if bool(snapshot.get("can_restart_managed", false))
+			else "This editor did not start it."
+		),
+	]
 	match str(snapshot.get("conflict_owner_type", "")):
 		"plugin":
 			text += " It reports that a Godot editor launched it, so another editor may be using it."
@@ -1565,9 +1585,28 @@ static func replace_confirm_text(snapshot: Dictionary, plugin_version: String, p
 func _on_replace_confirm_action(action: StringName) -> void:
 	if action != &"replace":
 		return
+	## The approval names one server. If the port is no longer blocked there
+	## is nothing to replace; if a different server now holds it, show that
+	## one instead of stopping it unseen.
+	if int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED)) != ServerStateScript.INCOMPATIBLE:
+		if _replace_confirm != null:
+			_replace_confirm.hide()
+		return
+	if _replace_target_identity(_lifecycle_snapshot) != _replace_confirm_target:
+		_replace_confirm_note = "The server on this port changed since this was shown."
+		_present_replace_confirm()
+		return
 	if _replace_confirm != null:
 		_replace_confirm.hide()
 	_begin_stale_server_restart()
+
+
+static func _replace_target_identity(snapshot: Dictionary) -> String:
+	return "%s|%s|%d" % [
+		str(snapshot.get("conflict_instance_id", "")),
+		str(snapshot.get("conflict_version", "")),
+		int(snapshot.get("conflict_port", 0)),
+	]
 
 
 func _on_replace_use_other_port() -> void:
