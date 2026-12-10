@@ -628,6 +628,102 @@ func test_deferred_clients_do_not_block_startup_and_are_named_for_configure() ->
 	plugin.free()
 
 
+class _ReadyLifecycle:
+	extends RefCounted
+	var blocked := false
+
+	func is_connection_blocked() -> bool:
+		return blocked
+
+
+func _post_update_banner_fixture(deferred_ids: Array) -> Dictionary:
+	var plugin := Plugin.new()
+	plugin._post_update_outcome = {"outcome": "success", "from_version": "4.3.1", "to_version": "4.5.3"}
+	plugin._post_update_deferred = []
+	for id in deferred_ids:
+		plugin._post_update_deferred.append({"id": id, "reason": "its godot-ai entry differs from what Configure wrote before the update"})
+	var lifecycle := _ReadyLifecycle.new()
+	plugin._lifecycle = lifecycle
+	var dock := Dock.new()
+	dock._build_ui()
+	plugin._dock = dock
+	plugin._present_post_update_complete()
+	return {"plugin": plugin, "dock": dock, "lifecycle": lifecycle}
+
+
+func _free_post_update_banner_fixture(fixture: Dictionary) -> void:
+	fixture.plugin._dock = null
+	fixture.dock.free()
+	fixture.plugin._lifecycle = null
+	fixture.plugin.free()
+
+
+func test_configuring_a_deferred_client_drops_it_from_the_post_update_banner() -> void:
+	## The audit's stale banner: Claude Desktop was configured from the dock
+	## after the update, yet "Not migrated: Claude Desktop" stayed up.
+	var fixture := _post_update_banner_fixture(["claude_desktop", "cursor"])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	fixture.lifecycle.blocked = true
+	assert_eq(dock._update_status_label.text, "Installed — client setup needed")
+	plugin._on_client_action_completed("claude_desktop", "configure", {"status": "ok"}, {})
+	assert_false(dock._update_label.text.contains("Claude Desktop"), dock._update_label.text)
+	assert_true(dock._update_label.text.contains("Cursor"), "the client still to configure stays named")
+	assert_eq(dock._update_status_label.text, "Installed — client setup needed")
+	## Negative outcomes route without the dock (no manual-command fallback).
+	plugin._dock = null
+	plugin._on_client_action_completed("cursor", "configure", {"status": "error", "message": "x"}, {})
+	plugin._on_client_action_completed("cursor", "remove", {"status": "ok"}, {})
+	plugin._dock = dock
+	assert_eq(plugin._post_update_deferred.size(), 1, "only a successful Configure settles a client")
+	plugin._on_client_action_completed("cursor", "configure", {"status": "ok"}, {})
+	assert_false(dock._update_label.text.contains("Not migrated"), dock._update_label.text)
+	assert_eq(dock._update_status_label.text, "Godot AI installed", "the grey line follows the list")
+	assert_true(dock._update_banner.visible, "the server is not ready yet, so the banner stays")
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_post_update_banner_withdraws_once_nothing_is_left_and_the_server_is_ready() -> void:
+	var fixture := _post_update_banner_fixture(["claude_desktop"])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	var ready := {"connection_blocked": false}
+	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._refresh_post_update_banner(ready)
+	assert_true(dock._update_banner.visible, "a client is still to configure")
+	plugin._drop_post_update_deferred("claude_desktop")
+	assert_false(dock._update_banner.visible, "nothing left and the server is ready")
+	assert_false(dock._update_status_label.visible, "the grey status line goes with it")
+	assert_false(plugin._post_update_banner_active)
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_post_update_banner_waits_for_a_ready_server_and_a_readable_moment() -> void:
+	var fixture := _post_update_banner_fixture([])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	plugin._refresh_post_update_banner({"connection_blocked": true})
+	assert_true(dock._update_banner.visible, "a blocked server keeps the banner")
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_true(dock._update_banner.visible, "the reconnect advice stays readable for a moment")
+	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_false(dock._update_banner.visible)
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_post_update_banner_never_withdraws_a_newer_update_offer() -> void:
+	var fixture := _post_update_banner_fixture([])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	plugin._on_update_check_completed({"version": "4.6.0", "label_text": "Update available: v4.6.0"})
+	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_true(dock._update_banner.visible)
+	assert_eq(dock._update_label.text, "Update available: v4.6.0")
+	_free_post_update_banner_fixture(fixture)
+
+
 func test_major_endpoint_activation_publishes_one_pair_before_repin() -> void:
 	var settings := EditorInterface.get_editor_settings()
 	var pair := {"http_port": 28111, "ws_port": 28112}
