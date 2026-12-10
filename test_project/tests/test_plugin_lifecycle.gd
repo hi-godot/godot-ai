@@ -673,9 +673,9 @@ func test_configuring_a_deferred_client_drops_it_from_the_post_update_banner() -
 	## Negative outcomes route without the dock (no manual-command fallback).
 	plugin._dock = null
 	plugin._on_client_action_completed("cursor", "configure", {"status": "error", "message": "x"}, {})
-	plugin._on_client_action_completed("cursor", "remove", {"status": "ok"}, {})
+	plugin._on_client_action_completed("cursor", "remove", {"status": "error", "message": "x"}, {})
 	plugin._dock = dock
-	assert_eq(plugin._post_update_deferred.size(), 1, "only a successful Configure settles a client")
+	assert_eq(plugin._post_update_deferred.size(), 1, "a failed action settles nothing")
 	plugin._on_client_action_completed("cursor", "configure", {"status": "ok"}, {})
 	assert_false(dock._update_label.text.contains("Not migrated"), dock._update_label.text)
 	assert_eq(dock._update_status_label.text, "Godot AI installed", "the grey line follows the list")
@@ -726,6 +726,69 @@ func test_post_update_banner_waits_for_a_ready_server_and_a_readable_moment() ->
 	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
 	plugin._refresh_post_update_banner({"connection_blocked": false})
 	assert_false(dock._update_banner.visible)
+	_free_post_update_banner_fixture(fixture)
+
+
+class _FakeTimer:
+	extends RefCounted
+	signal timeout
+
+
+func test_post_update_banner_withdraws_when_its_readable_minimum_ends() -> void:
+	## The young banner schedules one recheck for the rest of the minimum;
+	## when that fires with the server ready and nothing left, it withdraws.
+	var fixture := _post_update_banner_fixture([])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	var scheduled: Array = []
+	var timer := _FakeTimer.new()
+	plugin.banner_timer_factory = func(seconds: float) -> Variant:
+		scheduled.append(seconds)
+		return timer
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_eq(scheduled.size(), 1, "one pending recheck, not one per snapshot")
+	assert_true(float(scheduled[0]) > 0.0 and float(scheduled[0]) <= Plugin.POST_UPDATE_BANNER_MIN_MSEC / 1000.0)
+	assert_true(dock._update_banner.visible)
+	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	timer.timeout.emit()
+	assert_false(dock._update_banner.visible, "the recheck withdraws the banner")
+	assert_false(plugin._post_update_banner_recheck_pending)
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_refreshing_the_banner_does_not_restart_the_update_progress() -> void:
+	## Review of #1370: re-rendering the banner for a settled client must not
+	## re-arm "Finishing update — starting server…".
+	var fixture := _post_update_banner_fixture(["claude_desktop", "cursor"])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	fixture.lifecycle.blocked = true
+	dock._post_update_server_pending = false
+	plugin._on_client_action_completed("claude_desktop", "configure", {"status": "ok"}, {})
+	assert_false(dock._post_update_server_pending, "the server's own progress decides that line")
+	assert_false(dock._update_label.text.contains("Claude Desktop"))
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_deferred_clients_settle_on_remove_and_on_a_status_read() -> void:
+	## Review of #1370: Remove leaves nothing to migrate, and a client the
+	## user fixed or removed by hand reads as configured or absent.
+	var fixture := _post_update_banner_fixture(["claude_desktop", "cursor", "codex", "zed"])
+	var plugin = fixture.plugin
+	fixture.lifecycle.blocked = true
+	plugin._dock = null
+	plugin._on_client_action_completed("claude_desktop", "remove", {"status": "ok"}, {})
+	plugin._on_client_status_refresh_completed({
+		"cursor": {"status": McpClient.Status.CONFIGURED},
+		"codex": {"status": McpClient.Status.NOT_CONFIGURED},
+		"zed": {"status": McpClient.Status.CONFIGURED_MISMATCH},
+	})
+	plugin._dock = fixture.dock
+	var left: Array = []
+	for entry in plugin._post_update_deferred:
+		left.append(str(entry.id))
+	assert_eq(left, ["zed"], "only the client still drifting stays named")
 	_free_post_update_banner_fixture(fixture)
 
 

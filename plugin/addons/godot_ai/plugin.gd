@@ -136,6 +136,7 @@ var _post_update_deferred := []
 var _post_update_banner_active := false
 var _post_update_banner_since_msec := 0
 var _post_update_banner_recheck_pending := false
+var banner_timer_factory: Callable = Callable()
 ## `_fan_post_update_outcome` clears the outcome right after the banner is
 ## first shown; later refreshes (a deferred client configured) reuse these.
 var _post_update_banner_versions := {}
@@ -762,6 +763,15 @@ func _on_client_work_snapshot_changed(snapshot: Dictionary) -> void:
 func _on_client_status_refresh_completed(results: Dictionary) -> void:
 	if _dock != null:
 		_dock.present_client_status_refresh_results(results)
+	## A deferred client the user fixed or removed by hand reads as
+	## configured or absent; either way the update's note no longer applies.
+	for client_id in results:
+		var result: Variant = results[client_id]
+		if not (result is Dictionary):
+			continue
+		var status := int((result as Dictionary).get("status", McpClient.Status.ERROR))
+		if status == McpClient.Status.CONFIGURED or status == McpClient.Status.NOT_CONFIGURED:
+			_drop_post_update_deferred(str(client_id))
 
 
 func _on_mcp_client_status_completed(
@@ -783,7 +793,9 @@ func _on_client_action_completed(
 ) -> void:
 	if _dock != null:
 		_dock.present_client_action_result(client_id, action, result, prewarm)
-	if action == "configure" and str(result.get("status", "")) == "ok":
+	## Configure settles the entry; Remove takes it away, so nothing is left
+	## for the update to have migrated.
+	if action in ["configure", "remove"] and str(result.get("status", "")) == "ok":
 		_drop_post_update_deferred(client_id)
 
 
@@ -799,8 +811,18 @@ func _drop_post_update_deferred(client_id: String) -> void:
 	_post_update_deferred = kept
 	if not _post_update_banner_active:
 		return
-	_present_post_update_complete()
+	_present_post_update_complete(true)
 	_refresh_post_update_banner()
+
+
+## Returns an object with a `timeout` signal, or null outside the tree.
+## Tests inject `banner_timer_factory` to drive the recheck.
+func _schedule_banner_recheck(seconds: float) -> Variant:
+	if banner_timer_factory.is_valid():
+		return banner_timer_factory.call(seconds)
+	if is_inside_tree():
+		return get_tree().create_timer(seconds)
+	return null
 
 
 func _recheck_post_update_banner() -> void:
@@ -823,11 +845,11 @@ func _refresh_post_update_banner(snapshot: Dictionary = {}) -> void:
 		return
 	var age := Time.get_ticks_msec() - _post_update_banner_since_msec
 	if age < POST_UPDATE_BANNER_MIN_MSEC:
-		if is_inside_tree() and not _post_update_banner_recheck_pending:
-			_post_update_banner_recheck_pending = true
-			get_tree().create_timer(
-				float(POST_UPDATE_BANNER_MIN_MSEC - age) / 1000.0
-			).timeout.connect(_recheck_post_update_banner, CONNECT_ONE_SHOT)
+		if not _post_update_banner_recheck_pending:
+			var timer: Variant = _schedule_banner_recheck(float(POST_UPDATE_BANNER_MIN_MSEC - age) / 1000.0)
+			if timer != null:
+				_post_update_banner_recheck_pending = true
+				timer.timeout.connect(_recheck_post_update_banner, CONNECT_ONE_SHOT)
 		return
 	_post_update_banner_active = false
 	if _dock != null:
@@ -1138,7 +1160,10 @@ func _present_post_update_failure() -> void:
 		})
 
 
-func _present_post_update_complete() -> void:
+## `refresh` re-renders the same banner (a deferred client was settled). It
+## omits the install keys, which would re-arm or end the dock's
+## "Finishing update" state that only the server's own progress decides.
+func _present_post_update_complete(refresh := false) -> void:
 	_post_update_action = ""
 	if not _post_update_banner_active:
 		_post_update_banner_active = true
@@ -1149,15 +1174,17 @@ func _present_post_update_complete() -> void:
 			"to_version": str(_post_update_outcome.get("to_version", "")),
 		}
 	if _dock != null:
-		_dock.present_update_state({
-			"install_in_flight": false,
+		var state := {
 			"status_text": "Godot AI installed" if _post_update_deferred.is_empty() else "Installed — client setup needed",
 			"button_disabled": true,
 			"label_text": _post_update_complete_label(),
 			"banner_visible": true,
 			"post_update_action": "",
-			"outcome": "success",
-		})
+		}
+		if not refresh:
+			state["install_in_flight"] = false
+			state["outcome"] = "success"
+		_dock.present_update_state(state)
 
 
 func _post_update_complete_label() -> String:
