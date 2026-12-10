@@ -113,6 +113,10 @@ var _next_episode_id := 0
 var _plan: Dictionary = {}
 var _transport
 var _process_grant
+## The server instance last proven under `_owned_instance_grant`; read only
+## while that grant is still `_process_grant` (see owned_server_instance_id).
+var _owned_instance_grant
+var _owned_instance_id := ""
 var _replacement_authorization
 var _effect: Dictionary = {}
 
@@ -707,6 +711,9 @@ func _ready(kind: String, transport, version: String) -> void:
 		_block("invalid_transport", "The server returned invalid transport authority.")
 		return
 	_transport = transport
+	if has_managed_server():
+		_owned_instance_grant = _process_grant
+		_owned_instance_id = str(transport.server_instance_id())
 	_ready_since_msec = maxi(1, Time.get_ticks_msec())
 	_episode["state"] = READY
 	_episode["phase"] = ""
@@ -2456,10 +2463,18 @@ func is_connection_blocked() -> bool:
 ## Instance id of the server this editor launched and still owns, or "" when
 ## it owns none (adopted, blocked, or stopped). Recorded before an update so
 ## the reloaded plugin can tell its own leftover server from another editor's.
+##
+## The id is kept with the process grant it was proven under, so a brief
+## transport loss does not read as "owns nothing"; a new or dropped grant
+## invalidates it.
 func owned_server_instance_id() -> String:
-	if not has_managed_server() or _transport == null:
+	if not has_managed_server():
 		return ""
-	return str(_transport.server_instance_id())
+	if _transport != null:
+		return str(_transport.server_instance_id())
+	if _owned_instance_grant == _process_grant:
+		return _owned_instance_id
+	return ""
 
 
 func has_managed_server() -> bool:
