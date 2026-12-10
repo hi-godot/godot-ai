@@ -983,6 +983,7 @@ func _run_status_refresh(
 ## own on the editor's main thread. A failed observation stays UNKNOWN.
 static func _mark_entries_for_other_editors(results: Dictionary, context: Dictionary) -> void:
 	var our_port := int(context.get("http_port", ClientConfigurator.http_port()))
+	var our_pin := ClientConfigurator._pypi_pin_version(str(context.get("plugin_version", "")))
 	var candidates := {}
 	var row_ports := {}
 	var all_ports := []
@@ -995,6 +996,9 @@ static func _mark_entries_for_other_editors(results: Dictionary, context: Dictio
 		var preview := ClientConfigurator.configure_preview(String(client_id), context)
 		var ports := _foreign_local_ports(preview, our_port)
 		if ports.is_empty():
+			var version := _only_other_version(preview, our_port, our_pin)
+			if not version.is_empty():
+				row["other_version"] = version
 			continue
 		row_ports[client_id] = ports
 		for port in ports:
@@ -1034,6 +1038,22 @@ static func _foreign_local_ports(preview: Dictionary, our_port: int) -> Array:
 		if port > 0 and port != our_port and str(entry.get("host", "")).is_empty() and not ports.has(port):
 			ports.append(port)
 	return ports
+
+
+## The one pinned version every entry names when all of them already use
+## our port but pin a different Godot AI version; "" otherwise.
+static func _only_other_version(preview: Dictionary, our_port: int, our_pin: String) -> String:
+	if not bool(preview.get("inspected", false)) or our_pin.is_empty():
+		return ""
+	var found := ""
+	for entry in preview.get("entries", []):
+		var version := str(entry.get("version", ""))
+		if int(entry.get("port", 0)) != our_port or version.is_empty() or version == our_pin:
+			return ""
+		if not found.is_empty() and found != version:
+			return ""
+		found = version
+	return found
 
 
 ## The one local port every entry of a readable preview names, other than

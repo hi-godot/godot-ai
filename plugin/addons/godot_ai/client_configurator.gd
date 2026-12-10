@@ -214,7 +214,7 @@ static func ensure_settings_registered() -> void:
 	_register_port_setting(es, McpSettings.SETTING_HTTP_PORT, DEFAULT_HTTP_PORT)
 	_register_port_setting(es, SETTING_WS_PORT, DEFAULT_WS_PORT)
 	_register_bool_setting(es, SETTING_STARTUP_TRACE, false)
-	_register_bool_setting(es, SETTING_AUTO_REPAIR, false)
+	_register_bool_setting(es, SETTING_AUTO_REPAIR, true)
 	_register_bool_setting(es, SETTING_KEEP_SERVER_ON_EXIT, false)
 	_register_string_setting(es, McpSettings.SETTING_EXCLUDED_DOMAINS, "")
 	_register_bool_setting(es, McpSettings.SETTING_TELEMETRY_ENABLED, true)
@@ -253,6 +253,16 @@ static func _register_client_scope_setting(es: EditorSettings) -> void:
 		"hint": PROPERTY_HINT_ENUM,
 		"hint_string": ",".join(PackedStringArray(McpSettings.CLIENT_SCOPES)),
 	})
+
+
+## Whether to keep this project's clients up to date on its own. On unless
+## the user turned it off: it only touches entries they set up from this
+## project with Configure, never one another running editor is using.
+static func auto_repair_enabled() -> bool:
+	var es := EditorInterface.get_editor_settings()
+	if es == null:
+		return false
+	return bool(es.get_setting(SETTING_AUTO_REPAIR)) if es.has_setting(SETTING_AUTO_REPAIR) else true
 
 
 static func _register_bool_setting(es: EditorSettings, key: String, default_value: bool) -> void:
@@ -1473,7 +1483,18 @@ static func _preview_entry(path: String, where: String, launch: PackedStringArra
 		## The whole launch, so a confirmation is not reused for an entry
 		## whose path or arguments changed on the same host and port.
 		"launch_key": "\u001f".join(launch),
+		"version": pinned_version_from_launch(launch),
 	}
+
+
+## The `godot-ai==X` pin in an entry's launch values; "" when it has none
+## (a dev checkout runs its own venv and pins nothing).
+static func pinned_version_from_launch(launch: PackedStringArray) -> String:
+	for value in launch:
+		var at := value.find("godot-ai==")
+		if at >= 0:
+			return value.substr(at + "godot-ai==".length()).strip_edges()
+	return ""
 
 
 ## Entries under the client's current and legacy server maps in one parsed

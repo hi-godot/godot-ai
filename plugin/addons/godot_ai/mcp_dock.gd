@@ -34,6 +34,7 @@ const PortPickerPanelScript := preload("res://addons/godot_ai/dock_panels/port_p
 const VisionRoutingScript := preload("res://addons/godot_ai/vision_routing.gd")
 
 const DEV_MODE_SETTING := "godot_ai/dev_mode"
+const REPAIR_SWITCH_TEXT := "Keep this project's clients up to date"
 ## "Change the port + reconfigure your clients" guide. Surfaced from the crash
 ## panel when a foreign process holds the HTTP port — the one piece of recovery
 ## (per-client config rewrite) that doesn't fit in the inline crash body.
@@ -3180,8 +3181,7 @@ func _on_tools_discard_confirmed() -> void:
 func _load_repair_setting() -> void:
 	if _repair_toggle == null:
 		return
-	var settings := EditorInterface.get_editor_settings()
-	_repair_toggle.set_pressed_no_signal(settings != null and settings.has_setting(ClientConfigurator.SETTING_AUTO_REPAIR) and bool(settings.get_setting(ClientConfigurator.SETTING_AUTO_REPAIR)))
+	_repair_toggle.set_pressed_no_signal(ClientConfigurator.auto_repair_enabled())
 
 
 func _build_settings_tab(tabs: TabContainer) -> void:
@@ -3231,13 +3231,21 @@ func _build_settings_tab(tabs: TabContainer) -> void:
 	settings_tab.add_child(HSeparator.new())
 
 	_repair_toggle = CheckButton.new()
-	_repair_toggle.text = "Automatically repair client configuration"
-	_repair_toggle.tooltip_text = "Repair launch settings only for entries this project explicitly configured. Disabled, externally edited, or ambiguous entries require Configure."
+	_repair_toggle.text = REPAIR_SWITCH_TEXT
 	_load_repair_setting()
 	_repair_toggle.toggled.connect(func(enabled: bool) -> void:
 		settings_apply_requested.emit({"auto_reconfigure_clients": enabled}, false)
 	)
 	settings_tab.add_child(_repair_toggle)
+	var repair_hint := Label.new()
+	repair_hint.text = (
+		"Fixes clients you set up from this project when its ports or settings change."
+		+ " Never changes a client another open editor is using."
+	)
+	repair_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	repair_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	Palette.tint(repair_hint, Palette.ROLE_MUTED)
+	settings_tab.add_child(repair_hint)
 
 	## Same shape as the switch above (label on the button, flips on the
 	## right) so the two general preferences read as one group.
@@ -3545,6 +3553,8 @@ func present_client_status_refresh_results(results: Dictionary) -> void:
 			result.get("installed", false),
 			int(result.get("elsewhere_port", 0)),
 		)
+		if _client_rows.has(String(client_id)):
+			_client_rows[String(client_id)]["other_version"] = str(result.get("other_version", ""))
 	_refresh_clients_summary()
 	_accept_reconfigure_sweep(results)
 
@@ -3599,6 +3609,16 @@ func _refresh_drift_banner(mismatched_ids: Array[String]) -> void:
 	## message, so the label counts and the tooltip names them.
 	var subject := ", ".join(names) if names.size() <= 3 else "%d clients" % names.size()
 	_drift_label.text = "%s %s match this editor's server." % [subject, verb]
+	## Same server, older or newer pin: say so, so one click explains itself.
+	var versions := {}
+	for id in mismatched_ids:
+		versions[str(_client_rows.get(id, {}).get("other_version", ""))] = true
+	if not versions.has(""):
+		_drift_label.text = "%s %s set up by a different Godot AI version (%s)." % [
+			subject,
+			"was" if mismatched_ids.size() == 1 else "were",
+			", ".join(PackedStringArray(versions.keys().map(func(v: String) -> String: return "v" + v))),
+		]
 	_drift_label.tooltip_text = _wrap_tooltip(", ".join(names)) if names.size() > 3 else ""
 	_drift_label.mouse_filter = Control.MOUSE_FILTER_PASS
 	if _drift_btn != null:

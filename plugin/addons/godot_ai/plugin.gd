@@ -1374,11 +1374,9 @@ func _exit_tree() -> void:
 
 func _process(_delta: float) -> void:
 	if _client_jobs != null:
-		var settings := EditorInterface.get_editor_settings()
 		_client_jobs.set_repair_allowed(
 			_normal_start_released and _connection != null and _connection.is_connected
-			and settings != null and settings.has_setting(ClientConfigurator.SETTING_AUTO_REPAIR)
-			and bool(settings.get_setting(ClientConfigurator.SETTING_AUTO_REPAIR))
+			and ClientConfigurator.auto_repair_enabled()
 		)
 	if _vision_routing != null:
 		_vision_routing.poll_completed()

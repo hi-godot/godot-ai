@@ -1018,6 +1018,34 @@ func test_configure_with_a_removal_elsewhere_acts_and_says_so() -> void:
 	assert_eq(configured, ["claude_code"] as Array[String])
 
 
+func test_drift_banner_names_the_version_that_set_clients_up() -> void:
+	## Same server, different Godot AI version: say so, so the one click on
+	## Reconfigure explains itself. Any other mismatch keeps the plain line.
+	_dock._build_ui()
+	var ids: Array[String] = ["claude_desktop", "cursor"]
+	for id in ids:
+		_dock._apply_row_status(id, McpClient.Status.CONFIGURED_MISMATCH)
+		_dock._client_rows[id]["other_version"] = "4.5.2"
+	_dock._refresh_drift_banner(ids)
+	var names := "%s, %s" % [McpClientConfigurator.client_display_name(ids[0]), McpClientConfigurator.client_display_name(ids[1])]
+	assert_eq(_dock._drift_label.text, "%s were set up by a different Godot AI version (v4.5.2)." % names)
+	_dock._client_rows["cursor"]["other_version"] = ""
+	_dock._last_mismatched_ids.clear()
+	_dock._refresh_drift_banner(ids)
+	assert_eq(_dock._drift_label.text, "%s don't match this editor's server." % names)
+
+
+func test_other_version_is_read_only_from_same_port_entries() -> void:
+	var launch := PackedStringArray(["uvx", "--from", "godot-ai==4.5.2", "godot-ai", "attach", "--port", "8642"])
+	assert_eq(McpClientConfigurator.pinned_version_from_launch(launch), "4.5.2")
+	assert_eq(McpClientConfigurator.pinned_version_from_launch(PackedStringArray(["python", "-m", "godot_ai", "attach"])), "")
+	var preview := {"inspected": true, "entries": [{"port": 8642, "version": "4.5.2"}]}
+	assert_eq(ClientJobOwnerScript._only_other_version(preview, 8642, "4.5.3"), "4.5.2")
+	assert_eq(ClientJobOwnerScript._only_other_version(preview, 8642, "4.5.2"), "", "same version is not drift by version")
+	assert_eq(ClientJobOwnerScript._only_other_version(preview, 8000, "4.5.3"), "", "another port is another server")
+	assert_eq(ClientJobOwnerScript._only_other_version({"inspected": false, "entries": []}, 8642, "4.5.3"), "")
+
+
 func test_endpoint_names_host_default_port_and_unknowns() -> void:
 	## CodeRabbit #1370: attach without --port uses the bridge default; a URL
 	## keeps its host; a launch naming neither is unknown, not "port 0".
