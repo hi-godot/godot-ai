@@ -358,6 +358,151 @@ func test_reimport_rejects_traversal_path() -> void:
 
 # ----- scan_filesystem -----
 
+## Duck-typed stand-in for the EditorFileSystem members scan tracking reads.
+class _FakeScanFilesystem extends RefCounted:
+	signal sources_changed(exist: bool)
+
+	var scanning := false
+	var importing := false
+	var root := RefCounted.new()
+
+	func is_scanning() -> bool:
+		return scanning
+
+	func is_importing() -> bool:
+		return importing
+
+	func get_filesystem() -> RefCounted:
+		return root
+
+
+func test_scan_tracking_observes_until_sources_changed_and_detaches() -> void:
+	## Drives observe_scan() and the real signal wiring. The live editor's
+	## tracker is restored before returning.
+	var live := McpConnection._scan_tracker
+	var efs := _FakeScanFilesystem.new()
+	var conn := McpConnection.new()
+	conn._start_scan_tracking(efs)
+	var before := McpConnection.observe_scan(efs)
+	efs.scanning = true
+	var running := McpConnection.observe_scan(efs)
+	efs.scanning = false
+	var registering := McpConnection.observe_scan(efs)
+	efs.sources_changed.emit(false)
+	var settled := McpConnection.observe_scan(efs)
+	conn.teardown()
+	var listeners := efs.sources_changed.get_connections().size()
+	var cleared := McpConnection._scan_tracker == null
+	McpConnection._scan_tracker = live
+	conn.free()
+	assert_false(before, "an idle filesystem is not held")
+	assert_true(running, "a running scan is held")
+	assert_true(registering, "held after is_scanning() drops, before sources_changed")
+	assert_false(settled, "sources_changed releases the hold")
+	assert_eq(listeners, 0, "teardown disconnects the scan listener")
+	assert_true(cleared, "teardown drops the owned tracker")
+
+
+func test_scan_tracking_ignores_unregistered_tree_connections() -> void:
+	## Test and stub McpConnection nodes added to the scene tree and freed
+	## without teardown() must neither hijack the live tracker nor attach extra
+	## sources_changed listeners to EditorFileSystem.
+	var parent := EditorInterface.get_base_control()
+	if parent == null:
+		skip("No base control available for scene-tree connection test")
+		return
+	var live := McpConnection._scan_tracker
+	var editor_fs := EditorInterface.get_resource_filesystem()
+	var editor_listeners_before := editor_fs.sources_changed.get_connections().size()
+	var efs := _FakeScanFilesystem.new()
+	var owner_conn := McpConnection.new()
+	owner_conn._start_scan_tracking(efs)
+	var active_tracker := McpConnection._scan_tracker
+
+	var stub_conn := McpConnection.new()
+	stub_conn.connect_blocked = true
+	parent.add_child(stub_conn)
+	var editor_listeners_while_mounted := editor_fs.sources_changed.get_connections().size()
+	var tracker_while_mounted := McpConnection._scan_tracker
+	parent.remove_child(stub_conn)
+	stub_conn.free()
+
+	var tracker_after_free := McpConnection._scan_tracker
+	efs.scanning = true
+	var holding_scan := McpConnection.observe_scan(efs)
+	efs.scanning = false
+	var holding_gap := McpConnection.observe_scan(efs)
+	efs.sources_changed.emit(false)
+	var released := not McpConnection.observe_scan(efs)
+	owner_conn.teardown()
+	McpConnection._scan_tracker = live
+	owner_conn.free()
+
+	assert_eq(
+		editor_listeners_while_mounted,
+		editor_listeners_before,
+		"adding a non-plugin connection to the tree must not attach sources_changed",
+	)
+	assert_eq(
+		tracker_while_mounted,
+		active_tracker,
+		"adding a non-plugin connection to the tree must not overwrite _scan_tracker",
+	)
+	assert_eq(
+		tracker_after_free,
+		active_tracker,
+		"freeing a non-plugin connection without teardown must leave _scan_tracker intact",
+	)
+	assert_true(holding_scan, "live tracker still observes scan start")
+	assert_true(holding_gap, "live tracker still holds post-scan gap")
+	assert_true(released, "live tracker still releases on sources_changed")
+
+
+func test_scan_tracking_predelete_clears_owned_tracker_without_teardown() -> void:
+	var live := McpConnection._scan_tracker
+	var efs := _FakeScanFilesystem.new()
+	var conn := McpConnection.new()
+	conn._start_scan_tracking(efs)
+	conn.free()
+	var cleared := McpConnection._scan_tracker == null
+	var listeners := efs.sources_changed.get_connections().size()
+	McpConnection._scan_tracker = live
+	assert_true(cleared, "freeing a tracking connection without teardown clears _scan_tracker")
+	assert_eq(listeners, 0, "freeing a tracking connection disconnects its scan listener")
+
+
+func test_scan_tracker_holds_scan_that_ran_between_observations() -> void:
+	var tracker := McpConnection.ScanSettleTracker.new(1)
+	assert_true(tracker.is_holding(false, false, 2, 0), "new root without sources_changed is held")
+	tracker.note_sources_changed(false, 2)
+	assert_false(tracker.is_holding(false, false, 2, 1))
+
+
+func test_scan_tracker_older_completion_keeps_newer_scan_held() -> void:
+	var tracker := McpConnection.ScanSettleTracker.new(1)
+	tracker.note_sources_changed(true, 1)
+	assert_true(tracker.is_holding(false, false, 1, 0), "newer scan still running at older completion")
+	tracker.note_sources_changed(false, 1)
+	tracker.note_requested()
+	tracker.note_sources_changed(false, 1)
+	assert_true(tracker.is_holding(false, false, 1, 1), "older completion cannot release a requested scan")
+	tracker.note_request_accepted()
+	assert_false(tracker.is_holding(false, false, 1, 2))
+
+
+func test_scan_tracker_fails_open_only_after_continuous_idle() -> void:
+	var bound := McpConnection.ScanSettleTracker.FAIL_OPEN_MSEC
+	var tracker := McpConnection.ScanSettleTracker.new(1)
+	tracker.note_requested()
+	assert_true(tracker.is_holding(true, false, 1, 0))
+	assert_true(tracker.is_holding(false, false, 1, 10))
+	assert_true(tracker.is_holding(false, true, 1, 10 + bound), "importing restarts the bound")
+	assert_true(tracker.is_holding(false, false, 1, 20 + bound))
+	assert_true(tracker.is_holding(false, false, 1, 19 + 2 * bound))
+	assert_false(tracker.is_holding(false, false, 1, 20 + 2 * bound), "bound reached")
+	assert_false(tracker.is_holding(false, false, 1, 21 + 2 * bound), "stays released")
+
+
 func test_scan_filesystem_sync_shape_and_coalesces_when_latch_set() -> void:
 	## The test handler has no _connection, so scan_filesystem takes the
 	## synchronous fallback. Pre-set the single-flight latch so the fallback
@@ -387,6 +532,7 @@ func test_mutation_refuses_unregistered_batch_request() -> void:
 	var result := _handler.move_file({"path": "res://unused.txt", "new_path": "res://other.txt"})
 	assert_is_error(result, ErrorCodes.INVALID_PARAMS)
 	assert_contains(result.error.message, "outside batch_execute")
+	assert_eq(result.error.data.sub_code, ErrorCodes.MUTATION_SUB_DIRECT_CALL_REQUIRED)
 
 
 func test_mutation_uid_and_path_owner_classification() -> void:
@@ -397,10 +543,12 @@ func test_mutation_uid_and_path_owner_classification() -> void:
 	var job := Mutation.new()
 	job._deadline = Time.get_ticks_msec() + 25000
 	job._yield_at = Time.get_ticks_usec()
+	## Never yield: a test that suspends at an await fails, whatever the timing.
+	job._budget = 1 << 40
 	var uid_source := "const Target = preload(\"%s\")" % ResourceUID.id_to_text(uid)
 	assert_eq(await job._references("res://owner.gd", uid_source.to_utf8_buffer(), targets), [{"path": path, "kind": "uid"}])
 	var path_source := "const Target = preload(\"%s\")" % path
-	assert_eq(await job._references("res://owner.gd", path_source.to_utf8_buffer(), targets), [{"path": path, "kind": "path"}])
+	assert_eq(await job._references("res://owner.gd", path_source.to_utf8_buffer(), targets), [{"path": path, "kind": "path", "via": "script_literal"}])
 	ResourceUID.remove_id(uid)
 
 
@@ -413,7 +561,89 @@ func test_mutation_scene_fallback_requires_matching_uid_header() -> void:
 	var job := Mutation.new()
 	job._deadline = Time.get_ticks_msec() + 25000
 	job._yield_at = Time.get_ticks_usec()
+	## Never yield: a test that suspends at an await fails, whatever the timing.
+	job._budget = 1 << 40
 	assert_eq(await job._references("res://owner.tscn", header.to_utf8_buffer(), targets), [{"path": path, "kind": "uid"}])
 	var with_property := header + "\n[node name=\"Root\" type=\"Node\"]\npath = \"%s\"" % path
-	assert_eq(await job._references("res://owner.tscn", with_property.to_utf8_buffer(), targets), [{"path": path, "kind": "path"}])
+	assert_eq(await job._references("res://owner.tscn", with_property.to_utf8_buffer(), targets), [{"path": path, "kind": "path", "via": "resource_string"}])
 	ResourceUID.remove_id(uid)
+
+
+## #1120: a path-rewrite refusal names which kind of literal reference blocked
+## the move, so telemetry can tell ext_resource headers from script literals.
+func test_mutation_path_hits_name_their_reference_kind() -> void:
+	var path := "res://" + "_fixture_kind_target.gd"
+	var uid := ResourceUID.create_id()
+	ResourceUID.add_id(uid, path)
+	var targets := {path: {"uid": uid}}
+	var job := Mutation.new()
+	job._deadline = Time.get_ticks_msec() + 25000
+	job._yield_at = Time.get_ticks_usec()
+	## Never yield: a test that suspends at an await fails, whatever the timing.
+	job._budget = 1 << 40
+	var bare_header := "[ext_resource type=\"Script\" path=\"%s\" id=\"1\"]" % path
+	assert_eq(await job._references("res://owner.tscn", bare_header.to_utf8_buffer(), targets),
+		[{"path": path, "kind": "path", "via": "ext_resource"}], "a header without the preserved UID")
+	var other_uid := "[ext_resource type=\"Script\" uid=\"uid://bfixtureother\" path=\"%s\" id=\"1\"]" % path
+	assert_eq(await job._references("res://owner.tres", other_uid.to_utf8_buffer(), targets),
+		[{"path": path, "kind": "path", "via": "ext_resource"}], "a header carrying another UID")
+	var include := "shader_type spatial;\n#include \"%s\"\n" % path
+	assert_eq(await job._references("res://owner.gdshader", include.to_utf8_buffer(), targets),
+		[{"path": path, "kind": "path", "via": "shader_literal"}])
+	var relative := "const Target = preload(\"%s\")" % path.get_file()
+	assert_eq(await job._references("res://owner.gd", relative.to_utf8_buffer(), targets),
+		[{"path": path, "kind": "path", "via": "relative_literal"}])
+	ResourceUID.remove_id(uid)
+
+
+func test_mutation_path_rewrite_sub_codes_cover_every_reference_kind() -> void:
+	var expected := {
+		"ext_resource": ErrorCodes.MUTATION_SUB_PATH_REWRITE_EXT_RESOURCE,
+		"resource_string": ErrorCodes.MUTATION_SUB_PATH_REWRITE_RESOURCE_STRING,
+		"script_literal": ErrorCodes.MUTATION_SUB_PATH_REWRITE_SCRIPT_LITERAL,
+		"shader_literal": ErrorCodes.MUTATION_SUB_PATH_REWRITE_SHADER_LITERAL,
+		"relative_literal": ErrorCodes.MUTATION_SUB_PATH_REWRITE_RELATIVE_LITERAL,
+		"binary_resource": ErrorCodes.MUTATION_SUB_PATH_REWRITE_BINARY_RESOURCE,
+		"oversized_binary": ErrorCodes.MUTATION_SUB_PATH_REWRITE_OVERSIZED_BINARY,
+		"": ErrorCodes.MUTATION_SUB_PATH_REWRITE_UNCLASSIFIED,
+	}
+	for via: String in expected:
+		assert_eq(Mutation._path_rewrite_sub_code(via), expected[via], via)
+
+
+## Request refusals keep INVALID_PARAMS (comparable history) and add a sub-code.
+func test_mutation_refusals_keep_invalid_params_and_name_their_sub_code() -> void:
+	var source := TEST_FILE_PATH
+	var cases := [
+		[{"path": source, "new_name": "nested/name.txt"}, "rename", ErrorCodes.MUTATION_SUB_INVALID_NEW_NAME],
+		[{"path": source, "new_name": ".."}, "rename", ErrorCodes.MUTATION_SUB_INVALID_NEW_NAME],
+		[{"path": source, "new_path": source}, "move", ErrorCodes.MUTATION_SUB_SELF_OR_SUBTREE],
+		[{"path": "res://tests", "new_path": "res://tests/nested_fixture"}, "move", ErrorCodes.MUTATION_SUB_SELF_OR_SUBTREE],
+		[{"path": source, "new_path": "res://_missing_fixture_parent/moved.txt"}, "move", ErrorCodes.MUTATION_SUB_DESTINATION_PARENT_MISSING],
+		[{"path": "res://tests/test_filesystem.gd.uid", "new_path": "res://tests/moved.gd.uid"}, "move", ErrorCodes.MUTATION_SUB_SIDECAR_PATH],
+		[{"path": "res://tests", "permanent": true}, "remove", ErrorCodes.MUTATION_SUB_PERMANENT_DIRECTORY_UNSUPPORTED],
+	]
+	for entry: Array in cases:
+		var result: Dictionary = await Mutation.new().run(entry[0], entry[1])
+		assert_is_error(result, ErrorCodes.INVALID_PARAMS, str(entry))
+		if result.has("error"):
+			assert_eq(result.error.data.sub_code, entry[2], str(entry))
+			assert_eq(result.error.data.outcome, "unchanged", str(entry))
+	assert_true(FileAccess.file_exists(source), "refusals leave the source in place")
+
+
+func test_mutation_busy_slot_refusal_names_its_sub_code() -> void:
+	Mutation._busy = true
+	var result: Dictionary = await Mutation.new().run({"path": TEST_FILE_PATH, "new_path": TEST_FILE_PATH + ".moved"}, "move")
+	Mutation._busy = false
+	assert_is_error(result, ErrorCodes.INVALID_PARAMS)
+	assert_eq(result.error.data.sub_code, ErrorCodes.MUTATION_SUB_BUSY)
+
+
+func test_mutation_helper_refusal_fault_keeps_its_sub_code() -> void:
+	var job := Mutation.new()
+	job._refusal_fault("Destination already exists", ErrorCodes.MUTATION_SUB_DESTINATION_EXISTS)
+	var result := job._fault_result()
+	assert_is_error(result, ErrorCodes.INVALID_PARAMS)
+	assert_eq(result.error.data.sub_code, ErrorCodes.MUTATION_SUB_DESTINATION_EXISTS)
+	assert_eq(result.error.data.outcome, "unchanged")

@@ -30,9 +30,22 @@ not the MCP tool names.
 | `project_run` | Play the project, then wait briefly for game liveness (autosave persists in-memory MCP edits unless `autosave=False`) |
 | `test_run` | Run GDScript test suites in the editor — see [testing.md](testing.md) for writing suites and the `McpTestSuite` API |
 | `logs_read` | Read plugin / game / editor / combined log buffers. `source="editor"` surfaces parse errors, GDScript reload warnings, @tool/EditorPlugin runtime errors, push_error/push_warning, and visible Debugger dock Errors-tab rows — use this when the editor's Output or Debugger Errors panel shows red/yellow rows |
-| `editor_screenshot` | Capture the editor 3D viewport (`viewport`), editor 2D viewport (`viewport_2d`), cinematic Camera3D render (`cinematic`), or running game framebuffer (`game`). Cinematic captures accept a `width`/`height` pair (each 1..4096), and `save_to="res://captures/frame.png"` saves the full render; parent directories are created, existing files require `overwrite=true`, and writes require a writable editor and cannot be undone. `include_image=false` with `save_to` returns only metadata (`saved_path`, `saved_width`, `saved_height`, `saved_bytes`), without transporting the PNG. Inline PNGs are downscaled to fit `max_resolution` and the MCP transport, including when `max_resolution=0`; metadata reports actual dimensions. These limits do not resize the saved file. Without `save_to`, `include_image=false` retains capture metadata without returning an image. With Vision Routing enabled, inline images are replaced by a text description (`vision_description` / `routed_via`) - see [vision-routing.md](vision-routing.md) |
+| `editor_screenshot` | Capture the editor 3D viewport (`viewport`), editor 2D viewport (`viewport_2d`), cinematic Camera3D render (`cinematic`), or running game framebuffer (`game`). A [targeted 2D capture](screenshot-testing.md#inspect-an-offscreen-hud-control) frames one visible Control or textured Sprite2D. Cinematic captures accept a `width`/`height` pair (each 1..4096), and `save_to="res://captures/frame.png"` saves the full render; parent directories are created, existing files require `overwrite=true`, and writes require a writable editor and cannot be undone. `include_image=false` with `save_to` returns only metadata (`saved_path`, `saved_width`, `saved_height`, `saved_bytes`), without transporting the PNG. Inline PNGs are downscaled to fit `max_resolution` and the MCP transport, including when `max_resolution=0`; metadata reports actual dimensions. These limits do not resize the saved file. Without `save_to`, `include_image=false` retains capture metadata without returning an image. With Vision Routing enabled, inline images are replaced by a text description (`vision_description` / `routed_via`) - see [vision-routing.md](vision-routing.md) |
 | `editor_reload_plugin` | Reload the plugin and wait for reconnect (works with external and plugin-managed servers) |
 | `animation_create` | Create an Animation clip (auto-creates AnimationPlayer + library if missing) |
+
+For a single 3D viewport screenshot, `editor_screenshot` accepts
+`render_mode="normal"` for scene lighting or `render_mode="unshaded"`
+to see material colors without lighting. Omit the mode to capture the current
+editor display. [Lighting comparison example](screenshot-testing.md#compare-a-material-with-and-without-scene-lighting)
+
+A framed 3D screenshot also accepts `orthographic_view` for a standard axis
+view or a custom elevation and azimuth. [Orthographic room views](screenshot-testing.md#inspect-a-room-in-orthographic-projection)
+
+Use `editor_manage(op="viewport_overlays_get")` to read the first 3D viewport's
+grid and node-gizmo settings and the editor-wide grid switch. For a single
+3D viewport screenshot, `show_grid` and `show_gizmos` override those local
+settings for the captured image. [Grid and gizmo examples](screenshot-testing.md#compare-grid-and-gizmo-overlays)
 
 `node_set_property` accepts a `PackedByteArray` value as a JSON list of whole
 numbers from 0 to 255, with at most 65,536 bytes per value. For example,
@@ -218,6 +231,31 @@ field is the reliable error channel for MCP-written code: the parse failure
 may never ring the `new_errors_since_last_call` doorbell (see "Headless
 sessions" above, #766).
 
+`script_create`, `script_patch` and `filesystem_manage(op="write_text")` of a
+`.gd` or `.cs` file also report the file's Script Editor tab as
+`script_editor` (#1272):
+
+- `"reloaded"`: the tab had no unsaved edits and now shows the written text.
+  The plugin calls Godot's `ScriptEditor.reload_open_files()`, the check Godot
+  otherwise runs only when its window regains focus. That check covers every
+  open tab, so other clean tabs whose files changed on disk reload too.
+- `"not_open"`: no Script Editor tab shows the file.
+- `"unsaved_changes_kept"`: the tab has unsaved edits, so it is left alone and
+  still shows them. Godot's "files changed on disk" dialog appears on its next
+  check (window focus, or saving that script). Choose Reload to take the MCP
+  write or Resave to overwrite it with the buffer. Saving a scene saves all
+  open scripts without that check, which also overwrites the MCP write.
+- `"auto_reload_disabled"`: the tab is clean, but the editor setting
+  `text_editor/behavior/files/auto_reload_scripts_on_external_change` is off.
+  The tab is left for Godot to ask about on its next check.
+- `"unavailable"`: the editor has no Script Editor.
+
+If another tab has unsaved edits to a file that also changed on disk, Godot
+may show its dialog for that file when a write reloads tabs. Text files open
+in the Script Editor (`.json`, `.txt` and so on) are not covered: Godot does
+not let a plugin find out which file a clean text tab shows. Godot reloads
+them when its window regains focus.
+
 ### C# support
 
 GDScript (`.gd`) is the full contract above. C# (`.cs`) is **text-only**
@@ -274,35 +312,102 @@ Calls take the form:
 
 | Tool | Ops |
 |------|-----|
-| `scene_manage` | `create`, `save_as`, `close`, `get_roots` |
+| `scene_manage` | `create`, `instantiate`, `save_as`, `close`, `get_roots` |
 | `node_manage` | `get_children`, `get_groups`, `delete`, `duplicate`, `rename`, `move`, `reparent`, `set_editable_children`, `add_to_group`, `remove_from_group` |
 | `script_manage` | `read`, `detach`, `find_symbols` (`.gd` and `.cs`) |
 | `project_manage` | `stop`, `settings_get`, `settings_set`, `set_main_scene` |
-| `editor_manage` | `state`, `selection_get`, `selection_set`, `monitors_get`, `quit`, `logs_clear`, `game_eval` |
+| `editor_manage` | `state`, `selection_get`, `selection_set`, `viewport_overlays_get`, `monitors_get`, `quit`, `logs_clear`, `game_eval` |
 | `session_manage` | `list` |
 | `test_manage` | `results_get` |
-| `animation_manage` | `tree_point_add`, `tree_point_set`, `tree_point_remove`, `tree_create`, `tree_get`, `tree_node_add`, `tree_node_remove`, `tree_node_set`, `tree_connect`, `tree_disconnect`, `tree_transition_add`, `tree_transition_set`, `tree_transition_remove`, `library_add`, `library_remove`, `library_list`, `player_create`, `delete`, `validate`, `add_property_track`, `add_method_track`, `set_autoplay`, `play`, `stop`, `list`, `get`, `create_simple`, `preset_fade`, `preset_slide`, `preset_shake`, `preset_pulse` |
-| `material_manage` | `create`, `set_param`, `set_shader_param`, `get`, `list`, `assign`, `apply_to_node`, `apply_preset`, `visual_shader_create_graph`, `visual_shader_get`, `visual_shader_node_catalog`, `visual_shader_edit`, `shader_create`, `shader_get`, `shader_validate`, `shader_patch` |
-| `audio_manage` | `bus_list`, `bus_add`, `bus_remove`, `bus_set`, `bus_effect_add`, `bus_effect_set`, `bus_effect_remove`, `bus_layout_save`, `player_create`, `player_set_stream`, `player_set_playback`, `play`, `stop`, `list` |
+| `animation_manage` | `tree_point_add`, `tree_point_set`, `tree_point_remove`, `tree_create`, `tree_get`, `tree_node_add`, `tree_node_remove`, `tree_node_set`, `tree_connect`, `tree_disconnect`, `tree_transition_add`, `tree_transition_set`, `tree_transition_remove`, `library_add`, `library_remove`, `library_list`, `player_create`, `delete`, `validate`, `add_property_track`, `add_bezier_track`, `add_method_track`, `add_audio_track`, `set_autoplay`, `play`, `stop`, `list`, `get`, `create_simple`, `preset_fade`, `preset_slide`, `preset_shake`, `preset_pulse` |
+| `material_manage` | `create`, `set_param`, `set_shader_param`, `get`, `list`, `inspect_surfaces`, `assign`, `apply_to_node`, `apply_preset`, `visual_shader_create_graph`, `visual_shader_get`, `visual_shader_node_catalog`, `visual_shader_edit`, `shader_create`, `shader_get`, `shader_validate`, `shader_patch` |
+| `audio_manage` | `interactive_create`, `interactive_get`, `interactive_switch`, `bus_list`, `bus_add`, `bus_remove`, `bus_set`, `bus_effect_add`, `bus_effect_set`, `bus_effect_remove`, `bus_layout_save`, `player_create`, `player_set_stream`, `player_set_playback`, `play`, `stop`, `list` |
 | `particle_manage` | `create`, `set_main`, `set_process`, `set_draw_pass`, `restart`, `get`, `apply_preset` |
-| `camera_manage` | `create`, `configure`, `set_limits_2d`, `set_damping_2d`, `follow_2d`, `get`, `list`, `apply_preset` |
+| `camera_manage` | `create`, `configure`, `set_limits_2d`, `set_damping_2d`, `follow_2d`, `get`, `list`, `check_framing`, `apply_preset` |
 | `signal_manage` | `list`, `connect`, `disconnect` |
 | `input_map_manage` | `list`, `add_action`, `ensure_action`, `remove_action`, `bind_event`, `ensure_binding` |
-| `game_manage` | `get_scene_tree`, `get_node_info`, `get_ui_elements`, `suspend`, `resume`, `next_frame`, `debug_status`, `input_key`, `input_mouse`, `input_gamepad`, `input_action`, `input_sequence`, `input_state` |
+| `game_manage` | `get_scene_tree`, `get_node_info`, `get_ui_elements`, `suspend`, `resume`, `next_frame`, `debug_status`, `input_key`, `type_text`, `input_mouse`, `input_gamepad`, `input_action`, `input_sequence`, `input_state` |
 | `profiler_manage` | `start`, `stop`, `status`, `get` |
 | `autoload_manage` | `list`, `add`, `remove` |
 | `filesystem_manage` | `read_text`, `write_text`, `import_get`, `import_set`, `reimport`, `scan`, `search`, `move`, `rename`, `remove` |
 | `theme_manage` | `create`, `set_color`, `set_constant`, `set_font_size`, `set_stylebox_flat`, `set_stylebox_texture`, `set_font`, `set_icon`, `stylebox_override`, `apply` |
 | `ui_manage` | `set_anchor_preset`, `set_text`, `set_richtext`, `build_layout`, `draw_recipe` |
-| `resource_manage` | `search`, `load`, `inspect`, `assign`, `get_info`, `create`, `set_properties`, `sprite_frames_create`, `curve_set_points`, `environment_create`, `physics_shape_autofit`, `physics_shape_generate`, `gradient_texture_create`, `noise_texture_create` |
+| `resource_manage` | `search`, `load`, `inspect`, `mesh_surface_formats`, `assign`, `get_info`, `create`, `set_properties`, `sprite_frames_create`, `multimesh_set_instances`, `curve_set_points`, `environment_create`, `physics_shape_autofit`, `physics_shape_generate`, `gradient_texture_create`, `noise_texture_create` |
 | `api_manage` | `get_class` |
 | `client_manage` | `status`, `configure`, `remove` |
 | `tilemap_manage` | `tilemap_set_cell`, `tilemap_set_cells_rect`, `tilemap_clear`, `tilemap_get_cells` |
 | `tileset_manage` | `tileset_create_atlas`, `tileset_get_atlas_tiles`, `tileset_get_atlas_image` |
 | `gridmap_manage` | `gridmap_set_item`, `gridmap_fill`, `gridmap_clear`, `gridmap_get_used_cells`, `gridmap_list_library_items` |
 | `navigation_manage` | `bake`, `path_get` |
-| `csg_manage` | `csg_create`, `csg_set_operation` |
+| `csg_manage` | `csg_create`, `csg_set_operation`, `bake_mesh` |
 | `custom_manage` | `list`, `invoke` |
+
+`animation_manage(op="add_audio_track")` adds a native, undoable audio track to
+an existing animation. Pass `player_path`, `animation_name`, `target_node_path`,
+and a nonempty `keyframes` list with `time` and the `stream_path` of a saved
+`res://` AudioStream for each cue.
+Optional `start_offset` and `end_offset` trim the beginning and end of the stream
+and default to zero. Times and offsets are finite nonnegative seconds. Key times
+must be distinct at Godot's track precision. Pass `target_node_path` relative to
+the AnimationPlayer's `root_node`. The target must resolve to an `AudioStreamPlayer`,
+`AudioStreamPlayer2D`, or `AudioStreamPlayer3D` in the edited scene. An existing
+audio track for the same resolved target is refused before mutation. Use
+`animation_manage(op="get")` to inspect the stored audio keys.
+
+`camera_manage(op="check_framing", params={"camera_path":"/Main/Camera3D",
+"target_paths":["/Main/AssetMesh"]})` checks the static mesh bounds of 1–16
+explicit `MeshInstance3D` nodes in the named `Camera3D`'s world. Use `scene_file`
+to pin the edited scene. The response includes the camera's scene path,
+projection and actual viewport size used for the test. Each target has a
+scene path, a `status`, and the named `outside_planes` and `crossed_planes`.
+
+- `contained` means all eight transformed bounds corners are inside or on every plane.
+- `outside` means at least one plane excludes every corner.
+- `possible_overlap` means one or more planes split the corners and none
+  excludes the whole box. Edge and corner cases may still put the box wholly
+  outside the view.
+
+The operation reads the edited scene without capturing an image. Check
+`viewport_size` when comparing the result with a running game. A headless
+editor or a differently sized game window can give the camera a different
+aspect ratio. Results cover static mesh bounds. Render
+layers, hidden nodes, occlusion, runtime animation and shader deformation are
+outside the check.
+
+`scene_manage(op="instantiate")` places a saved `.tscn` under a parent in the
+edited scene. It keeps the source scene link and returns the actual node path
+after Godot assigns a sibling name. One undo removes the instance. Call
+`scene_save` to persist the placement.
+
+```python
+# Local 2D placement under a moving platform
+scene_manage(op="instantiate", params={
+    "scene_path": "res://items/Coin.tscn", "parent_path": "/Level/Platform",
+    "position": {"x": 32, "y": -16}
+})
+
+# World placement under a rotated 3D parent
+scene_manage(op="instantiate", params={
+    "scene_path": "res://doors/LockedDoor.tscn", "parent_path": "/Level/Doors",
+    "name": "EastDoor", "space": "world", "position": {"x": 12, "y": 0, "z": 4},
+    "rotation_degrees": {"x": 0, "y": 90, "z": 0}
+})
+```
+
+The default parent is the edited root. `name` defaults to the source root's name.
+`scene_file` optionally identifies the expected edited scene. With placement
+omitted, any instance root keeps its authored layout. For `Node2D` and `Node3D`
+roots, set any combination of `position`, `rotation_degrees`, and `scale`.
+Vectors require all their axes. A 2D rotation is a number in degrees. World
+space in 2D uses global canvas coordinates. Specifying only a position keeps
+the instance's orientation and scale. World placement requires an invertible
+parent transform when the instance inherits it. The operation rejects rotation
+or scale overrides that Godot cannot preserve on the saved instance. Call
+`scene_manage(op="instantiate")` directly to record the placement as one scene undo action.
+
+The cycle check follows saved resource dependencies by path and UID, including
+scene placeholders. It visits each resource once and uses Godot's native scene
+load, as `node_create(scene_path=...)` does.
 
 `resource_manage(op="physics_shape_generate")` keeps `shape_type="box"` as its default.
 Explicit `shape_type="auto"` chooses box, sphere, capsule or cylinder for the corresponding
@@ -388,10 +493,53 @@ checked through Godot's resource dependency records, and those whose payload
 is at most 256 KiB, after expanding a compressed container, are also scanned
 for exact serialized path/UID bytes. Serialized strings in larger binary
 owners that are not engine dependencies remain outside static discovery, like
-computed runtime paths. Unreadable
-metadata, discovery deadline/cancellation and discovery budgets return
-`FILESYSTEM_DISCOVERY_FAILED`; semantic refusals remain `INVALID_PARAMS`.
-Linked paths are refused, including when `force=true`. Engine metadata, VCS
+computed runtime paths. A script or text resource over 256 KiB is searched in
+pieces for each affected file's name and `uid://` text; one that contains
+neither is skipped, and one that contains either (or an affected name that is
+not ASCII) refuses the operation with `DISCOVERY_OWNER_TOO_LARGE`. Such a file
+written within the last three seconds returns `DISCOVERY_CHANGED`; retry.
+Discovery does not lock files. It re-reads the files it inspected before the
+change, which catches most saves made while it runs, but it can miss one
+that lands after a file's re-read or at the instant of the change. Only the
+oversized scripts and text resources above get a last size and modified-time
+check with nothing in between, and that check cannot see a write that
+restores the modified time. Unreadable
+metadata, discovery deadline/cancellation, discovery budgets, a link met in
+the project walk, entries changing during discovery and a UID the cache does
+not resolve return `FILESYSTEM_DISCOVERY_FAILED`, with `data.sub_code` naming
+which: `DISCOVERY_EXPIRED`, `DISCOVERY_CANCELLED`, `DISCOVERY_ENTRY_LIMIT`,
+`DISCOVERY_BYTE_LIMIT`, `DISCOVERY_OWNER_TOO_LARGE`,
+`DISCOVERY_DIRECTORY_UNREADABLE`, `DISCOVERY_OWNER_UNREADABLE`,
+`DISCOVERY_BINARY_UNREADABLE`, `DISCOVERY_LINKED_ENTRY`, `DISCOVERY_CHANGED`,
+`DISCOVERY_UID_UNRESOLVED` or `DISCOVERY_UID_UNKNOWN`. The two UID refusals
+also return `data.uid`, `data.target` and the referencing `data.owner`;
+`DISCOVERY_UID_UNRESOLVED` adds `data.mapped_path`, the file the editor has
+that UID registered to, and `DISCOVERY_UID_UNKNOWN` means the editor has no
+record of it. A cancelled request's response is never
+delivered, so callers do not see `DISCOVERY_CANCELLED`; it exists for the
+discovery job itself. Semantic refusals remain `INVALID_PARAMS`, with
+`data.sub_code` naming the refusal: `MUTATION_DIRECT_CALL_REQUIRED`,
+`MUTATION_BUSY`, `MUTATION_PROTECTED_PATH`, `MUTATION_SIDECAR_PATH`,
+`MUTATION_INVALID_NEW_NAME`, `MUTATION_SELF_OR_SUBTREE`,
+`MUTATION_DESTINATION_PARENT_MISSING`,
+`MUTATION_PERMANENT_DIRECTORY_UNSUPPORTED`, `MUTATION_LINKED_PATH`,
+`MUTATION_LINK_INSPECTION_UNAVAILABLE`, `MUTATION_SOURCE_EXCLUDED`,
+`MUTATION_TARGET_LIMIT`, `MUTATION_STILL_REFERENCED`,
+`MUTATION_DESTINATION_EXISTS`, `MUTATION_PROJECT_SETTING_REFERENCE`,
+`MUTATION_SCENE_OPEN`, `MUTATION_UID_NOT_AUTHORITATIVE` (with `data.uid`,
+`data.target` and `data.mapped_path`) or `MUTATION_UID_UNKNOWN` (with
+`data.uid` and `data.target`). A move blocked by
+a literal-path owner returns `MUTATION_PATH_REWRITE_<KIND>` for the first
+blocking reference, and each such entry in `referenced_by[].references` has a
+lowercase `via` naming the same kind: `ext_resource` (`ext_resource` header
+without the target's UID), `resource_string` (other string in a
+`.tscn`/`.tres`), `script_literal`, `shader_literal`, `relative_literal`,
+`binary_resource` or `oversized_binary` (dependency records of a binary owner
+too large to read). The sub-code suffix is the same word in uppercase. A
+reference whose kind is missing or unknown returns the defensive fallback
+`MUTATION_PATH_REWRITE_UNCLASSIFIED`.
+A mutation path that is itself linked is refused with `INVALID_PARAMS`
+(`MUTATION_LINKED_PATH`), including when `force=true`. Engine metadata, VCS
 internals and the loaded plugin implementation are excluded. Hidden folders and
 folders holding a `.gdignore`, which Godot neither imports nor tracks, are left
 out of discovery unless they hold or lie inside the mutation path; their
@@ -404,8 +552,18 @@ removal is refused. None of these operations participates in editor undo.
 Call directly rather than through `batch_execute`. Directory mutations return
 `scan_required=true`; follow with `filesystem_manage(op="scan")` to refresh the
 editor tree. Discovery yields between bounded work units and refuses operations
-exceeding 10,000 project entries, 256 affected resources, 256 KiB per inspected
+exceeding 10,000 folders, scripts, scenes, resources and affected files (assets
+and sidecars elsewhere do not count), 50,000 project entries of any kind, 256
+affected resources, 256 KiB per inspected
 target/small-owner file or 64 MiB of inspected bytes, including revalidation.
+A project whose first listing is still running after 10 seconds is refused
+then, rather than at the 25-second deadline; the deadline can still expire,
+during the listing or after it, with `DISCOVERY_EXPIRED`. The two entry limits
+and the slow first listing return `DISCOVERY_ENTRY_LIMIT`, name the top-level
+folder (or the project root) holding the most entries listed so far, and
+suggest a `.gdignore` for folders without game resources.
+Larger scripts and text resources that name no affected file do not count
+toward those byte limits.
 
 Required fixups never fail silently: errors include `data.outcome` (`unchanged`,
 `rolled_back` or `partial`) and actual affected/unrestored paths. A partial result
@@ -473,6 +631,32 @@ array (each step's `at_frame`/`action`/`pressed`), and `actions_pressed_at_end`
 — the last so you know which actions are still held (a press with no matching
 release stays down) and must be released before the next check. Follow with `get_node_info` / `get_scene_tree` to assert the
 resulting world state.
+
+`game_manage(op="input_key", params={"key": "", "pressed": True, "echo": False, "unicode": None})`
+accepts an optional `unicode` parameter — either an integer Unicode scalar
+codepoint (`0`–`0x10FFFF`, excluding UTF-16 surrogates `0xD800`–`0xDFFF`) or a
+single-character string (normalized to its integer codepoint). Populating
+`InputEventKey.unicode` is required for `LineEdit`, `TextEdit`, and other
+text controls to insert characters. `key` may be omitted when a non-zero
+`unicode` value is provided (`keycode`, `physical_keycode`, and `key_label`
+stay `KEY_NONE`), while omitting `unicode` or passing `unicode=0` still
+requires a valid `key`. When `unicode` is supplied, the reply includes the
+resolved `unicode` integer.
+
+`game_manage(op="type_text", params={"text": ..., "submit": False})` types a
+non-empty string (ASCII, CJK/Unicode, `\n`, `\r`, `\t`) into the running
+game's currently focused `Control` (`LineEdit`, `TextEdit`, etc.) by injecting
+paired press/release `InputEventKey` events with `unicode` codepoints
+populated. Payloads are capped at 4,096 characters; UTF-16 surrogates and
+control characters other than `\n`, `\r`, and `\t` are refused with
+`INVALID_PARAMS`. `\r\n` collapses to a single `KEY_ENTER` tap (standalone
+`\r`/`\n` also emits `KEY_ENTER`, and `\t` emits `KEY_TAB`); printable ASCII
+maps to its Godot `Key` constant with `shift_pressed` preserved across press
+and release for `A`–`Z`, while non-ASCII characters use `KEY_NONE` with
+`unicode` set. Setting `submit=True` appends a `KEY_ENTER` tap after typing.
+The reply reports `sent`, `text`, `characters_typed`, `events_sent`,
+`submitted`, and `focus_owner` (the runtime path of the focused `Control`, or
+`""` if none).
 
 `profiler_manage(op="start"|"stop"|"status"|"get")` captures what the
 editor's **Profiler**, **Visual Profiler** and **Monitors** panels show for the
@@ -556,6 +740,7 @@ don't, and the only path that supports `session_id` pinning.
 | `godot://node/{path}/properties` | All properties of a node by scene path |
 | `godot://node/{path}/children` | Direct children (name, type, path each) |
 | `godot://node/{path}/groups` | Group memberships for a node |
+| `godot://node/{path}/material_surfaces` | Mesh surface materials, active sources, and instance overrides in the active editor |
 | `godot://class/{class_name}` | ClassDB metadata: properties, methods, signals, enums, constants, inheritance, and defaults |
 | `godot://script/{path}` | GDScript source by res:// path (drop the `res://` prefix) |
 | `godot://project/info` | Active project metadata |
@@ -633,6 +818,14 @@ are refused during validation. A post-save cache refresh failure explicitly repo
 
 ### Inspect a live native resource
 
+`resource_manage(op="mesh_surface_formats", params={"node_path":"/Main/Wall"})` reads
+one placed native ArrayMesh. Each row contains its surface index, Godot's numeric
+primitive type and format mask, and the names of the present array channels.
+Use `scene_file` to guard the edited scene. `offset` starts at zero, `limit`
+defaults to 16 (maximum 32), and `next_offset` is null on the last page.
+The operation reads cached surface metadata without extracting vertices or
+generating procedural meshes.
+
 `resource_manage(op="inspect", params={"node_path":"/Main/Collider","property":"shape","depth":2})`
 reads a Resource already assigned to a native node property. It does not load,
 save, duplicate, or mutate resources. Existing node reads and `load` keep their
@@ -660,6 +853,125 @@ result is capped at 64 KiB, including graph and truncation metadata. This is not
 a cap on the surrounding MCP wire frame. A result that cannot fit is refused
 with an explicit size error; reducing depth can make the request fit.
 
+### Find which material a mesh surface uses
+
+```python
+material_manage(op="inspect_surfaces", params={
+    "node_path": "/Level/Door/Mesh",
+    "scene_file": "res://levels/demo.tscn",
+}, session_id=level_editor_session)
+```
+
+The read includes unsaved changes in the edited scene, including assignments
+inside linked scene instances. `scene_file` optionally guards against a tab
+switch. The equivalent active-session resource for this mesh is
+`godot://node/Level/Door/Mesh/material_surfaces`.
+
+Each surface has an index, an authored name when available, and a slot such
+as `surface_1` that you can pass to `material_manage(op="assign")`. Read
+`active_material` and `active_source` to see what Godot uses. For example,
+if the glass row lists frosted glass under `surface_override` and wood under
+`active_material`, then `active_source: "material_override"` identifies a
+whole-door override. The original `mesh_material` and the surface override
+are both visible while that override is in effect. `material_overlay` draws
+over the active material on all surfaces.
+
+Unassigned materials are `null`. A meshless node has `mesh: null` and zero
+surfaces. Resource descriptors contain `class`, `resource_name`,
+`resource_path`, and a string `instance_id`. Names and paths may be empty.
+Compare IDs within one editor session to distinguish anonymous materials or
+recognize a shared resource. Use paths for comparisons across editor restarts.
+
+### Bake a CSG doorway into a reusable mesh
+
+```python
+csg_manage(
+    op="bake_mesh",
+    params={
+        "path": "/Workshop/Doorway",
+        "resource_path": "res://meshes/doorway.res",
+        "scene_file": "res://levels/workshop.tscn",
+    },
+    session_id=workshop_editor,
+)
+```
+
+Choose the CSG root that owns the combined geometry. The bake uses the live
+editor geometry, including unsaved changes, and saves vertices in that root's
+local coordinates. Assign the resulting `ArrayMesh` to a `MeshInstance3D` in
+another scene. Moving the new instance places the entire doorway.
+
+By default the mesh keeps its surface materials. External material assets stay
+linked, and scene-local materials are embedded in the new file. Set `apply_material_override`
+to `True` to put the root's whole-node material override on every surface. When
+the root has no override, the original surfaces keep their materials. Collision
+and overlays belong to the source node. The source blockout stays editable,
+and subsequent geometry edits require another bake to a fresh path.
+
+The destination must be a fresh `res://` file ending in `.res` or `.tres`.
+The editor refuses linked paths and rechecks the destination after staging the
+mesh. On Unix, an independent writer that creates the file between this final
+check and the rename can have its file replaced.
+Call the operation directly so Godot can finish updating the CSG geometry.
+The response includes `resource_path`, `surface_count`, and
+`material_override_applied`. File creation returns `undoable: false`
+with a reason and a cleanup hint.
+
+### Place a fence using one mesh
+
+Use `resource_manage(op="multimesh_set_instances")` on an editable
+`MultiMeshInstance3D`. Supply the complete placement list in the target's local space.
+For example, these two posts use the mesh of an imported model:
+
+```python
+resource_manage(
+    op="multimesh_set_instances",
+    params={
+        "path": "/Level/Fence",
+        "mesh_node_path": "/Level/ImportedKit/FencePost",
+        "instances": [
+            {"transform": {"position": [0, 0, 0]}},
+            {
+                "transform": {"position": [2, 0, 0], "rotation_degrees": [0, 15, 0]},
+                "color": [0.8, 0.6, 0.4, 1],
+                "custom_data": [0.25, 0, 0, 1],
+            },
+        ],
+        "scene_file": "res://levels/yard.tscn",
+    },
+    session_id=level_editor_session,
+)
+```
+
+Omit both mesh arguments to reuse the current mesh, or supply exactly one of
+`mesh_node_path` (the mesh on a live `MeshInstance3D`) and `mesh_path` (a saved
+`res://` Mesh). The source node can be inside a locked imported scene. Its transform
+and material overrides stay on the source. When saving the edited scene, Godot
+can embed a mesh borrowed from inside an imported model. For placements that
+should keep following changes to a mesh asset, use a standalone mesh resource
+or a model mesh configured to save to an external file.
+
+For each `transform`, supply
+`position` with optional rotation and scale, or supply the full `basis` and
+`origin` to represent a transform such as a sheared placement.
+The request replaces all placements. A channel is enabled if any new row
+specifies it. Rows that omit an enabled channel receive white tint or four
+zero shader values. Both the request and the existing MultiMesh are limited
+to 4,096 instances. Pass `instances=[]`
+to clear the placements. A populated 2D MultiMesh and a scripted MultiMesh
+both require a different target.
+
+To display tints, enable vertex colors as albedo on the material or use a shader
+that reads `COLOR`. A spatial shader can read the four custom values through
+`INSTANCE_CUSTOM` in its vertex function. [Godot MultiMesh reference](https://docs.godotengine.org/en/stable/classes/class_multimesh.html)
+
+The result reports `path`, `instance_count`, `use_colors`, `use_custom_data`,
+`changed`, and `undoable`. One undo restores the original resource and its
+sharing with other nodes. Repeating an equivalent placement list adds no history.
+Save the edited scene to persist the result. Call this operation directly so
+Godot can prepare large placement lists across editor frames. `batch_execute`
+cannot return its deferred result.
+
 ### Refresh generated physics shapes
 
 `resource_manage(op="physics_shape_generate", params={"paths":["/Main/Mesh"],"overwrite":true})`
@@ -682,6 +994,48 @@ The 4 ms budget applies to cooperative preparation. Final validation and the
 atomic undo action cannot yield; a maximum-size batch can exceed that budget.
 
 
+### Animation tracks on resources
+
+`animation_manage add_property_track` and `create_simple` can animate properties
+on assigned resources. For example, `Indicator:material_override:albedo_color`
+accepts color keys, and `Indicator:material_override:albedo_color:a` accepts
+numeric alpha keys. See the [door indicator recipe](animation-recipes.md#animate-a-door-indicators-material).
+
+### Bézier animation tracks
+
+`animation_manage(op="add_bezier_track")` adds a native Bézier track to an
+existing `AnimationPlayer` clip. Use a `track_path` relative to the player's
+configured `root_node`. The path must select a writable floating-point property
+or component, such as `Icon:position:x` or `Panel:modulate:a`. A path such as
+`.:position:x` targets the root itself. Use `library/clip` for a named library.
+
+```json
+{
+  "op": "add_bezier_track",
+  "params": {
+    "player_path": "/Main/AnimationPlayer",
+    "animation_name": "slide",
+    "track_path": "Icon:position:x",
+    "keyframes": [
+      {"time": 0, "value": 0, "out_handle": [0.25, 10]},
+      {"time": 1, "value": 120, "in_handle": [-0.25, -10]}
+    ]
+  }
+}
+```
+
+Supply at least one key with a finite value and a finite, nonnegative time
+in seconds. Times must stay distinct at Godot's stored precision. Handles
+are `[time_offset, value_offset]` relative to the key, with finite offsets.
+The incoming time offset must be nonpositive and the outgoing time offset
+must be nonnegative. Omitted handles default to `[0, 0]`.
+
+The operation adds the track and all its keys in one editor undo action.
+One Bézier track may target each resolved node and property in an animation.
+Use `animation_manage(op="get")` on the clip to inspect the `bezier` track.
+Each Bézier key includes `scalar_value`, `in_handle`, and `out_handle` along
+with the generic key fields. Save the scene to persist an embedded clip.
+
 ### Animation libraries
 
 `animation_manage library_add` attaches an existing AnimationLibrary with
@@ -697,6 +1051,18 @@ refers to that library; undo restores both.
 plus `autoplay` for AnimationPlayer. Existing `list` also includes library
 metadata and autoplay alongside its clip details.
 
+
+### Interactive music
+
+Use `audio_manage(op="interactive_create")` to save a named playlist as a native
+`AudioStreamInteractive`. Supply a fresh `path` ending in `.tres`, an ordered
+`clips` array such as `[{"name":"forest","stream_path":"res://music/forest.ogg"},{"name":"battle","stream_path":"res://music/battle.ogg"}]`,
+and optionally an `initial_clip` name. The parent directory must already exist.
+`interactive_get(path)` reads the saved clips and entry from disk. To audition,
+assign the resource with `player_set_stream`, call `play`, then call
+`interactive_switch(player_path, clip="battle")`. The request queues on the
+existing preview playback and reports the previous and requested clips. The
+saved score uses Godot's default transition behavior.
 
 ### Audio bus layouts
 

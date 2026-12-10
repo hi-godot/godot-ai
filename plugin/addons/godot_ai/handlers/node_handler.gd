@@ -2,6 +2,7 @@
 extends "res://addons/godot_ai/handlers/command_handler.gd"
 
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
+const ScenePlacement := preload("res://addons/godot_ai/handlers/scene_instance_placement.gd")
 const VariantSerializer := preload("res://addons/godot_ai/utils/variant_serializer.gd")
 
 ## Handles node creation and manipulation with undo/redo support.
@@ -85,23 +86,12 @@ static func _editable_children_has_edits(node: Node, root: Node) -> Dictionary:
 func create_node(params: Dictionary) -> Dictionary:
 	var node_type: String = params.get("type", "")
 	var node_name: String = params.get("name", "")
-	var parent_path: String = params.get("parent_path", "")
 	var scene_path: String = params.get("scene_path", "")
-
-	var scene_check := McpScenePath.require_edited_scene(params.get("scene_file", ""))
-	if scene_check.has("error"):
-		return scene_check
-	var scene_root: Node = scene_check.node
-
-	var parent: Node = scene_root
-	if not parent_path.is_empty():
-		parent = McpScenePath.resolve(parent_path, scene_root)
-		if parent == null:
-			return ErrorCodes.make(ErrorCodes.NODE_NOT_FOUND, McpScenePath.format_parent_error(parent_path, scene_root))
-
-	var write_error := McpNodeValidator.writable_error(parent, scene_root)
-	if not write_error.is_empty():
-		return write_error
+	var resolved := _resolve_creation_parent(params)
+	if resolved.has("error"):
+		return resolved
+	var scene_root: Node = resolved.root
+	var parent: Node = resolved.parent
 
 	var new_node: Node
 
@@ -156,6 +146,116 @@ func create_node(params: Dictionary) -> Dictionary:
 	return {"data": response}
 
 
+func instantiate_scene(params: Dictionary) -> Dictionary:
+	for field in ["scene_path", "parent_path", "name", "scene_file", "space"]:
+		if params.has(field) and not params[field] is String:
+			return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "%s must be a string" % field)
+	var scene_path: String = params.get("scene_path", "")
+	var path_error: Variant = McpPathValidator.path_error(scene_path, "scene_path")
+	if path_error != null:
+		return path_error
+	scene_path = scene_path.replace("\\", "/").simplify_path()
+	if scene_path.get_extension().to_lower() != "tscn":
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "scene_path must name a saved res:// .tscn scene")
+	var space: String = params.get("space", "local")
+	if space not in ["local", "world"]:
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "space must be local or world")
+	var placement := ScenePlacement.parse_fields(params)
+	if placement.has("error"):
+		return placement
+	var resolved := _resolve_instance_parent(params)
+	if resolved.has("error"):
+		return resolved
+	if not FileAccess.file_exists(scene_path):
+		return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Saved scene not found: %s" % scene_path)
+	var loaded := ScenePlacement.load_checked(scene_path, resolved.root.scene_file_path)
+	if loaded.has("error"):
+		return loaded
+	return _place_instance(loaded.scene, scene_path, params, placement.fields, resolved)
+
+
+static func _resolve_instance_parent(params: Dictionary) -> Dictionary:
+	var resolved := _resolve_creation_parent(params)
+	if resolved.has("error"):
+		return resolved
+	var parent: Node = resolved.parent
+	var root: Node = resolved.root
+	if parent != root and not root.is_ancestor_of(parent):
+		return ErrorCodes.make(ErrorCodes.NODE_NOT_FOUND, "parent_path must resolve inside the edited scene")
+	var ancestor := parent
+	while ancestor != root:
+		if ancestor.owner == null:
+			return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "parent_path passes through '%s', which is not owned by a saved scene" % ancestor.name)
+		ancestor = ancestor.get_parent()
+	return resolved
+
+
+func _place_instance(packed_scene: PackedScene, scene_path: String, params: Dictionary, fields: Dictionary, resolved: Dictionary) -> Dictionary:
+	var instance := _instantiate_packed_scene(packed_scene, scene_path)
+	if instance.has("error"):
+		return instance
+	var new_node: Node = instance.node
+	var placement := ScenePlacement.resolve_transform(new_node, resolved.parent, params.get("space", "local"), fields)
+	if placement.has("error"):
+		new_node.free()
+		return placement
+	return _commit_placed_scene(new_node, params.get("name", ""), scene_path, resolved, placement.get("properties", {}))
+
+
+static func _resolve_creation_parent(params: Dictionary) -> Dictionary:
+	var scene_check := McpScenePath.require_edited_scene(params.get("scene_file", ""))
+	if scene_check.has("error"):
+		return scene_check
+	var scene_root: Node = scene_check.node
+	var parent_path: String = params.get("parent_path", "")
+	var parent := scene_root
+	if not parent_path.is_empty():
+		parent = McpScenePath.resolve(parent_path, scene_root)
+		if parent == null:
+			return ErrorCodes.make(ErrorCodes.NODE_NOT_FOUND, McpScenePath.format_parent_error(parent_path, scene_root))
+	var write_error := McpNodeValidator.writable_error(parent, scene_root)
+	if not write_error.is_empty():
+		return write_error
+	return {"parent": parent, "root": scene_root}
+
+
+static func _instantiate_packed_scene(packed_scene: PackedScene, scene_path: String) -> Dictionary:
+	# The root retains its scene link. Its descendants retain their source owners.
+	var new_node := packed_scene.instantiate(PackedScene.GEN_EDIT_STATE_INSTANCE)
+	if new_node == null:
+		return ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Failed to instantiate scene: %s" % scene_path)
+	return {"node": new_node}
+
+
+func _commit_placed_scene(new_node: Node, node_name: String, scene_path: String, resolved: Dictionary, properties: Dictionary) -> Dictionary:
+	if not node_name.is_empty():
+		new_node.name = node_name
+
+	var parent: Node = resolved.parent
+	var scene_root: Node = resolved.root
+	_undo_redo.create_action("MCP: Create %s" % new_node.name, UndoRedo.MERGE_DISABLE, scene_root)
+	for property: StringName in properties:
+		# Set detached properties without recording editor overrides on a path
+		# that does not exist until the subsequent attachment.
+		_undo_redo.add_do_method(new_node, &"set", property, properties[property])
+	_undo_redo.add_do_method(parent, "add_child", new_node, true)
+	_undo_redo.add_do_method(new_node, "set_owner", scene_root)
+	_undo_redo.add_do_reference(new_node)
+	_undo_redo.add_undo_method(parent, "remove_child", new_node)
+	_undo_redo.commit_action()
+
+	var response := {
+		"name": new_node.name,
+		"type": new_node.get_class(),
+		"path": McpScenePath.from_node(new_node, scene_root),
+		"parent_path": McpScenePath.from_node(parent, scene_root),
+		"undoable": true,
+	}
+	if not scene_path.is_empty():
+		response["scene_path"] = scene_path
+	return {"data": response}
+
+
 func delete_node(params: Dictionary) -> Dictionary:
 	var resolved := _resolve_node(params, true)
 	if resolved.has("error"):
@@ -178,7 +278,15 @@ func delete_node(params: Dictionary) -> Dictionary:
 	_undo_redo.add_do_method(parent, "remove_child", node)
 	_undo_redo.add_undo_method(parent, "add_child", node, true)
 	_undo_redo.add_undo_method(parent, "move_child", node, idx)
-	_undo_redo.add_undo_method(node, "set_owner", scene_root)
+	## Godot clears owners outside the detached subtree. Restore them after
+	## reattaching it so its scene-owned descendants are saved again.
+	var pending: Array[Node] = [node]
+	while not pending.is_empty():
+		var descendant: Node = pending.pop_back()
+		var owner := descendant.owner
+		if owner != null and owner != node and not node.is_ancestor_of(owner):
+			_undo_redo.add_undo_method(descendant, "set_owner", owner)
+		pending.append_array(descendant.get_children(true))
 	_undo_redo.add_undo_reference(node)
 	_undo_redo.commit_action()
 

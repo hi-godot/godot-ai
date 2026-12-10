@@ -22,6 +22,7 @@ const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 ##   McpDispatcher.dispatch_direct), so a game op nested in a batch would have
 ##   no completion channel and hang or lose its reply. input_sequence made this
 ##   concrete (#814); the whole game_command surface shares the deferred path.
+## - multimesh_set_instances: preparation of the bulk buffer spans editor frames.
 const FORBIDDEN_SUBCOMMANDS := {
 	"reload_plugin": "reload_plugin must be called directly so no batch continues during reload",
 	"batch_execute": "batch_execute cannot be nested inside another batch",
@@ -31,12 +32,21 @@ const FORBIDDEN_SUBCOMMANDS := {
 	"game_command":
 		"game_command ops are deferred (their reply arrives out-of-band) and "
 		+ "have no completion channel inside a batch — run them as their own tool call",
+	"csg_bake_mesh":
+		"csg_bake_mesh waits for a frame and has no completion channel inside a batch — "
+		+ "call csg_manage(op='bake_mesh') directly",
+
+	"multimesh_set_instances":
+		"multimesh_set_instances prepares a bulk instance buffer across editor frames. "
+		+ "Call resource_manage(op='multimesh_set_instances') directly.",
 	"configure_client":
 		"configure_client is deferred and has no completion channel inside a batch — "
 		+ "run it as its own tool call",
 	"remove_client":
 		"remove_client is deferred and has no completion channel inside a batch — "
 		+ "run it as its own tool call",
+	"instantiate_scene":
+		"Scene placement owns one editor undo action; run scene_manage(op=\"instantiate\") as a standalone call",
 }
 
 ## The whole batch executes synchronously inside one dispatcher tick,
@@ -84,8 +94,17 @@ func batch_execute(params: Dictionary) -> Dictionary:
 		## local would hard-error on a non-dict mid-batch, aborting AFTER
 		## earlier mutations committed. Catching it here keeps the
 		## all-or-nothing contract for malformed input.
-		if typeof(item.get("params", {})) != TYPE_DICTIONARY:
+		var sub_params: Variant = item.get("params", {})
+		if not sub_params is Dictionary:
 			return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "commands[%d].params must be a dict" % idx)
+		if cmd_name == "take_screenshot":
+			var source: Variant = sub_params.get("source", "viewport")
+			if not source is String:
+				return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "commands[%d].params.source must be a string" % idx)
+			var view_target: Variant = sub_params.get("view_target", "")
+			if source == "viewport_2d" and view_target is String and not view_target.is_empty():
+				return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
+					"commands[%d]: call editor_screenshot separately after the batch to frame a 2D target once the scene redraws" % idx)
 		if cmd_name.begins_with("custom_tool:"):
 			var _custom_tools := McpToolRegistry.get_instance()
 			if _custom_tools:

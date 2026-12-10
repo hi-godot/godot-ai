@@ -21,6 +21,7 @@ from typing import Any, Awaitable, Callable, Protocol
 import httpx
 
 from godot_ai import __version__
+from godot_ai.attach._tls import LOOPBACK_TLS
 from godot_ai.protocol.attach import (
     ATTACH_PROTOCOL_VERSION,
     ATTACH_SPAWNED_ENV,
@@ -28,6 +29,7 @@ from godot_ai.protocol.attach import (
     PLUGIN_SPAWNED_ENV,
 )
 from godot_ai.protocol.errors import ErrorCode
+from godot_ai.transport import status_proof
 from godot_ai.transport.capability import (
     HTTP_CAPABILITY_ENV,
     WS_CAPABILITY_ENV,
@@ -329,6 +331,11 @@ async def probe_backend(
     launched. Normal adoption reads the private record. Either path accepts a
     status only when the current record binds that credential to the returned
     instance nonce. One retry is allowed solely when the record rotates.
+
+    The capability itself is never sent: the listener is not yet known to be
+    a godot-ai backend, so the probe carries a keyed proof over a fresh
+    challenge and accepts a status only with the backend's proof over the
+    same challenge and body (#1339).
     """
 
     url = f"http://127.0.0.1:{port}/godot-ai/status"
@@ -342,11 +349,11 @@ async def probe_backend(
             # This fixed loopback HTTP endpoint never uses TLS or follows redirects.
             # Loading CA roots here can exhaust the probe budget on Windows.
             async with httpx.AsyncClient(
-                timeout=timeout, trust_env=False, verify=False,
+                timeout=timeout, trust_env=False, verify=LOOPBACK_TLS,
             ) as client:
                 for attempt in range(2):
                     try:
-                        response, body = await _bounded_status_request(
+                        response, body, proven = await _bounded_status_request(
                             client,
                             url,
                             capability,
@@ -361,7 +368,7 @@ async def probe_backend(
 
                     refreshed = read_capabilities(port)
                     rotated = refreshed is not None and refreshed != record
-                    if response.status_code == 200:
+                    if response.status_code == 200 and proven:
                         try:
                             payload = json.loads(body, object_pairs_hook=_unique_json_object)
                         except (ValueError, UnicodeDecodeError) as exc:
@@ -385,11 +392,14 @@ async def probe_backend(
                         record = refreshed
                         capability = pinned or refreshed.http
                         continue
-                    detail = (
-                        "status instance did not match the private capability record"
-                        if response.status_code == 200
-                        else f"status probe returned HTTP {response.status_code}"
-                    )
+                    if response.status_code == 200 and not proven:
+                        detail = "listener did not prove it holds the godot-ai capability"
+                    elif response.status_code == 200:
+                        detail = "status instance did not match the private capability record"
+                    elif _is_pre_proof_backend(response, body):
+                        raise _unverifiable_backend(port)
+                    else:
+                        detail = f"status probe returned HTTP {response.status_code}"
                     raise _foreign_occupant(port, detail)
                 raise AssertionError("bounded status retry exhausted")  # pragma: no cover
     except TimeoutError:
@@ -404,10 +414,13 @@ async def _bounded_status_request(
     client: httpx.AsyncClient,
     url: str,
     capability: str,
-) -> tuple[httpx.Response, bytes]:
+) -> tuple[httpx.Response, bytes, bool]:
+    """One bounded status exchange, and whether the listener proved itself."""
+
+    challenge = status_proof.new_challenge()
     headers = {
         "accept-encoding": "identity",
-        "authorization": f"Bearer {capability}",
+        **status_proof.request_headers(capability, challenge),
     }
     async with client.stream("GET", url, headers=headers) as response:
         encoding = response.headers.get("content-encoding", "").strip().lower()
@@ -426,7 +439,30 @@ async def _bounded_status_request(
             if len(body) + len(chunk) > MAX_STATUS_RESPONSE_BYTES:
                 raise InvalidStatusResponse("oversized status response")
             body.extend(chunk)
-        return response, bytes(body)
+        proven = status_proof.response_proves(
+            capability,
+            challenge,
+            bytes(body),
+            response.headers.get(status_proof.RESPONSE_PROOF_HEADER),
+        )
+        return response, bytes(body), proven
+
+
+def _is_pre_proof_backend(response: httpx.Response, body: bytes) -> bool:
+    """Whether an untrusted 401 looks like a godot-ai backend without the proof.
+
+    Wording only: it selects the error text and grants nothing.
+    """
+
+    if response.status_code != 401 or status_proof.SUPPORT_HEADER in response.headers:
+        return False
+    try:
+        payload = json.loads(body)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        ## Deeply nested JSON from an untrusted listener must not crash the probe.
+        return False
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return isinstance(error, dict) and error.get("code") == "TRANSPORT_AUTH_REQUIRED"
 
 
 def port_available(port: int) -> bool:
@@ -798,6 +834,20 @@ def _foreign_occupant(port: int, detail: str) -> AttachStartupError:
         f"Port {port} is occupied by a process the bridge cannot adopt: {detail}.",
         hint=(
             "Stop that process or configure Godot AI and the MCP client to use free matching ports."
+        ),
+        exit_code=98,
+        data={"port": port},
+    )
+
+
+def _unverifiable_backend(port: int) -> AttachStartupError:
+    return AttachStartupError(
+        "BACKEND_UNVERIFIABLE",
+        f"Port {port} is held by an older Godot AI backend that cannot prove its identity, "
+        "so this bridge will not send it a credential.",
+        hint=(
+            "Update the Godot AI plugin in the editor that started it, or stop that backend, "
+            "then start a new MCP client session."
         ),
         exit_code=98,
         data={"port": port},

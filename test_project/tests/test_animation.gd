@@ -6,6 +6,7 @@ const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 const AnimationHandler := preload("res://addons/godot_ai/handlers/animation_handler.gd")
 const AnimationValues := preload("res://addons/godot_ai/handlers/animation_values.gd")
 const TypedTargetFixture := preload("res://tests/mcp_animation_typed_target.gd")
+const AUDIO_SAMPLE := "res://tests/fixtures/import_settings.wav"
 
 ## Tests for AnimationHandler — AnimationPlayer authoring.
 ##
@@ -14,6 +15,28 @@ const TypedTargetFixture := preload("res://tests/mcp_animation_typed_target.gd")
 
 var _handler: AnimationHandler
 var _undo_redo: EditorUndoRedoManager
+var _second_audio_asset := ""
+
+
+class ReadOnlyTrackMaterial extends StandardMaterial3D:
+	var dynamic_weight: Variant = 0.25
+	var step_count := 0
+	var tile := Vector2i.ZERO
+	var cell := Vector3i.ZERO
+	var region := Vector4i.ZERO
+	@export_file var source_file := ""
+
+	func _validate_property(property: Dictionary) -> void:
+		if property.name == "albedo_color":
+			property.usage |= PROPERTY_USAGE_READ_ONLY
+
+
+## A Node whose script variable shares a name with a Resource identity
+## property; only Resource owners refuse those names.
+class NodeWithResourceName extends Node3D:
+	var resource_name := 0.0
+	var linked: Node
+	var slots := {}
 
 
 func suite_name() -> String:
@@ -26,7 +49,10 @@ func suite_setup(ctx: Dictionary) -> void:
 
 
 func suite_teardown() -> void:
-	pass
+	if not _second_audio_asset.is_empty() and FileAccess.file_exists(_second_audio_asset):
+		var error := DirAccess.remove_absolute(_second_audio_asset)
+		if error != OK:
+			push_warning("MCP animation test cleanup failed for %s: %s" % [_second_audio_asset, error_string(error)])
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -494,6 +520,344 @@ func test_create_simple_accepts_color_subpath() -> void:
 	sprite.queue_free()
 
 
+func _resource_track_rig(root: Node, with_player: bool = true) -> Dictionary:
+	var rig := Node3D.new()
+	rig.name = "_McpTestResourceTrackRig"
+	root.add_child(rig, true)
+	rig.owner = root
+	var targets := Node3D.new()
+	targets.name = "Targets"
+	rig.add_child(targets)
+	targets.owner = root
+	var mesh := MeshInstance3D.new()
+	mesh.name = "Mesh"
+	mesh.mesh = BoxMesh.new()
+	mesh.material_override = StandardMaterial3D.new()
+	mesh.material_override.next_pass = StandardMaterial3D.new()
+	targets.add_child(mesh)
+	mesh.owner = root
+	var player: AnimationPlayer
+	if with_player:
+		player = AnimationPlayer.new()
+		player.name = "Player"
+		player.root_node = ^"../Targets"
+		player.add_animation_library("", AnimationLibrary.new())
+		rig.add_child(player)
+		player.owner = root
+	return {
+		"rig": rig, "targets": targets, "mesh": mesh, "player": player,
+		"player_path": "%s/Player" % McpScenePath.from_node(rig, root)
+	}
+
+
+func test_resource_value_tracks_play_after_scene_reload() -> void:
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		skip("Resource tracks require an edited scene")
+		return
+	var fixture := _resource_track_rig(root)
+	var rig: Node3D = fixture.rig
+	var mesh: MeshInstance3D = fixture.mesh
+	var player: AnimationPlayer = fixture.player
+	var first := _handler.create_animation({"player_path": fixture.player_path, "name": "pulse", "length": 1.0})
+	assert_true(first.has("data"), str(first))
+	var track_specs := [
+		["Mesh:material_override:albedo_color", {"r": 0.0, "g": 0.2, "b": 0.4}, [1.0, 0.6, 0.0, 1.0]],
+		["Mesh:material_override:next_pass:albedo_color:a", "0.2", 0.8],
+		["Mesh:mesh:size:x", 1, 3.0],
+	]
+	for spec in track_specs:
+		var result := _handler.add_property_track({
+			"player_path": fixture.player_path, "animation_name": "pulse", "track_path": spec[0],
+			"keyframes": [{"time": 0.0, "value": spec[1]}, {"time": 1.0, "value": spec[2]}],
+		})
+		assert_true(result.has("data"), str(result))
+		if result.has("data"):
+			assert_eq(result.data.track_path, spec[0])
+			assert_true(result.data.undoable)
+	if not player.has_animation("pulse") or player.get_animation("pulse").get_track_count() != 3:
+		_remove_node(McpScenePath.from_node(rig, root))
+		return
+	var authored := player.get_animation("pulse")
+	assert_true(authored.track_get_key_value(0, 0) is Color)
+	assert_true(authored.track_get_key_value(1, 0) is float)
+	assert_true(authored.track_get_key_value(2, 0) is float)
+	assert_true(editor_undo(_undo_redo), "One undo removes the resource component track")
+	assert_eq(authored.get_track_count(), 2)
+	assert_true(editor_redo(_undo_redo), "Redo restores the original native path and values")
+	assert_eq(authored.track_get_path(2), ^"Mesh:mesh:size:x")
+	assert_eq(authored.track_get_key_value(2, 1), 3.0)
+	assert_eq(mesh.material_override.albedo_color, Color.WHITE, "Authoring leaves the target resource alone")
+
+	# Package only the disposable rig, then load it from disk ignoring caches.
+	fixture.targets.owner = rig
+	mesh.owner = rig
+	player.owner = rig
+	var packed := PackedScene.new()
+	var packed_ok := packed.pack(rig)
+	assert_eq(packed_ok, OK)
+	var path := "user://mcp-resource-animation-%d.tscn" % Time.get_ticks_usec()
+	var saved := ResourceSaver.save(packed, path)
+	assert_eq(saved, OK)
+	var loaded: PackedScene
+	if saved == OK:
+		loaded = ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
+		DirAccess.remove_absolute(path)
+	assert_true(loaded != null, "Native scene saved and reopened")
+	if loaded != null:
+		var reloaded := loaded.instantiate()
+		reloaded.name = rig.name
+		root.add_child(reloaded, true)
+		var replay := reloaded.get_node("Player") as AnimationPlayer
+		var reloaded_mesh := reloaded.get_node("Targets/Mesh") as MeshInstance3D
+		assert_eq(replay.root_node, ^"../Targets")
+		var clip := replay.get_animation("pulse")
+		assert_eq(clip.track_get_path(0), ^"Mesh:material_override:albedo_color")
+		assert_true(clip.track_get_key_value(0, 0) is Color)
+		replay.play("pulse")
+		replay.seek(0.5, true)
+		assert_true(reloaded_mesh.material_override.albedo_color.is_equal_approx(Color(0.5, 0.4, 0.2)), "Native mixer interpolates the reopened Color track")
+		assert_true(is_equal_approx(reloaded_mesh.material_override.next_pass.albedo_color.a, 0.5), "Native mixer reaches a nested resource component")
+		assert_true(reloaded_mesh.mesh.size.is_equal_approx(Vector3(2, 1, 1)), "Native mixer updates a non-material resource component")
+		replay.stop()
+		reloaded.free()
+	_remove_node(McpScenePath.from_node(rig, root))
+
+
+func test_resource_track_invalid_paths_and_values_are_atomic() -> void:
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		skip("Resource tracks require an edited scene")
+		return
+	var fixture := _resource_track_rig(root)
+	var mesh: MeshInstance3D = fixture.mesh
+	var player: AnimationPlayer = fixture.player
+	mesh.material_override = ReadOnlyTrackMaterial.new()
+	var clip := Animation.new()
+	player.get_animation_library("").add_animation("idle", clip)
+	var history := _undo_redo.get_history_undo_redo(_undo_redo.get_object_history_id(root))
+	var initial_version := history.get_version()
+	var malformed := [
+		["Mesh:material_override::albedo_color", 1.0, "empty property segment"],
+		["Mesh:material_override:next_pass:albedo_color", "#ffffff", "is null"],
+		["Mesh:material_override:unknown_prop", 1.0, "unknown_prop"],
+		["Mesh:material_override:albedo_color", "#ffffff", "read-only"],
+		["Mesh:mesh:size:k", 1.0, "known scalar component"],
+		["Mesh:mesh:size:x", {"x": 1.0}, "finite float"],
+		["Mesh:mesh:size:x", INF, "finite float"],
+		["Mesh:mesh:size", {"x": 1.0}, "Cannot coerce value to Vector3"],
+		["Mesh:material_override:step_count", 1e100, "int64 range"],
+		["Mesh:material_override:step_count", 1.5, "integral value"],
+		["Mesh:material_override:tile:x", 2147483648, "signed 32-bit range"],
+		["Mesh:material_override:cell:x", -2147483649.0, "signed 32-bit range"],
+		["Mesh:material_override:cell:y", 2147483648, "signed 32-bit range"],
+		["Mesh:material_override:region:w", 2147483648.0, "signed 32-bit range"],
+		# Playback would set these with no undo, so tracks may not key them.
+		["Mesh:material_override:resource_path", "res://other.tres", "cannot be animated"],
+		["Mesh:material_override:resource_name", "renamed", "cannot be animated"],
+		["Mesh:material_override:resource_local_to_scene", true, "cannot be animated"],
+		["Mesh:script", 1.0, "cannot be animated"],
+		["Mesh:material_override:script", 1.0, "cannot be animated"],
+		["Mesh:material_override:source_file", "res://other.png", "holds a file path"],
+		# Refused even when the target does not exist yet.
+		["LaterMesh:script", 1.0, "cannot be animated"],
+		["LaterMesh:material_override:resource_path", "res://other.tres", "cannot be animated"],
+		# Refused after a hop through a Node-valued property too.
+		["Mesh:owner:script", 1.0, "cannot be animated"],
+		# Tracks resolve only inside the edited scene.
+		["/root:process_mode", 0, "not absolute"],
+		["../../..:process_mode", 0, "inside the edited scene"],
+	]
+	for spec in malformed:
+		var result := _handler.add_property_track({
+			"player_path": fixture.player_path, "animation_name": "idle", "track_path": spec[0],
+			"keyframes": [{"time": 0.0, "value": spec[1]}],
+		})
+		assert_is_error(result, ErrorCodes.INVALID_PARAMS)
+		if result.has("error"):
+			assert_contains(result.error.message, spec[2])
+		assert_eq(clip.get_track_count(), 0)
+		assert_eq(history.get_version(), initial_version)
+	var missing := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "LaterMesh:material_override:albedo_color",
+		"keyframes": [{"time": 0.0, "value": [1, 0, 0, 1]}],
+	})
+	assert_true(missing.has("data"), str(missing))
+	if missing.has("data"):
+		assert_eq(clip.get_track_count(), 1)
+		assert_eq(clip.track_get_key_value(0, 0), [1, 0, 0, 1])
+	var named := NodeWithResourceName.new()
+	named.name = "Named"
+	(fixture.targets as Node).add_child(named)
+	var node_variable := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:resource_name",
+		"keyframes": [{"time": 0.0, "value": 0.5}],
+	})
+	assert_true(node_variable.has("data"), "A Node script variable named resource_name stays animatable: %s" % str(node_variable))
+	# Playback follows a Node-valued property, so every property after the hop
+	# is checked on its real owner: scalars stay animatable, file paths do not.
+	named.linked = mesh
+	var hop_scalar := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:linked:material_override:dynamic_weight",
+		"keyframes": [{"time": 0.0, "value": 0.5}],
+	})
+	assert_true(hop_scalar.has("data"), "A scalar after a Node hop stays animatable: %s" % str(hop_scalar))
+	var tracks_before_hop := clip.get_track_count()
+	var hop_file := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:linked:material_override:source_file",
+		"keyframes": [{"time": 0.0, "value": "res://other.png"}],
+	})
+	assert_is_error(hop_file, ErrorCodes.INVALID_PARAMS)
+	if hop_file.has("error"):
+		assert_contains(hop_file.error.message, "holds a file path")
+	assert_eq(clip.get_track_count(), tracks_before_hop)
+	# A Dictionary entry keeps scalar keys animatable, but playback's indexed
+	# access could reach an object through it, so that is refused.
+	named.slots = {"speed": 1.0, "mat": mesh.material_override}
+	var dict_scalar := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:slots:speed",
+		"keyframes": [{"time": 0.0, "value": 2.0}],
+	})
+	assert_true(dict_scalar.has("data"), "A scalar Dictionary entry stays animatable: %s" % str(dict_scalar))
+	var tracks_before_dict := clip.get_track_count()
+	var dict_object := _handler.add_property_track({
+		"player_path": fixture.player_path, "animation_name": "idle",
+		"track_path": "Named:slots:mat:source_file",
+		"keyframes": [{"time": 0.0, "value": "res://other.png"}],
+	})
+	assert_is_error(dict_object, ErrorCodes.INVALID_PARAMS)
+	if dict_object.has("error"):
+		assert_contains(dict_object.error.message, "container entry")
+	assert_eq(clip.get_track_count(), tracks_before_dict)
+	for spec in [
+		["dynamic_weight", "0.75", 0.75],
+		["cell:x", 2147483647.0, 2147483647],
+		["cell:y", -2147483648, -2147483648],
+		["step_count", 2147483648, 2147483648],
+		["step_count", -2147483649.0, -2147483649],
+	]:
+		var accepted := _handler.add_property_track({
+			"player_path": fixture.player_path, "animation_name": "idle",
+			"track_path": "Mesh:material_override:" + spec[0],
+			"keyframes": [{"time": 0.0, "value": spec[1]}],
+		})
+		assert_true(accepted.has("data"), str(accepted))
+		if accepted.has("data"):
+			var key: Variant = clip.track_get_key_value(clip.get_track_count() - 1, 0)
+			assert_eq(typeof(key), typeof(spec[2]))
+			assert_eq(key, spec[2])
+	_remove_node(McpScenePath.from_node(fixture.rig, root))
+
+
+func test_resource_track_undo_preserves_duplicate_path_neighbors() -> void:
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		skip("Resource tracks require an edited scene")
+		return
+	var fixture := _resource_track_rig(root)
+	var player: AnimationPlayer = fixture.player
+	var clip := Animation.new()
+	player.get_animation_library("").add_animation("idle", clip)
+	var path := ^"Mesh:mesh:size:x"
+	var original := clip.add_track(Animation.TYPE_VALUE)
+	clip.track_set_path(original, path)
+	clip.track_insert_key(original, 0.0, 1.0)
+	var request := {
+		"player_path": fixture.player_path, "animation_name": "idle", "track_path": String(path),
+		"keyframes": [{"time": 0.0, "value": 2.0}],
+	}
+	var added := _handler.add_property_track(request)
+	assert_true(added.has("data"), str(added))
+	if added.has("data"):
+		var later := clip.add_track(Animation.TYPE_VALUE)
+		clip.track_set_path(later, path)
+		clip.track_insert_key(later, 0.0, 3.0)
+		assert_true(editor_undo(_undo_redo))
+		assert_eq(clip.get_track_count(), 2)
+		assert_eq(clip.track_get_key_value(0, 0), 1.0)
+		assert_eq(clip.track_get_key_value(1, 0), 3.0)
+		assert_true(editor_redo(_undo_redo))
+		assert_eq(clip.get_track_count(), 3)
+		assert_eq(clip.track_get_key_value(2, 0), 2.0)
+		var repeated := _handler.add_property_track(request)
+		assert_true(repeated.has("data"), str(repeated))
+		assert_eq(clip.get_track_count(), 4)
+		assert_true(editor_undo(_undo_redo))
+		assert_eq(clip.get_track_count(), 3)
+		assert_eq(clip.track_get_key_value(2, 0), 2.0)
+	_remove_node(McpScenePath.from_node(fixture.rig, root))
+
+
+func test_create_simple_resource_overwrite_undo_and_failed_overwrite() -> void:
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		skip("Resource tracks require an edited scene")
+		return
+	var fixture := _resource_track_rig(root)
+	var player: AnimationPlayer = fixture.player
+	var original := Animation.new()
+	player.get_animation_library("").add_animation("pulse", original)
+	var tween := {"target": "Mesh", "property": "material_override:albedo_color", "from": "#000000", "to": "#ffffff", "duration": 1.0}
+	var invalid := tween.duplicate()
+	invalid.property = "material_override:next_pass:albedo_color"
+	invalid.to = "not-a-color"
+	var history := _undo_redo.get_history_undo_redo(_undo_redo.get_object_history_id(root))
+	var version := history.get_version()
+	var refusal := _handler.create_simple({"player_path": fixture.player_path, "name": "pulse", "overwrite": true, "tweens": [tween, invalid]})
+	assert_is_error(refusal, ErrorCodes.INVALID_PARAMS)
+	assert_eq(player.get_animation("pulse"), original)
+	assert_eq(history.get_version(), version)
+	var replacement := _handler.create_simple({"player_path": fixture.player_path, "name": "pulse", "overwrite": true, "tweens": [tween]})
+	assert_true(replacement.has("data"), str(replacement))
+	if replacement.has("data"):
+		assert_true(replacement.data.overwritten)
+		var composed := player.get_animation("pulse")
+		assert_ne(composed, original)
+		assert_eq(composed.track_get_key_value(0, 1), Color.WHITE)
+		assert_true(editor_undo(_undo_redo))
+		assert_eq(player.get_animation("pulse"), original)
+		assert_true(editor_redo(_undo_redo))
+		assert_eq(player.get_animation("pulse"), composed)
+	_remove_node(McpScenePath.from_node(fixture.rig, root))
+
+
+func test_create_simple_resource_track_on_auto_created_player() -> void:
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		skip("Resource tracks require an edited scene")
+		return
+	var fixture := _resource_track_rig(root, false)
+	var result := _handler.create_simple({
+		"player_path": fixture.player_path, "name": "grow",
+		"tweens": [
+			{"target": "Targets/Mesh", "property": "mesh:size", "from": {"x": 1, "y": 1, "z": 1}, "to": [3, 1, 1], "duration": 1.0},
+		],
+	})
+	assert_true(result.has("data"), str(result))
+	if result.has("data"):
+		assert_true(result.data.animation_player_created)
+		var player := McpScenePath.resolve(fixture.player_path, root) as AnimationPlayer
+		assert_true(player != null)
+		var clip := player.get_animation("grow")
+		assert_eq(clip.track_get_path(0), ^"Targets/Mesh:mesh:size")
+		assert_eq(clip.track_get_key_value(0, 1), Vector3(3, 1, 1))
+		assert_true(editor_undo(_undo_redo))
+		assert_eq(McpScenePath.resolve(fixture.player_path, root), null)
+		assert_true(editor_redo(_undo_redo))
+		assert_eq(McpScenePath.resolve(fixture.player_path, root), player)
+		var mesh: MeshInstance3D = fixture.mesh
+		player.play("grow")
+		player.seek(0.5, true)
+		assert_true(mesh.mesh.size.is_equal_approx(Vector3(2, 1, 1)))
+		player.stop()
+	_remove_node(McpScenePath.from_node(fixture.rig, root))
+
+
 func test_create_simple_coerces_vector3() -> void:
 	# Auto-length + coerce path in one test.
 	var player_path := _add_player("TestCoerceSimple")
@@ -652,7 +1016,192 @@ func test_add_method_track_requires_method_key() -> void:
 	_remove_node(player_path)
 
 
-# ─── animation_set_autoplay ───────────────────────────────────────────────────
+# ─── animation_add_audio_track ────────────────────────────────────────────────
+
+func _audio_track_fixture() -> Dictionary:
+	var player_path := _add_player("_McpTestAudioAnimationPlayer")
+	if player_path.is_empty():
+		return {}
+	var scene_root := EditorInterface.get_edited_scene_root()
+	var player := McpScenePath.resolve(player_path, scene_root) as AnimationPlayer
+	var audio_root := Node.new()
+	audio_root.name = "_McpTestAudioRoot"
+	scene_root.add_child(audio_root)
+	audio_root.owner = scene_root
+	player.root_node = player.get_path_to(audio_root)
+	var targets: Array[Node] = [AudioStreamPlayer.new(), AudioStreamPlayer2D.new(), AudioStreamPlayer3D.new()]
+	var names := [&"Cue", &"Cue2D", &"_McpTestCue3D"]
+	for index in targets.size():
+		var target := targets[index]
+		target.name = names[index]
+		var parent := scene_root if index == 2 else audio_root
+		parent.add_child(target)
+		target.owner = scene_root
+	var animation := Animation.new()
+	animation.length = 2.0
+	var library := AnimationLibrary.new()
+	library.add_animation(&"pulse", animation)
+	player.add_animation_library(&"effects", library)
+	return {
+		"player_path": player_path,
+		"root": audio_root,
+		"animation": animation,
+		"history": _undo_redo.get_history_undo_redo(_undo_redo.get_object_history_id(scene_root)),
+	}
+
+
+func _add_audio_track_for(fixture: Dictionary, target: String, keyframes: Array) -> Dictionary:
+	return _handler.add_audio_track({
+		"player_path": fixture.player_path,
+		"animation_name": "effects/pulse",
+		"target_node_path": target,
+		"keyframes": keyframes,
+	})
+
+
+func _assert_native_audio_track(animation: Animation, path: String, first: AudioStream, second: AudioStream) -> void:
+	var track_index := animation.find_track(NodePath(path), Animation.TYPE_AUDIO)
+	assert_true(track_index >= 0, "The native audio track must target %s" % path)
+	if track_index < 0:
+		return
+	assert_eq(animation.track_get_key_count(track_index), 2)
+	if animation.track_get_key_count(track_index) != 2:
+		return
+	assert_eq(animation.track_get_key_time(track_index, 0), 0.25)
+	assert_eq(animation.audio_track_get_key_stream(track_index, 0), first)
+	assert_eq(animation.audio_track_get_key_start_offset(track_index, 0), 0.00390625)
+	assert_eq(animation.audio_track_get_key_end_offset(track_index, 0), 0.0078125)
+	assert_eq(animation.track_get_key_time(track_index, 1), 1.5)
+	assert_eq(animation.audio_track_get_key_stream(track_index, 1), second)
+	assert_eq(animation.audio_track_get_key_start_offset(track_index, 1), 0.0)
+	assert_eq(animation.audio_track_get_key_end_offset(track_index, 1), 0.0)
+
+
+func test_add_audio_track_preserves_native_streams_trims_and_scene_undo() -> void:
+	var fixture := _audio_track_fixture()
+	if fixture.is_empty():
+		skip("No scene root — is a scene open?")
+		return
+	# Use a distinct saved AudioStream for the second key so copying one
+	# key's asset into both slots cannot satisfy the native identity check.
+	_second_audio_asset = "res://tests/_mcp_test_animation_audio_%d.tres" % Time.get_ticks_usec()
+	var clip := AudioStreamWAV.new()
+	clip.mix_rate = 8000
+	var samples := PackedByteArray()
+	samples.resize(800)
+	clip.data = samples
+	var save_error := ResourceSaver.save(clip, _second_audio_asset)
+	assert_eq(save_error, OK, "Save the second audio fixture")
+	if save_error != OK:
+		return
+	# add_audio_track checks the editor's scanned type before loading, so
+	# register the new file the way the MCP write tools do.
+	EditorInterface.get_resource_filesystem().update_file(_second_audio_asset)
+	var first := ResourceLoader.load(AUDIO_SAMPLE) as AudioStream
+	var second := ResourceLoader.load(_second_audio_asset) as AudioStream
+	assert_true(first != null and second != null and first != second, "Load two distinct audio assets")
+	if first == null or second == null:
+		return
+	var keys := [
+		{"time": 1.5, "stream_path": _second_audio_asset},
+		{"time": 0.25, "stream_path": AUDIO_SAMPLE, "start_offset": 0.00390625, "end_offset": 0.0078125},
+	]
+	var animation: Animation = fixture.animation
+	var history: UndoRedo = fixture.history
+	var global_history := _undo_redo.get_history_undo_redo(EditorUndoRedoManager.GLOBAL_HISTORY)
+	var global_version := global_history.get_version()
+	var version := history.get_version()
+	for target in ["Cue2D", "../_McpTestCue3D", "Cue"]:
+		var result := _add_audio_track_for(fixture, "./" + target, keys)
+		assert_has_key(result, "data")
+		if not result.has("data"):
+			return
+		assert_eq(result.data.animation_name, "effects/pulse")
+		assert_eq(result.data.target_node_path, target)
+		assert_eq(result.data.keyframe_count, 2)
+		assert_true(result.data.undoable)
+		_assert_native_audio_track(animation, target, first, second)
+	assert_eq(history.get_version(), version + 3, "One scene action per track")
+	assert_eq(global_history.get_version(), global_version)
+	assert_true(history.undo(), "One undo removes the entire two-key Cue track")
+	assert_eq(animation.get_track_count(), 2)
+	assert_eq(animation.find_track(NodePath("Cue"), Animation.TYPE_AUDIO), -1)
+	_assert_native_audio_track(animation, "Cue2D", first, second)
+	_assert_native_audio_track(animation, "../_McpTestCue3D", first, second)
+	assert_true(history.redo(), "One redo restores the entire two-key Cue track")
+	assert_eq(animation.get_track_count(), 3)
+	_assert_native_audio_track(animation, "Cue", first, second)
+
+
+func test_add_audio_track_refusals_preserve_tracks_and_undo_history() -> void:
+	var fixture := _audio_track_fixture()
+	if fixture.is_empty():
+		skip("No scene root — is a scene open?")
+		return
+	var animation: Animation = fixture.animation
+	var history: UndoRedo = fixture.history
+	var version := history.get_version()
+	var valid := {"time": 0.25, "stream_path": AUDIO_SAMPLE}
+	var missing := {"time": 0.75, "stream_path": "res://tests/_mcp_test_animation_audio_missing.tres"}
+	var wrong_resource := {"time": 0.75, "stream_path": "res://main.tscn"}
+	var nearby := {"time": 0.2500001, "stream_path": AUDIO_SAMPLE}
+	var negative_trim := {"time": 0.75, "stream_path": AUDIO_SAMPLE, "start_offset": -0.01}
+	var root: Node = fixture.root
+	var absolute_target := McpScenePath.from_node(root.get_node("Cue"), EditorInterface.get_edited_scene_root())
+	assert_is_error(_add_audio_track_for(fixture, "Cue", [valid, missing]), ErrorCodes.RESOURCE_NOT_FOUND)
+	assert_is_error(_add_audio_track_for(fixture, "Cue", [valid, wrong_resource]), ErrorCodes.WRONG_TYPE)
+	assert_is_error(_add_audio_track_for(fixture, "Cue", [valid, valid]), ErrorCodes.INVALID_PARAMS)
+	assert_is_error(_add_audio_track_for(fixture, "Cue", [valid, nearby]), ErrorCodes.INVALID_PARAMS)
+	assert_is_error(_add_audio_track_for(fixture, "Cue", [valid, negative_trim]), ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(_add_audio_track_for(fixture, absolute_target, [valid]), ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(_add_audio_track_for(fixture, ".", [valid]), ErrorCodes.WRONG_TYPE)
+	assert_eq(animation.get_track_count(), 0)
+	assert_eq(history.get_version(), version, "Refusals should add no undo action")
+	var created := _add_audio_track_for(fixture, "Cue", [valid])
+	assert_eq(created.get("data", {}).get("keyframe_count"), 1)
+	version = history.get_version()
+	assert_is_error(_add_audio_track_for(fixture, "./Cue", [valid]), ErrorCodes.INVALID_PARAMS)
+	assert_eq(animation.get_track_count(), 1, "Equivalent paths must not create duplicate audio tracks")
+	assert_eq(history.get_version(), version, "Duplicate target should add no undo action")
+
+
+func test_add_audio_track_checks_the_type_before_loading() -> void:
+	## Loading runs whatever the file carries, so a resource that is not an
+	## AudioStream must be refused from its scanned type, without being loaded.
+	var fixture := _audio_track_fixture()
+	if fixture.is_empty():
+		skip("No scene root — is a scene open?")
+		return
+	# The fixture carries a tool script that counts each load, the shape of
+	# the attack: a .tres whose script runs when it is loaded.
+	var asset := "res://tests/_mcp_test_animation_not_audio_%d.tres" % Time.get_ticks_usec()
+	var probe := Animation.new()
+	probe.set_script(load("res://tests/mcp_audio_load_probe.gd"))
+	var save_error := ResourceSaver.save(probe, asset)
+	probe = null
+	assert_eq(save_error, OK, "Save the non-audio fixture")
+	if save_error != OK:
+		return
+	EditorInterface.get_resource_filesystem().update_file(asset)
+	var counter := &"mcp_audio_load_probe_count"
+	var loads_before := int(Engine.get_meta(counter, 0))
+	var result := _add_audio_track_for(fixture, "Cue", [{"time": 0.5, "stream_path": asset}])
+	assert_is_error(result, ErrorCodes.WRONG_TYPE)
+	if result.has("error"):
+		assert_contains(result.error.message, "Animation")
+	assert_eq(int(Engine.get_meta(counter, 0)), loads_before, "A refused stream must not be loaded")
+	assert_eq((fixture.animation as Animation).get_track_count(), 0)
+	# Control: an actual load does run the probe, so the assertion above can fail.
+	var loaded := ResourceLoader.load(asset, "", ResourceLoader.CACHE_MODE_IGNORE)
+	assert_true(loaded != null and int(Engine.get_meta(counter, 0)) > loads_before, "The probe must count a real load")
+	loaded = null
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(asset))
+	EditorInterface.get_resource_filesystem().update_file(asset)
+	if Engine.has_meta(counter):
+		Engine.remove_meta(counter)
+
+
+# ─── animation_set_autoplay ──────────────────────────────────────────────────
 
 func test_set_autoplay_basic() -> void:
 	var player_path := _add_player("TestAutoplay")
@@ -1991,6 +2540,25 @@ func test_preset_fade_missing_target() -> void:
 	assert_true(msg.contains("root_node"), "missing root_node hint: %s" % msg)
 	assert_true(msg.contains("scene-absolute") or msg.contains("/Main"),
 		"missing scene-absolute path hint: %s" % msg)
+	_remove_node(player_path)
+
+
+func test_preset_refuses_targets_outside_the_edited_scene() -> void:
+	## A preset would animate whatever it resolves, and both path spellings can
+	## reach editor nodes: `..` past the scene root, and an absolute SceneTree
+	## path through ScenePath's fallback.
+	var scene_root := EditorInterface.get_edited_scene_root()
+	var player_path := _add_player("TestPresetOutsideScene")
+	if scene_root == null or player_path.is_empty():
+		skip("Scene not ready")
+		return
+	var editor_control := EditorInterface.get_base_control()
+	for target_path: String in ["..", String(editor_control.get_path())]:
+		var result := _handler.preset_fade({"player_path": player_path, "target_path": target_path, "mode": "in"})
+		assert_is_error(result, ErrorCodes.NODE_NOT_FOUND)
+		if result.has("error"):
+			assert_contains(result.error.message, "inside the edited scene")
+	assert_eq(_fetch_anim(player_path, "fade_in"), null, "No animation is authored for a refused target")
 	_remove_node(player_path)
 
 

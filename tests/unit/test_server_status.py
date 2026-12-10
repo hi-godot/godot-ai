@@ -15,6 +15,7 @@ from godot_ai.protocol.attach import (
 )
 from godot_ai.telemetry import TelemetryConfig, latch_runtime_opt_out
 from tests.conftest import (
+    LOOPBACK_TEST_CLIENT,
     TEST_HTTP_AUTH_HEADERS,
     TEST_TRANSPORT_CAPABILITIES,
     TEST_WS_CAPABILITY,
@@ -30,6 +31,7 @@ def test_every_http_route_requires_the_distinct_http_capability() -> None:
     client = TestClient(
         server.http_app(transport="streamable-http"),
         base_url="http://127.0.0.1",
+        client=LOOPBACK_TEST_CLIENT,
     )
 
     for method, path in (
@@ -62,6 +64,7 @@ def test_status_route_reports_live_server_version():
     client = TestClient(
         app,
         base_url="http://127.0.0.1",
+        client=LOOPBACK_TEST_CLIENT,
         headers=TEST_HTTP_AUTH_HEADERS,
     )
 
@@ -89,16 +92,16 @@ def test_status_route_reports_live_server_version():
     assert set(catalog_hash) <= set("0123456789abcdef")
 
 
-def test_status_route_telemetry_enabled_rereads_env(monkeypatch) -> None:
+def test_status_route_telemetry_enabled_rereads_env(monkeypatch, isolated_data_dir) -> None:
     ## Prove a live env re-read on an already-constructed server, not a
-    ## construction-time snapshot (#913).
-    monkeypatch.delenv("GODOT_AI_DISABLE_TELEMETRY", raising=False)
-    monkeypatch.delenv("DISABLE_TELEMETRY", raising=False)
+    ## construction-time snapshot (#913). Isolate the process-wide opt-out
+    ## latch as well: an earlier real-editor test can legitimately set it.
     server = create_server(ws_port=9557)
     app = server.http_app(transport="streamable-http")
     client = TestClient(
         app,
         base_url="http://127.0.0.1",
+        client=LOOPBACK_TEST_CLIENT,
         headers=TEST_HTTP_AUTH_HEADERS,
     )
 
@@ -124,6 +127,7 @@ def test_status_route_telemetry_enabled_reflects_the_runtime_latch(isolated_data
     client = TestClient(
         app,
         base_url="http://127.0.0.1",
+        client=LOOPBACK_TEST_CLIENT,
         headers=TEST_HTTP_AUTH_HEADERS,
     )
 
@@ -151,6 +155,7 @@ def test_status_route_package_path_points_at_loaded_package_dir():
     client = TestClient(
         app,
         base_url="http://127.0.0.1",
+        client=LOOPBACK_TEST_CLIENT,
         headers=TEST_HTTP_AUTH_HEADERS,
     )
 
@@ -339,6 +344,7 @@ def test_status_route_reports_active_attach_lease_count():
     client = TestClient(
         app,
         base_url="http://127.0.0.1",
+        client=LOOPBACK_TEST_CLIENT,
         headers=TEST_HTTP_AUTH_HEADERS,
     )
 
@@ -371,6 +377,7 @@ def test_status_lease_count_tracks_multiple_bridges():
     client = TestClient(
         app,
         base_url="http://127.0.0.1",
+        client=LOOPBACK_TEST_CLIENT,
         headers=TEST_HTTP_AUTH_HEADERS,
     )
 

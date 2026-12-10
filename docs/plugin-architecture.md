@@ -305,6 +305,8 @@ The exact set can evolve, but the behavior should stay the same:
 
 Write operations check session readiness (`ready`/`importing`/`playing`/`no_scene`) before executing. Plugin sends readiness in handshake and via `readiness_changed` events. Python `await require_writable_async()` in `handlers/_readiness.py` gates all write handlers; new write handlers must `await` it. Two layers self-heal a stale cache so a missed `readiness_changed` event can't strand an agent in `EDITOR_NOT_READY` against a writable editor: (1) every command response carries an envelope-level `readiness` field stamped by the plugin's dispatcher, piped through `sync_readiness_for_session` in the WebSocket transport — so the very next tool call after any state change refreshes the cache; (2) `require_writable_async` itself fires one `get_editor_state` probe before rejecting on a non-writable cached value, so the FIRST post-staleness call (which has no prior response to self-heal from) also recovers. Fast path (cache says writable) skips the probe — zero added latency in the common case. Any new plugin response builder (success, error, deferred reply, backpressure error) must include the envelope field; old plugins that omit it fall back to the event-driven path. Every `EDITOR_NOT_READY` emission carries `data.sub_code` naming the concrete editor state (`EDITOR_IMPORTING`, `EDITOR_PLAYING`, `EDITOR_NO_SCENE`, …) plus `retryable`/`hint` (#651 stage 1) — the top-level code is frozen (dashboards key on it), so never promote a sub-code to `error.code`. When the probe live-confirms `importing`, the gate holds the write and re-probes (~500ms interval, ~8s cap — telemetry-tuned constants in `_readiness.py`) instead of rejecting, since most import windows clear within seconds; past the cap it raises exactly the pre-hold error (#651 stage 2). The hold is importing-only — `playing` and every other blocking state stay fail-fast, and per-tool retry loops must not be added on top. GDScript emitters use `ErrorCodes.make_not_ready`; the sub-code vocabulary lives in `utils/error_codes.gd` (`SUB_*`) and `protocol/errors.py` (`EditorNotReadySubCode`), kept in sync by `tests/unit/test_editor_not_ready_hint_contract.py`. Only add a sub-code for a state the editor can report deterministically; undetectable busy states stay bare `EDITOR_NOT_READY`.
 
+The plugin reports `importing` past `is_scanning()`, until the filesystem scan's native `sources_changed` (`McpConnection.ScanSettleTracker`): a full scan's worker clears the flag before script classes register (godotengine/godot#119505). The hold also covers a not-yet-covered filesystem root and a plugin-requested scan awaiting acceptance. It self-heals: after `FAIL_OPEN_MSEC` of the editor reporting neither scanning nor importing it releases with a warning. The tracker and its signal connection live on the plugin-owned connection from `start_scan_tracking()` to `teardown()`. Known limit: for a full scan started outside this plugin, a sample taken after its worker clears `is_scanning()` but before the engine's next process pass installs the new root reads as ready; the engine exposes no earlier signal for that scan.
+
 ---
 
 ## Jobs And Long-Running Work
@@ -482,9 +484,35 @@ This should be visible in both the protocol and the user-facing docs.
 ### WebSocket trust boundary — the concrete contract
 
 The editor WebSocket always binds `127.0.0.1`; `--allow-host` never widens it.
+The HTTP listener binds `127.0.0.1` unless `--allow-host` names a range, and
+the bind host plus the `FASTMCP_*` transport settings (path, stateless mode,
+JSON responses, FastMCP's own Host guard) are passed explicitly so the
+environment cannot change them. Without `--allow-host` the HTTP peer gate
+also requires a loopback socket peer, so a listener moved off loopback by any
+other means still refuses LAN clients (#1316).
 Loopback is only the first layer. Every v4 backend also has an independent
 32-byte WebSocket capability, published through the private per-port bootstrap
 record.
+
+The first request to a port never carries the HTTP bearer. The status probe
+sends an HMAC over a fresh challenge, keyed by the record's capability, and
+accepts only a reply with the server's HMAC over that challenge and body
+(#1339; [server-lifecycle.md](server-lifecycle.md)). A process that takes the
+port while the backend is down or still starting receives no credential.
+
+One case still sends the bearer to a listener that has not answered the
+proof: a server from 4.4.2 or earlier, which cannot. The editor does so only
+after the operating system shows the listener is the current user's own
+process, which could read the capability record itself. Another user's
+process on the port, or a listener whose owner cannot be read, gets nothing.
+
+The proof authenticates the listener for that probe exchange only. Later
+lease and proxy requests open new connections to the port and send the
+bearer, and nothing binds them to the process that answered the probe. If
+that backend exits and another process takes the port, the next request
+discloses the bearer of the backend that exited. Capabilities are generated
+per launch, so that bearer authorizes nothing on any other backend; the
+exposure is a spent credential, not a live one.
 
 The handshake is mutual. The editor sends only a random nonce, verifies a
 server HMAC over the protocol/nonces/server version, and discloses project and
@@ -545,6 +573,25 @@ sandbox holds one, and otherwise an outside client needs
 and rejects detectable reparse traversal, but does not claim secrecy or
 integrity against another local account or malicious code already running as
 the same user.
+
+### Project paths: links and `user://`
+
+Handler path checks are lexical, so `McpPathValidator` also refuses writes,
+and reads that return file contents, through a symlink, junction or reparse
+point inside `res://` (#1305). A scene save checks the scene's own path and
+every external resource it references that the editor could write back,
+because `EditorNode::_save_scene` also saves modified external resources
+(#1320).
+
+`user://` is not a sandbox against the project's own settings (#1317). By
+default it resolves to `<OS data dir>/godot/app_userdata/<project name>`, but
+with `application/config/use_custom_user_dir` on it resolves to
+`<OS data dir>/<custom_user_dir_name>`. Godot keeps `/` in that name and
+replaces only `..` and `:*?"<>|`, so a project can point `user://` at another
+application's data folder without any link. `user://` paths are only checked
+lexically for traversal. Reads that return file contents from `user://` (JSON
+loaded by `resource_manage`) refuse links below `user://`, and are refused
+outright while a custom user dir is set.
 
 ---
 

@@ -1011,7 +1011,7 @@ class StubClient:
                 "keyframe_count": len(params.get("keyframes", [])),
                 "undoable": True,
             }
-        if command == "animation_add_method_track":
+        if command in {"animation_add_method_track", "animation_add_audio_track"}:
             return {
                 "player_path": params.get("player_path", ""),
                 "animation_name": params.get("animation_name", ""),
@@ -2616,6 +2616,34 @@ async def test_scene_close_handler_forwards_discard_changes():
     assert client.calls[-1]["params"] == {"path": "res://scratch.tscn", "discard_changes": True}
 
 
+@pytest.mark.parametrize("rotation", [0, None])
+async def test_scene_instantiate_handler_forwards_explicit_values_and_omits_unspecified(rotation):
+    client = StubClient()
+    runtime = DirectRuntime(registry=SessionRegistry(), client=client)
+    await scene_handlers.scene_instantiate(
+        runtime, scene_path="res://Door.tscn", rotation_degrees=rotation
+    )
+    assert client.calls[-1]["command"] == "instantiate_scene"
+    assert client.calls[-1]["params"] == {
+        "scene_path": "res://Door.tscn",
+        "space": "local",
+        "rotation_degrees": rotation,
+    }
+
+
+async def test_scene_instantiate_timeout_identifies_how_to_check_before_retry():
+    class TimeoutClient(StubClient):
+        async def send(self, command, **kwargs):
+            if command == "instantiate_scene":
+                assert kwargs["timeout"] == 30.0
+                raise TimeoutError("Timed out waiting for the editor")
+            return await super().send(command, **kwargs)
+
+    runtime = DirectRuntime(registry=SessionRegistry(), client=TimeoutClient())
+    with pytest.raises(TimeoutError, match="Check the parent for the new instance before retrying"):
+        await scene_handlers.scene_instantiate(runtime, scene_path="res://Door.tscn")
+
+
 # ---------------------------------------------------------------------------
 # Node handler tests
 # ---------------------------------------------------------------------------
@@ -3676,6 +3704,47 @@ async def test_physics_shape_autofit_requires_writable():
         await physics_shape_handlers.physics_shape_autofit(runtime, path="/Main/Body/Collision")
 
 
+async def test_multimesh_set_instances_clear_and_saved_mesh():
+    client = StubClient()
+    runtime = DirectRuntime(registry=SessionRegistry(), client=client)
+    await resource_handlers.multimesh_set_instances(runtime, "/Fence", [])
+    assert client.calls[-1]["command"] == "multimesh_set_instances"
+    assert client.calls[-1]["params"] == {"path": "/Fence", "instances": []}
+    assert client.calls[-1]["timeout"] == resource_handlers.MULTIMESH_TIMEOUT_SEC
+
+    rows = [{"transform": {"position": [2, 0, 0]}}]
+    await resource_handlers.multimesh_set_instances(
+        runtime, "/Fence", rows, mesh_path="res://post.tres"
+    )
+    assert client.calls[-1]["params"] == {
+        "path": "/Fence",
+        "instances": rows,
+        "mesh_path": "res://post.tres",
+    }
+
+
+def test_multimesh_timeout_covers_native_deferred_budget():
+    source = (
+        Path(__file__).resolve().parents[2] / "plugin/addons/godot_ai/handlers/multimesh_handler.gd"
+    ).read_text(encoding="utf-8")
+    budget = re.search(r"^const _DEFERRED_TIMEOUT_MS := (\d+)$", source, re.M)
+    assert budget and int(budget.group(1)) == resource_handlers.MULTIMESH_PLUGIN_TIMEOUT_MS
+    assert resource_handlers.MULTIMESH_TIMEOUT_SEC == int(budget.group(1)) / 1000 + 2
+
+
+@pytest.mark.parametrize("readiness", ["importing", "playing"])
+async def test_multimesh_set_instances_requires_writable(readiness):
+    client = StubClient()
+    client.live_readiness = readiness
+    registry = SessionRegistry()
+    registry.register(_make_session(readiness=readiness))
+    runtime = DirectRuntime(registry=registry, client=client)
+    with pytest.raises(GodotCommandError) as error:
+        await resource_handlers.multimesh_set_instances(runtime, "/Fence", [])
+    assert error.value.code == "EDITOR_NOT_READY"
+    assert all(call["command"] != "multimesh_set_instances" for call in client.calls)
+
+
 async def test_physics_shape_generate_handler():
     client = StubClient()
     runtime = DirectRuntime(registry=SessionRegistry(), client=client)
@@ -4441,12 +4510,16 @@ async def test_editor_screenshot_routed_metadata_forwarded_without_image():
     async def routed_send(command: str, params: dict | None = None, **kwargs):
         result = await original_send(command, params, **kwargs)
         if command == "take_screenshot":
+            result["render_mode"] = params["render_mode"]
             result["routed_via"] = "groq:qwen/qwen3.6-27b"
             result["vision_description"] = "A rusty spider robot on a platform."
         return result
 
     client.send = routed_send  # type: ignore[method-assign]
-    result = await editor_handlers.editor_screenshot(runtime, include_image=False)
+    result = await editor_handlers.editor_screenshot(
+        runtime, render_mode="unshaded", include_image=False
+    )
+    assert result["render_mode"] == "unshaded"
     assert result["routed_via"] == "groq:qwen/qwen3.6-27b"
     assert "spider" in result["vision_description"]
 
@@ -5213,6 +5286,53 @@ async def test_animation_add_method_track_handler():
     assert result["keyframe_count"] == 1
 
 
+async def test_animation_add_audio_track_forwards_keyframes():
+    client = StubClient()
+    runtime = DirectRuntime(registry=SessionRegistry(), client=client)
+    params = {
+        "player_path": "/Main/AP",
+        "animation_name": "step",
+        "target_node_path": "../Speaker",
+        "keyframes": [
+            {"time": 0.0, "stream_path": "res://step.wav"},
+            {"time": 0.75, "stream_path": "res://step.ogg", "start_offset": 0.1, "end_offset": 0.2},
+        ],
+    }
+
+    result = await animation_handlers.animation_add_audio_track(runtime, **params)
+
+    assert len(client.calls) == 1
+    assert client.calls[0]["command"] == "animation_add_audio_track"
+    assert client.calls[0]["params"] == params
+    assert result["target_node_path"] == "../Speaker"
+    assert result["keyframe_count"] == 2
+    assert result["undoable"] is True
+
+
+async def test_animation_add_audio_track_refuses_unwritable_pinned_editor():
+    client = StubClient()
+    client.live_readiness = "playing"
+    registry = SessionRegistry()
+    registry.register(_make_session("active"))
+    registry.register(_make_session("pinned", readiness="playing"))
+    runtime = DirectRuntime(registry=registry, client=client, session_id="pinned")
+
+    with pytest.raises(GodotCommandError) as error:
+        await animation_handlers.animation_add_audio_track(
+            runtime,
+            player_path="/Main/AP",
+            animation_name="step",
+            target_node_path="Speaker",
+            keyframes=[{"time": 0.0, "stream_path": "res://step.wav"}],
+        )
+
+    assert error.value.code == "EDITOR_NOT_READY"
+    assert error.value.data["sub_code"] == "EDITOR_PLAYING"
+    assert [(call["command"], call["session_id"]) for call in client.calls] == [
+        ("get_editor_state", "pinned")
+    ]
+
+
 async def test_animation_set_autoplay_handler():
     client = StubClient()
     runtime = DirectRuntime(registry=SessionRegistry(), client=client)
@@ -5631,6 +5751,21 @@ async def test_material_get_handler_is_readonly():
     assert client.calls[-1]["command"] == "material_get"
 
 
+@pytest.mark.parametrize("scene_file", ["", "res://levels/door.tscn"])
+async def test_material_inspect_surfaces_reads_edited_scene_while_playing(scene_file):
+    client = StubClient()
+    client.live_readiness = "playing"
+    registry = SessionRegistry()
+    registry.register(_make_session(readiness="playing"))
+    runtime = DirectRuntime(registry=registry, client=client)
+    await material_handlers.material_inspect_surfaces(runtime, "/Door/Mesh", scene_file)
+    assert [call["command"] for call in client.calls] == ["material_inspect_surfaces"]
+    expected_params = {"node_path": "/Door/Mesh"}
+    if scene_file:
+        expected_params["scene_file"] = scene_file
+    assert client.calls[0]["params"] == expected_params
+
+
 async def test_material_list_handler():
     client = StubClient()
     runtime = DirectRuntime(registry=SessionRegistry(), client=client)
@@ -6014,6 +6149,23 @@ async def test_camera_list_handler():
     runtime = DirectRuntime(registry=SessionRegistry(), client=client)
     await camera_handlers.camera_list(runtime)
     assert client.calls[-1]["command"] == "camera_list"
+
+
+@pytest.mark.parametrize("scene_file", ["", "res://main.tscn"])
+async def test_camera_check_framing_forwards_targets_as_a_pinned_read(scene_file):
+    client = StubClient()
+    runtime = DirectRuntime(registry=SessionRegistry(), client=client, session_id="framing-editor")
+    targets = ["/Main/Box", "/Main/Plane"]
+    await camera_handlers.camera_check_framing(runtime, "/Main/Cam", targets, scene_file)
+
+    assert len(client.calls) == 1
+    call = client.calls[0]
+    assert call["command"] == "camera_check_framing"
+    assert call["session_id"] == "framing-editor"
+    expected = {"camera_path": "/Main/Cam", "target_paths": targets}
+    if scene_file:
+        expected["scene_file"] = scene_file
+    assert call["params"] == expected
 
 
 # ---------------------------------------------------------------------------

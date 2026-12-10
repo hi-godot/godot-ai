@@ -220,6 +220,498 @@ func test_screenshot_invalid_source() -> void:
 	assert_contains(result.error.message, "viewport_2d")
 
 
+func test_screenshot_render_mode_requires_a_single_3d_viewport_image() -> void:
+	var invalid_mode := _handler.take_screenshot({"render_mode": "wireframe"})
+	assert_is_error(invalid_mode, ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_contains(invalid_mode.error.message, "normal")
+	assert_is_error(_handler.take_screenshot({"render_mode": false}), ErrorCodes.WRONG_TYPE)
+	for source: String in ["viewport_2d", "game", "cinematic"]:
+		var invalid_source := _handler.take_screenshot({"source": source, "render_mode": "normal"})
+		assert_is_error(invalid_source, ErrorCodes.VALUE_OUT_OF_RANGE)
+		assert_contains(invalid_source.error.message, "source='viewport'")
+	var invalid_coverage := _handler.take_screenshot({"render_mode": "unshaded", "coverage": true})
+	assert_is_error(invalid_coverage, ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_contains(invalid_coverage.error.message, "coverage=false")
+
+
+class ViewportReadbackStub extends EditorHandler:
+	var image: Image
+	var modes: Array[Viewport.DebugDraw] = []
+	var update_modes: Array[SubViewport.UpdateMode] = []
+
+	func _read_viewport_image(viewport: Viewport) -> Image:
+		modes.append(viewport.debug_draw)
+		update_modes.append((viewport as SubViewport).render_target_update_mode)
+		return image
+
+
+func test_screenshot_render_mode_restores_previous_state_on_success_and_empty_readback() -> void:
+	var viewport := EditorInterface.get_editor_viewport_3d()
+	var root := EditorInterface.get_edited_scene_root()
+	if viewport == null or viewport.get_camera_3d() == null or root == null:
+		skip("No edited scene or 3D viewport camera")
+		return
+	var target := Node3D.new()
+	track(target)
+	root.add_child(target, true)
+	var target_path := McpScenePath.from_node(target, root)
+	var handler := ViewportReadbackStub.new(McpLogBuffer.new())
+	handler.image = Image.create_empty(4, 2, false, Image.FORMAT_RGB8)
+	var initial_mode := viewport.debug_draw
+	var initial_update_mode := viewport.render_target_update_mode
+	viewport.debug_draw = Viewport.DEBUG_DRAW_WIREFRAME
+	viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
+	var omitted := handler.take_screenshot({})
+	var normal := handler.take_screenshot({"render_mode": "normal"})
+	var unshaded := handler.take_screenshot({"render_mode": "unshaded", "view_target": target_path,
+		"elevation": 35.0, "azimuth": 70.0, "fov": 45.0})
+	handler.image = null
+	var empty := handler.take_screenshot({"render_mode": "unshaded", "view_target": target_path, "fov": 45.0})
+	var restored_mode := viewport.debug_draw
+	var restored_update_mode := viewport.render_target_update_mode
+	viewport.debug_draw = initial_mode
+	viewport.render_target_update_mode = initial_update_mode
+	RenderingServer.force_draw(false)
+
+	assert_eq(handler.modes, [Viewport.DEBUG_DRAW_WIREFRAME, Viewport.DEBUG_DRAW_DISABLED,
+		Viewport.DEBUG_DRAW_UNSHADED, Viewport.DEBUG_DRAW_UNSHADED])
+	assert_eq(handler.update_modes, [SubViewport.UPDATE_WHEN_VISIBLE, SubViewport.UPDATE_ALWAYS,
+		SubViewport.UPDATE_ALWAYS, SubViewport.UPDATE_ALWAYS])
+	assert_false(omitted.get("data", {}).has("render_mode"))
+	assert_eq(omitted.get("data", {}).get("width"), 4)
+	assert_eq(normal.get("data", {}).get("render_mode"), "normal")
+	var data: Dictionary = unshaded.get("data", {})
+	assert_eq(data.get("render_mode"), "unshaded")
+	assert_eq(data.get("view_target"), target_path)
+	assert_eq(data.get("elevation"), 35.0)
+	assert_eq(data.get("azimuth"), 70.0)
+	assert_eq(data.get("fov"), 45.0)
+	assert_is_error(empty, ErrorCodes.EDITOR_NOT_READY)
+	assert_eq(empty.error.data.sub_code, ErrorCodes.SUB_EDITOR_VIEWPORT_EMPTY)
+	assert_eq(restored_mode, Viewport.DEBUG_DRAW_WIREFRAME)
+	assert_eq(restored_update_mode, SubViewport.UPDATE_WHEN_VISIBLE)
+
+
+func test_screenshot_orthographic_frame_fits_every_corner_across_aspects() -> void:
+	var viewport := SubViewport.new()
+	track(viewport)
+	var camera := Camera3D.new()
+	viewport.add_child(camera)
+	EditorInterface.get_base_control().add_child(viewport)
+	var bounds := AABB(Vector3(130, -90, 700), Vector3(13, 29, 6200))
+	for resolution: Vector2i in [Vector2i(1321, 619), Vector2i(379, 857)]:
+		viewport.size = resolution
+		for axis: Camera3D.KeepAspect in [Camera3D.KEEP_WIDTH, Camera3D.KEEP_HEIGHT]:
+			camera.keep_aspect = axis
+			var frame := EditorHandler._orthographic_frame(bounds, Vector2(resolution), axis, 19.0, 23.0, 0.25)
+			assert_false(frame.has("error"), str(frame))
+			if frame.has("error"):
+				continue
+			camera.set_orthogonal(frame.size, frame.near, frame.far)
+			camera.global_transform = frame.transform
+			assert_gt(camera.far, 4000.0, "The temporary far plane must extend past a deep target")
+			var tightest_axis := 0.0
+			for corner_index in range(8):
+				var corner := bounds.get_endpoint(corner_index)
+				var unit_pixel := camera.unproject_position(corner) / Vector2(resolution)
+				var deviation := (unit_pixel - Vector2(0.5, 0.5)).abs()
+				tightest_axis = maxf(tightest_axis, maxf(deviation.x, deviation.y))
+				assert_true(deviation.x <= 0.4001 and deviation.y <= 0.4001,
+					"Corner %d at %s exceeds the central 80%% for %s / %s" % [corner_index, unit_pixel, resolution, axis])
+				assert_true(camera.is_position_in_frustum(corner), "Corner %d was clipped" % corner_index)
+			assert_true(is_equal_approx(tightest_axis, 0.4), "Use the available framing space on the limiting axis")
+
+
+func test_screenshot_orthographic_frame_uses_the_representable_camera_origin() -> void:
+	var bounds := AABB(Vector3.ONE * 1.0e9, Vector3.ONE * 128.0)
+	var resolution := Vector2(1321, 619)
+	var frame := EditorHandler._orthographic_frame(bounds, resolution, Camera3D.KEEP_HEIGHT, 19.0, 23.0, 0.25)
+	assert_false(frame.has("error"), str(frame))
+	if frame.has("error"):
+		return
+	var camera: Transform3D = frame.transform
+	var half_width: float = frame.size * resolution.aspect() * 0.5
+	var half_height: float = frame.size * 0.5
+	var limit := 0.0
+	for index in range(8):
+		var offset := bounds.get_endpoint(index) - camera.origin
+		limit = maxf(limit, absf(camera.basis.x.dot(offset)) / half_width)
+		limit = maxf(limit, absf(camera.basis.y.dot(offset)) / half_height)
+	assert_true(is_equal_approx(limit, 0.8), "The stored camera origin still fits the central 80%%, got %s" % limit)
+
+
+class FramingStub extends ViewportReadbackStub:
+	var frame: Dictionary = {}
+	var capture_fov: Variant
+
+	func _capture_viewport_image(_viewport: SubViewport, _render_mode: String, _cam: Camera3D = null,
+			cam_xform := Transform3D.IDENTITY, fov: Variant = null, orthographic: Dictionary = {},
+			_overlays: Dictionary = {}) -> Image:
+		frame = orthographic.merged({"transform": cam_xform})
+		capture_fov = fov
+		return image
+
+
+func test_screenshot_perspective_framing_from_orthographic_viewport() -> void:
+	var viewport := EditorInterface.get_editor_viewport_3d()
+	var root := EditorInterface.get_edited_scene_root()
+	if viewport == null or viewport.get_camera_3d() == null or root == null:
+		skip("No edited scene or 3D viewport camera")
+		return
+	var target := Node3D.new()
+	track(target)
+	root.add_child(target, true)
+	var params := {"view_target": McpScenePath.from_node(target, root)}
+	var cam := viewport.get_camera_3d()
+	var original_projection := cam.projection
+	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+	var default_fov := cam.fov
+	var handler := FramingStub.new(McpLogBuffer.new())
+	handler.image = Image.create_empty(4, 2, false, Image.FORMAT_RGB8)
+	var from_ortho := handler.take_screenshot(params)
+	var ortho_capture_fov: Variant = handler.capture_fov
+	cam.projection = Camera3D.PROJECTION_PERSPECTIVE
+	var from_perspective := handler.take_screenshot(params)
+	var perspective_capture_fov: Variant = handler.capture_fov
+	cam.projection = original_projection
+	assert_eq(from_ortho.get("data", {}).get("view_target"), params.view_target, str(from_ortho))
+	assert_eq(ortho_capture_fov, default_fov)
+	assert_false(from_ortho.get("data", {}).has("fov"))
+	assert_eq(from_perspective.get("data", {}).get("view_target"), params.view_target, str(from_perspective))
+	assert_eq(perspective_capture_fov, null)
+
+
+func test_screenshot_orthographic_views_match_editor_axes_and_custom_poles() -> void:
+	var root := EditorInterface.get_edited_scene_root()
+	var viewport := EditorInterface.get_editor_viewport_3d()
+	if root == null or viewport == null or viewport.get_camera_3d() == null:
+		skip("No edited scene or 3D viewport camera")
+		return
+	var target := Node3D.new()
+	track(target)
+	root.add_child(target, true)
+	var target_path := McpScenePath.from_node(target, root)
+	var handler := FramingStub.new(McpLogBuffer.new())
+	handler.image = Image.create_empty(4, 2, false, Image.FORMAT_RGB8)
+	var views := {
+		"front": [Vector3.BACK, Vector3.UP],
+		"back": [Vector3.FORWARD, Vector3.UP],
+		"left": [Vector3.LEFT, Vector3.UP],
+		"right": [Vector3.RIGHT, Vector3.UP],
+		"top": [Vector3.UP, Vector3.FORWARD],
+		"bottom": [Vector3.DOWN, Vector3.BACK],
+	}
+	for view: String in views:
+		var result := handler.take_screenshot({"view_target": target_path, "orthographic_view": view})
+		assert_has_key(result, "data", str(result))
+		if not result.has("data"):
+			continue
+		var camera_transform: Transform3D = handler.frame.get("transform", Transform3D.IDENTITY)
+		var basis := camera_transform.basis
+		assert_true(basis.z.is_equal_approx(views[view][0]), "%s camera side is %s" % [view, basis.z])
+		assert_true(basis.y.is_equal_approx(views[view][1]), "%s screen up is %s" % [view, basis.y])
+		assert_eq(result.data.get("orthographic_view"), view)
+		assert_gt(result.data.get("orthographic_size", 0.0), 0.0)
+		assert_eq(result.data.get("orthographic_size"), handler.frame.get("size"))
+		assert_false(result.data.has("azimuth"))
+		assert_false(result.data.has("elevation"))
+	for elevation: float in [-90.0, 89.99, 90.0]:
+		var result := handler.take_screenshot({"view_target": target_path, "orthographic_view": "custom",
+			"elevation": elevation, "azimuth": 397.0})
+		assert_has_key(result, "data", str(result))
+		if not result.has("data"):
+			continue
+		var camera_transform: Transform3D = handler.frame.get("transform", Transform3D.IDENTITY)
+		var basis := camera_transform.basis
+		var expected := Basis(Vector3.UP, deg_to_rad(37.0)) * Basis(Vector3.RIGHT, -deg_to_rad(elevation))
+		assert_true(basis.is_equal_approx(expected), "Roll should follow azimuth at elevation %s" % elevation)
+		assert_eq(result.data.get("orthographic_view"), "custom")
+		assert_gt(result.data.get("orthographic_size", 0.0), 0.0)
+		assert_eq(result.data.get("orthographic_size"), handler.frame.get("size"))
+		assert_eq(result.data.get("elevation"), elevation)
+		assert_eq(result.data.get("azimuth"), 37.0)
+
+
+func test_screenshot_orthographic_refuses_conflicting_and_invalid_options() -> void:
+	var valid := {"orthographic_view": "top", "view_target": "/Main/Target"}
+	var invalid := [
+		[{"orthographic_view": 5}, ErrorCodes.WRONG_TYPE, "orthographic_view"],
+		[{"orthographic_view": "iso"}, ErrorCodes.VALUE_OUT_OF_RANGE, "orthographic_view"],
+		[{"view_target": "  "}, ErrorCodes.MISSING_REQUIRED_PARAM, "view_target"],
+		[{"source": "viewport_2d"}, ErrorCodes.VALUE_OUT_OF_RANGE, "viewport"],
+		[{"source": "cinematic"}, ErrorCodes.VALUE_OUT_OF_RANGE, "viewport"],
+		[{"source": "game"}, ErrorCodes.VALUE_OUT_OF_RANGE, "viewport"],
+		[{"coverage": true}, ErrorCodes.VALUE_OUT_OF_RANGE, "coverage"],
+		[{"fov": 45.0}, ErrorCodes.VALUE_OUT_OF_RANGE, "fov"],
+		[{"elevation": 30.0}, ErrorCodes.VALUE_OUT_OF_RANGE, "elevation"],
+		[{"orthographic_view": "custom", "azimuth": 12}, ErrorCodes.MISSING_REQUIRED_PARAM, "elevation"],
+		[{"orthographic_view": "custom", "elevation": 30, "azimuth": "45"}, ErrorCodes.WRONG_TYPE, "azimuth"],
+		[{"orthographic_view": "custom", "elevation": 91, "azimuth": 0}, ErrorCodes.VALUE_OUT_OF_RANGE, "elevation"],
+		[{"orthographic_view": "custom", "elevation": 0, "azimuth": INF}, ErrorCodes.VALUE_OUT_OF_RANGE, "finite"],
+	]
+	for entry: Array in invalid:
+		var result := _handler.take_screenshot(valid.merged(entry[0], true))
+		assert_is_error(result, entry[1], "%s returned %s" % [entry[0], result])
+		assert_contains(result.get("error", {}).get("message", ""), entry[2])
+
+
+func _viewport_screenshot_state(viewport: SubViewport) -> Array:
+	var cam := viewport.get_camera_3d()
+	return [viewport.debug_draw, viewport.render_target_update_mode, cam, cam.get_camera_transform(),
+		cam.projection, cam.keep_aspect, cam.size, cam.frustum_offset, cam.fov, cam.near, cam.far]
+
+
+func test_screenshot_orthographic_camera_preview_needs_user_action() -> void:
+	var root := EditorInterface.get_edited_scene_root()
+	var viewport := EditorInterface.get_editor_viewport_3d()
+	if root == null or viewport == null or viewport.get_camera_3d() == null:
+		skip("No edited scene or 3D viewport camera")
+		return
+	var control := viewport.get_parent()
+	while control != null and control.get_class() != &"Node3DEditorViewport":
+		control = control.get_parent()
+	assert_true(control != null, "The viewport must have its native editor control")
+	if control == null:
+		return
+	var preview := Camera3D.new()
+	track(preview)
+	root.add_child(preview, true)
+	# Register the signal both native preview modes use on this viewport.
+	var observer := Callable(control, &"get_class")
+	var connected := preview.property_list_changed.connect(observer)
+	assert_eq(connected, OK)
+	if connected != OK:
+		return
+	var handler := ViewportReadbackStub.new(McpLogBuffer.new())
+	var result := handler.take_screenshot({"orthographic_view": "front",
+		"view_target": McpScenePath.from_node(preview, root)})
+	preview.property_list_changed.disconnect(observer)
+	assert_is_error(result, ErrorCodes.EDITOR_NOT_READY)
+	assert_contains(result.get("error", {}).get("message", ""), "Exit Camera Preview or Cinematic Preview")
+	var readiness: Dictionary = result.get("error", {}).get("data", {})
+	assert_eq(readiness.get("sub_code"), ErrorCodes.SUB_EDITOR_VIEWPORT_UNAVAILABLE)
+	assert_eq(readiness.get("retryable"), false)
+	assert_eq(handler.modes, [], "Preview refusal must happen before any capture")
+
+
+func test_screenshot_orthographic_keeps_editor_state_after_capture_and_empty_readback() -> void:
+	var viewport := EditorInterface.get_editor_viewport_3d()
+	var root := EditorInterface.get_edited_scene_root()
+	if viewport == null or viewport.get_camera_3d() == null or root == null:
+		skip("No edited scene or 3D viewport camera")
+		return
+	var target := Node3D.new()
+	track(target)
+	root.add_child(target, true)
+	var params := {"view_target": McpScenePath.from_node(target, root),
+		"orthographic_view": "back", "render_mode": "unshaded"}
+	var initial := _viewport_screenshot_state(viewport)
+	var handler := ViewportReadbackStub.new(McpLogBuffer.new())
+	handler.image = Image.create_empty(4, 2, false, Image.FORMAT_RGB8)
+	var invalid := handler.take_screenshot(params.merged({"fov": 42.0}, true))
+	assert_is_error(invalid, ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_eq(handler.modes, [], "Invalid requests must not reach frame readback")
+	assert_eq(_viewport_screenshot_state(viewport), initial)
+	var success := handler.take_screenshot(params)
+	assert_eq(success.get("data", {}).get("orthographic_view"), "back", str(success))
+	assert_eq(success.get("data", {}).get("render_mode"), "unshaded")
+	assert_eq(_viewport_screenshot_state(viewport), initial)
+	var ordinary := handler.take_screenshot({})
+	assert_eq(ordinary.get("data", {}).get("width"), 4)
+	assert_false(ordinary.get("data", {}).has("orthographic_view"))
+	assert_false(ordinary.get("data", {}).has("orthographic_size"))
+	handler.image = null
+	var empty := handler.take_screenshot(params)
+	assert_is_error(empty, ErrorCodes.EDITOR_NOT_READY)
+	assert_eq(empty.get("error", {}).get("data", {}).get("sub_code"), ErrorCodes.SUB_EDITOR_VIEWPORT_EMPTY)
+	assert_eq(handler.modes, [Viewport.DEBUG_DRAW_UNSHADED, initial[0], Viewport.DEBUG_DRAW_UNSHADED])
+	assert_eq(handler.update_modes, [SubViewport.UPDATE_ALWAYS, initial[1], SubViewport.UPDATE_ALWAYS])
+	assert_eq(_viewport_screenshot_state(viewport), initial)
+
+
+const VIEWPORT_GRID_LAYER := 1 << 25
+const VIEWPORT_GIZMO_LAYER := 1 << 26
+
+
+class OverlayReadbackStub extends ViewportReadbackStub:
+	var captures: Array[Dictionary] = []
+	var camera_masks: Array[int] = []
+
+	func _capture_viewport_image(viewport: SubViewport, render_mode: String, cam: Camera3D = null,
+			cam_xform := Transform3D.IDENTITY, fov: Variant = null, orthographic: Dictionary = {},
+			overlays: Dictionary = {}) -> Image:
+		captures.append(overlays.duplicate())
+		return super._capture_viewport_image(viewport, render_mode, cam, cam_xform, fov, orthographic, overlays)
+
+	func _read_viewport_image(viewport: Viewport) -> Image:
+		camera_masks.append(viewport.get_camera_3d().cull_mask)
+		return super._read_viewport_image(viewport)
+
+
+func _viewport_overlay_menu(root: Node, shortcut_name: String) -> Array:
+	var settings := EditorInterface.get_editor_settings()
+	if settings == null:
+		return []
+	var shortcut := settings.get_shortcut(shortcut_name)
+	if shortcut == null:
+		return []
+	for menu: MenuButton in root.find_children("*", "MenuButton", true, false):
+		var popup := menu.get_popup()
+		for index in range(popup.item_count):
+			if popup.get_item_shortcut(index) == shortcut and popup.is_item_checkable(index):
+				return [popup, index]
+	return []
+
+
+func _overlay_menu_checked(item: Array) -> bool:
+	return item[0].is_item_checked(item[1])
+
+
+func _set_overlay_menu_checked(item: Array, checked: bool) -> void:
+	var popup: PopupMenu = item[0]
+	if popup.is_item_checked(item[1]) != checked:
+		popup.id_pressed.emit(popup.get_item_id(item[1]))
+
+
+func test_screenshot_viewport_overlays_refuse_invalid_direct_parameters() -> void:
+	var handler := OverlayReadbackStub.new(McpLogBuffer.new())
+	for field in ["show_grid", "show_gizmos"]:
+		for value in [1, "false", null]:
+			var invalid := handler.take_screenshot({field: value})
+			assert_is_error(invalid, ErrorCodes.WRONG_TYPE)
+			assert_contains(invalid.get("error", {}).get("message", ""), field)
+	for source in ["viewport_2d", "game", "cinematic"]:
+		var invalid := handler.take_screenshot({"source": source, "show_grid": false})
+		assert_is_error(invalid, ErrorCodes.VALUE_OUT_OF_RANGE)
+		assert_contains(invalid.get("error", {}).get("message", ""), "viewport")
+	var coverage := handler.take_screenshot({"coverage": true, "show_gizmos": false})
+	assert_is_error(coverage, ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_contains(coverage.get("error", {}).get("message", ""), "coverage")
+	var invalid_coverage := handler.take_screenshot({"coverage": [], "show_grid": false})
+	assert_is_error(invalid_coverage, ErrorCodes.WRONG_TYPE)
+	var invalid_source := handler.take_screenshot({"source": [], "show_gizmos": true})
+	assert_is_error(invalid_source, ErrorCodes.WRONG_TYPE)
+	assert_eq(handler.captures, [])
+	var unavailable := EditorHandler._read_viewport_overlays(null)
+	assert_is_error(unavailable, ErrorCodes.EDITOR_NOT_READY)
+	var readiness: Dictionary = unavailable.get("error", {}).get("data", {})
+	assert_eq(readiness.get("sub_code"), ErrorCodes.SUB_EDITOR_VIEWPORT_UNAVAILABLE)
+	assert_eq(readiness.get("retryable"), false)
+
+
+func test_screenshot_viewport_overlays_mask_preserves_unrelated_layers() -> void:
+	# Include scene cull layers and unrelated editor tool layers.
+	var other_layers := (1 << 19) | (1 << 24) | (1 << 27) | 1
+	var mask := other_layers | VIEWPORT_GRID_LAYER
+	for grid: bool in [false, true]:
+		for gizmos: bool in [false, true]:
+			var actual := EditorHandler._viewport_overlay_mask(mask, {"show_grid": grid, "show_gizmos": gizmos})
+			var expected := other_layers | (VIEWPORT_GRID_LAYER if grid else 0) | (VIEWPORT_GIZMO_LAYER if gizmos else 0)
+			assert_eq(actual, expected)
+
+
+func test_screenshot_viewport_overlays_reuse_native_pane_state_and_restore_after_readback() -> void:
+	var viewport := EditorInterface.get_editor_viewport_3d()
+	var root := EditorInterface.get_edited_scene_root()
+	if viewport == null or viewport.get_camera_3d() == null or root == null:
+		skip("No edited scene or 3D viewport camera")
+		return
+	var pane := viewport.get_parent()
+	while pane != null and pane.get_class() != &"Node3DEditorViewport":
+		pane = pane.get_parent()
+	if pane == null:
+		skip("No native 3D viewport menu")
+		return
+	var grid_item := _viewport_overlay_menu(pane, "spatial_editor/view_grid_lines")
+	var gizmos_item := _viewport_overlay_menu(pane, "spatial_editor/view_gizmos")
+	var global_item := _viewport_overlay_menu(EditorInterface.get_base_control(), "spatial_editor/view_grid")
+	if grid_item.is_empty() or gizmos_item.is_empty() or global_item.is_empty():
+		skip("No native grid or gizmo controls")
+		return
+	var target := Node3D.new()
+	track(target)
+	root.add_child(target, true)
+	var target_path := McpScenePath.from_node(target, root)
+	var cam := viewport.get_camera_3d()
+	var original_mask := cam.cull_mask
+	var original_checks := [_overlay_menu_checked(grid_item), _overlay_menu_checked(gizmos_item)]
+	_set_overlay_menu_checked(grid_item, true)
+	_set_overlay_menu_checked(gizmos_item, false)
+	var native_mask := cam.cull_mask
+	var global_grid := _overlay_menu_checked(global_item)
+	var initial := _viewport_screenshot_state(viewport)
+	var handler := OverlayReadbackStub.new(McpLogBuffer.new())
+	handler.image = Image.create_empty(4, 2, false, Image.FORMAT_RGB8)
+	var native := handler.get_viewport_overlays({})
+	var ordinary := handler.take_screenshot({})
+	var hidden_grid := handler.take_screenshot({"show_grid": false})
+	var shown_gizmos := handler.take_screenshot({"show_gizmos": true, "view_target": target_path,
+		"orthographic_view": "front", "render_mode": "unshaded"})
+	var after_success := _viewport_screenshot_state(viewport)
+	var after_success_mask := cam.cull_mask
+	handler.image = null
+	var empty := handler.take_screenshot({"show_grid": false, "show_gizmos": true, "view_target": target_path, "fov": 40.0})
+	var after_error := _viewport_screenshot_state(viewport)
+	var after_error_mask := cam.cull_mask
+	var after_error_checks := [_overlay_menu_checked(grid_item), _overlay_menu_checked(gizmos_item), _overlay_menu_checked(global_item)]
+	_set_overlay_menu_checked(grid_item, original_checks[0])
+	_set_overlay_menu_checked(gizmos_item, original_checks[1])
+	cam.cull_mask = original_mask
+	RenderingServer.force_draw(false)
+	var expected_grid_hidden := {"show_grid": false, "show_gizmos": false, "global_grid_enabled": global_grid}
+	var expected_gizmos_shown := {"show_grid": true, "show_gizmos": true, "global_grid_enabled": global_grid}
+	assert_eq(native.get("data", {}), {"show_grid": true, "show_gizmos": false, "global_grid_enabled": global_grid})
+	assert_eq(native_mask & (VIEWPORT_GRID_LAYER | VIEWPORT_GIZMO_LAYER), VIEWPORT_GRID_LAYER)
+	assert_false(ordinary.get("data", {}).has("viewport_overlays"))
+	assert_eq(ordinary.get("data", {}).get("width"), 4)
+	assert_eq(hidden_grid.get("data", {}).get("viewport_overlays"), expected_grid_hidden, str(hidden_grid))
+	assert_eq(shown_gizmos.get("data", {}).get("viewport_overlays"), expected_gizmos_shown, str(shown_gizmos))
+	assert_eq(shown_gizmos.get("data", {}).get("orthographic_view"), "front")
+	assert_eq(shown_gizmos.get("data", {}).get("render_mode"), "unshaded")
+	assert_is_error(empty, ErrorCodes.EDITOR_NOT_READY)
+	assert_eq(empty.get("error", {}).get("data", {}).get("sub_code"), ErrorCodes.SUB_EDITOR_VIEWPORT_EMPTY)
+	assert_eq(handler.captures, [{}, expected_grid_hidden, expected_gizmos_shown,
+		{"show_grid": false, "show_gizmos": true, "global_grid_enabled": global_grid}])
+	assert_eq(handler.camera_masks, [native_mask, native_mask, native_mask, native_mask], "Capture must leave the camera object untouched")
+	assert_eq(handler.update_modes, [initial[1], SubViewport.UPDATE_ALWAYS, SubViewport.UPDATE_ALWAYS, SubViewport.UPDATE_ALWAYS])
+	assert_eq(after_success, initial)
+	assert_eq(after_error, initial)
+	assert_eq(after_success_mask, native_mask)
+	assert_eq(after_error_mask, native_mask)
+	assert_eq(after_error_checks, [true, false, global_grid])
+
+
+func test_screenshot_viewport_overlays_refuse_to_enable_a_globally_disabled_grid() -> void:
+	var viewport := EditorInterface.get_editor_viewport_3d()
+	var root := EditorInterface.get_edited_scene_root()
+	if viewport == null or viewport.get_camera_3d() == null or EditorHandler.viewport_screenshot_precheck(root).has("error"):
+		skip("No edited 3D scene or viewport camera")
+		return
+	var global_item := _viewport_overlay_menu(EditorInterface.get_base_control(), "spatial_editor/view_grid")
+	if global_item.is_empty():
+		skip("No native global grid control")
+		return
+	var original := _overlay_menu_checked(global_item)
+	_set_overlay_menu_checked(global_item, false)
+	var handler := OverlayReadbackStub.new(McpLogBuffer.new())
+	var initial := _viewport_screenshot_state(viewport)
+	var initial_mask := viewport.get_camera_3d().cull_mask
+	var result := handler.take_screenshot({"show_grid": true})
+	var after := _viewport_screenshot_state(viewport)
+	var after_mask := viewport.get_camera_3d().cull_mask
+	var grid_after := _overlay_menu_checked(global_item)
+	_set_overlay_menu_checked(global_item, original)
+	assert_is_error(result, ErrorCodes.EDITOR_NOT_READY)
+	var readiness: Dictionary = result.get("error", {}).get("data", {})
+	assert_eq(readiness.get("sub_code"), ErrorCodes.SUB_EDITOR_VIEWPORT_UNAVAILABLE)
+	assert_eq(readiness.get("retryable"), false)
+	assert_contains(readiness.get("hint", ""), "View Grid")
+	assert_eq(handler.captures, [])
+	assert_eq(after, initial)
+	assert_eq(after_mask, initial_mask)
+	assert_false(grid_after)
+
+
 func test_screenshot_game_not_playing() -> void:
 	var result := _handler.take_screenshot({"source": "game"})
 	## Same shape as game_eval/game_command's gate: EDITOR_NOT_READY with
@@ -587,7 +1079,7 @@ func test_eval_probe_without_active_debugger_session_fails_fast() -> void:
 		return
 	var plugin := _RecordingEvalPlugin.new()
 	_mark_game_live(plugin)
-	if plugin._first_active_session() != null:
+	if plugin._game_session() != null:
 		skip("an active debugger session is present; no-session branch not exercised")
 		return
 	var conn := _StubConnection.new()
@@ -602,6 +1094,8 @@ func test_eval_probe_without_active_debugger_session_fails_fast() -> void:
 	assert_eq(conn.captured.size(), 1, "one deferred failure reply")
 	assert_eq(conn.captured[0].payload.error.code, ErrorCodes.EVAL_GAME_NOT_READY)
 	assert_contains(conn.captured[0].payload.error.message, "debugger session")
+	assert_eq(conn.captured[0].payload.error.data.sub_code,
+		ErrorCodes.GAME_NOT_READY_SUB_SESSION_GONE)
 	conn.free()
 
 
@@ -625,6 +1119,7 @@ func test_eval_liveness_negative_response_fails_fast() -> void:
 	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
 	assert_contains(error.message, "backgrounded",
 		"the fast failure should preserve the existing recovery hint")
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_LOOP_STALLED)
 	conn.free()
 
 
@@ -639,7 +1134,122 @@ func test_eval_liveness_timeout_fails_fast() -> void:
 	var error: Dictionary = conn.captured[0].payload.error
 	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
 	assert_contains(error.message, "250ms", "the message states the fast budget")
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_LIVENESS_TIMEOUT)
 	conn.free()
+
+
+func test_eval_liveness_timeout_names_break_when_parked() -> void:
+	## A game parked at a debugger break can't answer the liveness probe; the
+	## timeout must attribute the break (with its reason) instead of the
+	## generic backgrounded/frozen hint that sends the caller chasing the
+	## wrong fix.
+	var plugin := McpDebuggerPlugin.new()
+	_mark_game_live(plugin)
+	plugin.note_debug_break(false, "Invalid call. Nonexistent function 'foo' in base 'Nil'.")
+	var conn := _StubConnection.new()
+	var rid := "rid-eval-probe-timeout-break"
+	plugin._pending[rid] = {"kind": "eval_liveness", "connection": conn}
+	plugin._on_eval_liveness_timeout(rid)
+	assert_false(plugin._pending.has(rid), "the timeout clears the probe")
+	assert_eq(conn.captured.size(), 1, "one deferred failure reply")
+	var error: Dictionary = conn.captured[0].payload.error
+	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_contains(error.message, "debugger break",
+		"the break state is named in the message")
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_BREAK)
+	conn.free()
+
+
+func test_eval_liveness_response_names_break_when_parked() -> void:
+	## A parked game that does answer the probe reports its loop as not
+	## advancing; the reply must attribute the break (with its reason) instead
+	## of the generic backgrounded/frozen hint.
+	var plugin := _RecordingEvalPlugin.new()
+	var conn := _StubConnection.new()
+	var rid := "rid-eval-live-break"
+	_mark_game_live(plugin)
+	plugin.note_debug_break(false, "Invalid call. Nonexistent function 'foo' in base 'Nil'.")
+	plugin._pending[rid] = {
+		"kind": "eval_liveness",
+		"connection": conn,
+		"code": "return 42",
+		"eval_timeout_sec": 10.0,
+		"run_token": plugin._game_run_token,
+	}
+	plugin._on_eval_liveness_response([rid, false])
+	assert_true(plugin.dispatched.is_empty(), "a parked game's eval is not dispatched")
+	assert_false(plugin._pending.has(rid), "the liveness reply clears the probe")
+	assert_eq(conn.captured.size(), 1, "one deferred failure reply")
+	var error: Dictionary = conn.captured[0].payload.error
+	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_contains(error.message, "debugger break",
+		"the break state is named in the message")
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_BREAK)
+	conn.free()
+
+
+func test_eval_liveness_timeout_from_prior_run_ignores_the_new_runs_break() -> void:
+	## A probe left pending by a replaced run must not be labelled with the
+	## replacement run's break state.
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	var rid := "rid-eval-probe-prior-run"
+	_mark_game_live(plugin)
+	plugin._pending[rid] = {
+		"kind": "eval_liveness", "connection": conn, "run_token": plugin._game_run_token,
+	}
+	plugin.begin_game_run()
+	plugin.note_debug_break(false, "Invalid call. Nonexistent function 'foo' in base 'Nil'.")
+	plugin._on_eval_liveness_timeout(rid)
+	assert_eq(conn.captured.size(), 1, "one deferred failure reply")
+	var error: Dictionary = conn.captured[0].payload.error
+	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_contains(error.message, "game run changed")
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_RUN_CHANGED)
+	conn.free()
+
+
+func test_eval_with_no_tracked_run_names_the_missing_run() -> void:
+	## The editor can report a playing scene while the plugin tracks no run.
+	## That reply is told apart from a run that ended while the eval waited.
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree == null:
+		skip("No SceneTree available")
+		return
+	var plugin := _RecordingEvalPlugin.new()
+	var conn := _StubConnection.new()
+	plugin._eval_ready_frame_waiter = func() -> void: pass
+
+	await plugin._wait_then_eval(
+		tree, "return 42", "rid-no-run", conn, 10.0, plugin._game_run_token
+	)
+	plugin._eval_ready_frame_waiter = Callable()
+
+	assert_true(plugin.dispatched.is_empty(), "nothing is dispatched without a run")
+	assert_eq(conn.captured.size(), 1, "one deferred failure reply")
+	var error: Dictionary = conn.captured[0].payload.error
+	assert_eq(error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_NO_RUN)
+	conn.free()
+
+
+func test_explain_not_live_names_each_state_for_game_not_ready_only() -> void:
+	var plugin := McpDebuggerPlugin.new()
+	var expected := {
+		"not_live": ErrorCodes.GAME_NOT_READY_SUB_NOT_LIVE,
+		"break": ErrorCodes.GAME_NOT_READY_SUB_BREAK,
+		"no_helper": ErrorCodes.GAME_NOT_READY_SUB_NO_HELPER,
+		"launching": ErrorCodes.GAME_NOT_READY_SUB_LAUNCHING,
+		"stopped": ErrorCodes.GAME_NOT_READY_SUB_RUN_ENDED,
+	}
+	for state in expected:
+		var err := plugin._explain_not_live({"status": state}, ErrorCodes.EVAL_GAME_NOT_READY)
+		assert_eq(err.error.data.sub_code, expected[state], state)
+		var other := plugin._explain_not_live({"status": state}, ErrorCodes.INTERNAL_ERROR)
+		assert_false(other.error.data.has("sub_code"),
+			"other codes built from the same status carry no game-not-ready sub-code")
+	var unknown := plugin._explain_not_live({"status": "live"}, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_false(unknown.error.data.has("sub_code"), "an unmapped state stays a bare code")
 
 
 func test_eval_readiness_wait_stop_then_restart_does_not_cross_runs() -> void:
@@ -674,6 +1284,8 @@ func test_eval_readiness_wait_stop_then_restart_does_not_cross_runs() -> void:
 		"ending the original run clears the tracked readiness wait")
 	assert_eq(conn.captured.size(), 1, "the stopped request receives one failure")
 	assert_eq(conn.captured[0].payload.error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_eq(conn.captured[0].payload.error.data.sub_code,
+		ErrorCodes.GAME_NOT_READY_SUB_RUN_ENDED)
 	conn.free()
 
 
@@ -703,6 +1315,8 @@ func test_eval_liveness_response_from_prior_run_is_not_dispatched() -> void:
 	assert_false(plugin._pending.has(rid), "the stale liveness response is consumed")
 	assert_eq(conn.captured.size(), 1, "the stale request receives one failure")
 	assert_eq(conn.captured[0].payload.error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_eq(conn.captured[0].payload.error.data.sub_code,
+		ErrorCodes.GAME_NOT_READY_SUB_RUN_CHANGED)
 	conn.free()
 
 
@@ -981,6 +1595,39 @@ func test_screenshot_coverage_with_view_target() -> void:
 		skip("Viewport not available in headless mode")
 
 
+class CoverageRestoreStub extends EditorHandler:
+	var restored_projections: Array = []
+
+	func _restore_coverage_camera(cam: Camera3D, xform: Transform3D) -> void:
+		restored_projections.append(cam.projection)
+		super(cam, xform)
+
+
+func test_screenshot_coverage_restores_the_viewport_projection() -> void:
+	## #1319: the sweep always restored the camera RID to perspective, so an
+	## orthographic viewport rendered in perspective until the editor next
+	## pushed its camera. The restore now goes through the projection-aware
+	## helper, once, while the camera is still orthographic.
+	var viewport := EditorInterface.get_editor_viewport_3d()
+	var root := EditorInterface.get_edited_scene_root()
+	if viewport == null or viewport.get_camera_3d() == null or root == null:
+		skip("No edited scene or 3D viewport camera")
+		return
+	var target := Node3D.new()
+	track(target)
+	root.add_child(target, true)
+	var cam := viewport.get_camera_3d()
+	var original_projection := cam.projection
+	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+	var handler := CoverageRestoreStub.new(McpLogBuffer.new())
+	handler.take_screenshot({"source": "viewport", "view_target": McpScenePath.from_node(target, root), "coverage": true})
+	var restored: Array = handler.restored_projections.duplicate()
+	cam.projection = original_projection
+	RenderingServer.force_draw(false)
+	assert_eq(restored, [Camera3D.PROJECTION_ORTHOGONAL],
+		"the coverage sweep must restore the orthographic camera through _restore_viewport_projection")
+
+
 func test_screenshot_view_target_has_aabb_metadata() -> void:
 	## Any view_target screenshot should include AABB geometry metadata
 	var scene_root := EditorInterface.get_edited_scene_root()
@@ -1121,6 +1768,66 @@ func test_issue1170_geometry_bounds_exclude_helper_volumes_and_empty_children() 
 	root.free()
 	assert_eq(bounds.position, Vector3(12, -1, -1))
 	assert_eq(bounds.size, Vector3(2, 2, 2))
+
+
+func test_geometry_bounds_follow_mixed_node_descendants() -> void:
+	var root := Node3D.new()
+	EditorInterface.get_base_control().get_tree().root.add_child(root)
+	root.position = Vector3(10, 0, 0)
+	var direct_mesh := MeshInstance3D.new()
+	direct_mesh.mesh = BoxMesh.new()
+	direct_mesh.mesh.size = Vector3(2, 2, 2)
+	root.add_child(direct_mesh)
+	var group := Node.new()
+	root.add_child(group)
+	var group_2d := Node2D.new()
+	group.add_child(group_2d)
+	var group_3d := Node3D.new()
+	group_3d.position = Vector3(3, 4, 5)
+	group_2d.add_child(group_3d)
+	var nested_mesh := MeshInstance3D.new()
+	nested_mesh.mesh = BoxMesh.new()
+	nested_mesh.mesh.size = Vector3(2, 4, 6)
+	nested_mesh.position = Vector3(1, 2, 3)
+	group_3d.add_child(nested_mesh)
+	var bounds := _handler._get_visual_aabb(root)
+	root.free()
+	assert_eq(bounds.position, Vector3(3, -1, -1))
+	assert_eq(bounds.size, Vector3(8, 9, 12))
+
+
+func test_geometry_bounds_follow_effective_viewport_world() -> void:
+	var root := Node3D.new()
+	EditorInterface.get_base_control().get_tree().root.add_child(root)
+	var world := root.get_world_3d()
+	var shared_viewport := SubViewport.new()
+	root.add_child(shared_viewport)
+	var shared_mesh := MeshInstance3D.new()
+	shared_mesh.mesh = BoxMesh.new()
+	shared_mesh.mesh.size = Vector3(2, 2, 2)
+	shared_mesh.position = Vector3(4, 2, 6)
+	shared_viewport.add_child(shared_mesh)
+	var isolated_viewport := SubViewport.new()
+	isolated_viewport.own_world_3d = true
+	root.add_child(isolated_viewport)
+	var isolated_mesh := MeshInstance3D.new()
+	isolated_mesh.mesh = BoxMesh.new()
+	isolated_mesh.position = Vector3(1000, 0, 0)
+	isolated_viewport.add_child(isolated_mesh)
+	var rejoined_viewport := SubViewport.new()
+	rejoined_viewport.world_3d = world
+	isolated_viewport.add_child(rejoined_viewport)
+	var rejoined_mesh := MeshInstance3D.new()
+	rejoined_mesh.mesh = shared_mesh.mesh
+	rejoined_mesh.position = Vector3(-2, 6, 1)
+	rejoined_viewport.add_child(rejoined_mesh)
+	assert_eq(shared_mesh.get_world_3d(), world, "Default SubViewport inherits the target world")
+	assert_ne(isolated_mesh.get_world_3d(), world, "Own-world SubViewport isolates its geometry")
+	assert_eq(rejoined_mesh.get_world_3d(), world, "Nested viewport can explicitly reuse the target world")
+	var bounds := _handler._get_visual_aabb(root)
+	root.free()
+	assert_eq(bounds.position, Vector3(-3, 1, 0))
+	assert_eq(bounds.size, Vector3(8, 6, 7))
 
 
 func test_issue1170_helper_only_target_keeps_its_visual_bounds() -> void:
@@ -2925,6 +3632,158 @@ func test_debugger_plugin_log_batch_preserves_details() -> void:
 	assert_eq(entries[1].details.code, "WARN")
 
 
+# ----- McpDebuggerPlugin: the mcp channel follows the bound session (#1318) -----
+
+func test_debugger_plugin_second_attach_keeps_the_live_game() -> void:
+	var game_buf := McpGameLogBuffer.new()
+	var plugin := StubSessionPlugin.new(null, game_buf)
+	plugin.begin_game_run()
+	plugin.active_sessions.append(11)
+	plugin._setup_session(11)
+	plugin._capture("mcp:hello", [], 11)
+	assert_eq(plugin.get_game_status().status, "live")
+
+	plugin._setup_session(22)
+	plugin.active_sessions.append(22)
+	assert_eq(plugin.get_game_status().status, "live", "another attach must not interrupt readiness")
+	plugin._capture("mcp:hello", [], 22)
+	plugin._capture("mcp:log_batch", [[["info", "second game"]]], 22)
+	plugin._capture("mcp:log_batch", [[["info", "original game"]]], 11)
+	var entries := game_buf.get_range(0, 10)
+	assert_eq(entries.size(), 1)
+	if entries.size() == 1:
+		assert_eq(entries[0].text, "original game")
+
+
+func test_debugger_plugin_stop_play_binds_the_new_game() -> void:
+	var game_buf := McpGameLogBuffer.new()
+	var plugin := StubSessionPlugin.new(null, game_buf)
+	plugin.active_sessions.append(11)
+	plugin._setup_session(11)
+	plugin.note_editor_play_started()
+	plugin._capture("mcp:hello", [], 11)
+	assert_eq(plugin.get_game_status().status, "live")
+
+	plugin.active_sessions.erase(11)
+	plugin._on_debugger_session_stopped(11)
+	assert_eq(plugin.get_game_status().status, "stopped")
+
+	plugin._setup_session(22)
+	plugin.active_sessions.append(22)
+	plugin.note_editor_play_started()
+	plugin._capture("mcp:hello", [], 11)
+	assert_eq(plugin.get_game_status().status, "launching", "the old game cannot ready the new run")
+	plugin._capture("mcp:hello", [], 22)
+	assert_eq(plugin.get_game_status().status, "live")
+	plugin._capture("mcp:log_batch", [[["info", "new game"]]], 22)
+	var entries := game_buf.get_range(0, 10)
+	assert_eq(entries.size(), 1)
+	if entries.size() == 1:
+		assert_eq(entries[0].text, "new game")
+
+
+func test_debugger_plugin_drops_log_batch_from_a_foreign_session() -> void:
+	var game_buf := McpGameLogBuffer.new()
+	var plugin := McpDebuggerPlugin.new(null, game_buf)
+	plugin._game_session_id = 3
+	assert_true(plugin._capture("mcp:log_batch", [[["info", "from another game"]]], 4),
+		"a foreign log batch is still consumed off the debugger wire")
+	assert_eq(game_buf.total_count(), 0,
+		"a log batch from another debugger session must not reach the game log")
+	plugin._capture("mcp:log_batch", [[["info", "from the bound game"]]], 3)
+	assert_eq(game_buf.total_count(), 1, "the bound game's log batch is kept")
+	assert_eq(game_buf.get_range(0, 10)[0].text, "from the bound game")
+
+
+func test_debugger_plugin_foreign_session_cannot_settle_a_pending_reply() -> void:
+	var log_buf := McpLogBuffer.new()
+	var plugin := McpDebuggerPlugin.new(log_buf)
+	_mark_game_live(plugin)
+	plugin._game_session_id = 3
+	var conn := _StubConnection.new()
+	var replies := {
+		"rid-eval": ["mcp:eval_response", ["rid-eval", "42"]],
+		"rid-eval-err": ["mcp:eval_error", ["rid-eval-err", "boom"]],
+		"rid-shot": ["mcp:screenshot_response", ["rid-shot", "AAAA", 1, 1, 1, 1]],
+		"rid-shot-err": ["mcp:screenshot_error", ["rid-shot-err", "boom"]],
+	}
+	for rid: String in replies:
+		plugin._pending[rid] = {"kind": "eval" if rid.begins_with("rid-eval") else "", "connection": conn}
+	for rid: String in replies:
+		var reply: Array = replies[rid]
+		assert_true(plugin._capture(reply[0], reply[1], 4), "%s from a foreign session is consumed" % reply[0])
+		assert_true(plugin._pending.has(rid), "%s from a foreign session must not settle %s" % [reply[0], rid])
+	assert_eq(conn.captured.size(), 0, "no reply may reach the client from a foreign session")
+	assert_contains(str(log_buf.get_recent(10)), "ignored mcp:eval_response from debugger session 4 (bound 3)")
+
+	for rid: String in replies:
+		var reply: Array = replies[rid]
+		plugin._capture(reply[0], reply[1], 3)
+		assert_false(plugin._pending.has(rid), "%s from the bound session settles %s" % [reply[0], rid])
+	assert_eq(conn.captured.size(), replies.size(), "each request gets the bound game's reply")
+	assert_eq(conn.captured[0].payload.data.result, 42)
+	conn.free()
+
+
+func test_debugger_plugin_reply_settles_from_the_session_it_was_sent_to() -> void:
+	## #1318 review: a request records the session it was sent to. When a
+	## second debugger session attaches and takes the binding, the in-flight
+	## request still settles from its own session, and the new session cannot
+	## settle it.
+	var plugin := McpDebuggerPlugin.new(McpLogBuffer.new())
+	_mark_game_live(plugin)
+	var conn := _StubConnection.new()
+	plugin._pending["rid-moved"] = {"kind": "eval", "connection": conn, "session_id": 3}
+	plugin._game_session_id = 5
+	assert_true(plugin._capture("mcp:eval_response", ["rid-moved", "1"], 5))
+	assert_true(plugin._pending.has("rid-moved"), "the newly bound session cannot settle another session's request")
+	plugin._capture("mcp:eval_response", ["rid-moved", "7"], 3)
+	assert_false(plugin._pending.has("rid-moved"), "the request settles from the session it was sent to")
+	assert_eq(conn.captured.size(), 1)
+	if conn.captured.size() == 1:
+		assert_eq(conn.captured[0].payload.data.result, 7)
+	conn.free()
+
+
+func test_debugger_plugin_unbound_run_still_accepts_any_session() -> void:
+	## Before a game is bound there is nothing to compare against: the first
+	## attach and held beacons (#891) depend on accepting the first session.
+	var game_buf := McpGameLogBuffer.new()
+	var plugin := StubSessionPlugin.new(null, game_buf)
+	plugin.begin_game_run()
+	assert_eq(plugin._game_session_id, -1, "precondition: a spawned run starts unbound")
+	plugin._capture("mcp:log_batch", [[["info", "boot"]]], 2)
+	assert_eq(game_buf.total_count(), 1, "an unbound run keeps the first game's output")
+	plugin._capture("mcp:hello", [], 2)
+	assert_true(plugin.is_game_capture_ready(), "the first hello still binds and readies the run")
+	assert_eq(plugin._game_session_id, 2)
+
+
+func test_debugger_plugin_requests_target_only_the_bound_session() -> void:
+	## Requests go to get_session(_game_session_id), never to whichever
+	## session happens to be active first. With the bound session gone the
+	## request fails instead of reaching another game.
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree == null:
+		skip("No SceneTree available")
+		return
+	var plugin := McpDebuggerPlugin.new()
+	_mark_game_live(plugin)
+	assert_eq(plugin._game_session(), null, "an unbound plugin has no game session")
+	plugin._game_session_id = 4096
+	assert_eq(plugin._game_session(), null, "a bound id with no debugger session resolves to nothing")
+	var conn := _StubConnection.new()
+	plugin._send_eval(tree, "return 1", "rid-bound-gone", conn, 10.0)
+	assert_false(plugin._pending.has("rid-bound-gone"), "no request is armed without the bound session")
+	assert_eq(conn.captured.size(), 1, "exactly one deferred reply")
+	assert_eq(conn.captured[0].payload.error.code, ErrorCodes.EVAL_GAME_NOT_READY)
+	plugin._send_take_screenshot(tree, "rid-shot-gone", 640, conn, 8.0)
+	assert_false(plugin._pending.has("rid-shot-gone"), "no screenshot is armed without the bound session")
+	assert_eq(conn.captured.size(), 2)
+	assert_contains(conn.captured[1].payload.error.message, "No active debugger session")
+	conn.free()
+
+
 func test_debugger_plugin_begin_game_run_rotates_run_id() -> void:
 	var game_buf := McpGameLogBuffer.new()
 	game_buf.append("info", "stale from previous run")
@@ -3554,3 +4413,174 @@ func test_game_eval_silently_drops_unknown_eval_error() -> void:
 	var plugin := McpDebuggerPlugin.new()
 	plugin._on_eval_error(["unknown-id", "some error"])
 	assert_true(true, "No crash when replying to unknown eval request_id")
+
+
+class Viewport2DReadbackStub extends EditorHandler:
+	var next_image: Image
+	var transforms: Array[Transform2D] = []
+	var update_modes: Array[SubViewport.UpdateMode] = []
+
+	func _read_viewport_2d_image(viewport: SubViewport) -> Image:
+		transforms.append(viewport.global_canvas_transform)
+		update_modes.append(viewport.render_target_update_mode)
+		return next_image
+
+
+func test_screenshot_viewport_2d_fits_all_four_corners_in_physical_pixels() -> void:
+	var rect := Rect2(-19, 7, 45, 120)
+	var to_canvas := Transform2D(0.7, Vector2(-1.8, 0.65), -0.2, Vector2(2400, -650))
+	var stretch := Transform2D(Vector2(1.85, 0), Vector2(0, 0.75), Vector2(14, -27))
+	var texture_size := Vector2(1072, 630)
+	for follow_scale: float in [1.0, 1.75]:
+		var fitted: Variant = EditorHandler._fit_viewport_2d_rect(rect, to_canvas, stretch, texture_size, follow_scale)
+		assert_true(fitted is Transform2D, "Finite rotated/skewed/reflected bounds can be framed")
+		if not fitted is Transform2D:
+			continue
+		var canvas_to_pixels: Transform2D = stretch * fitted * to_canvas
+		var viewport_center := texture_size / 2.0
+		var corners := PackedVector2Array([
+			rect.position, Vector2(rect.end.x, rect.position.y),
+			Vector2(rect.position.x, rect.end.y), rect.end,
+		])
+		var minimum := Vector2.INF
+		var maximum := -Vector2.INF
+		for corner in corners:
+			var physical := viewport_center + (canvas_to_pixels * corner - viewport_center) * follow_scale
+			minimum = minimum.min(physical)
+			maximum = maximum.max(physical)
+		assert_true(((minimum + maximum) / 2.0).is_equal_approx(viewport_center), "Physical bounds center in both axes")
+		var fraction := (maximum - minimum) / texture_size
+		assert_true(is_equal_approx(maxf(fraction.x, fraction.y), 0.8), "The limiting physical axis fills 80%")
+		assert_true(is_equal_approx(fitted.x.x, fitted.y.y), "Framing keeps uniform canvas zoom")
+	var singular := Transform2D(Vector2(1, 1), Vector2(2, 2), Vector2.ZERO)
+	assert_eq(EditorHandler._fit_viewport_2d_rect(rect, singular, stretch, texture_size), null)
+	assert_eq(EditorHandler._fit_viewport_2d_rect(Rect2(), to_canvas, stretch, texture_size), null)
+	assert_eq(EditorHandler._fit_viewport_2d_rect(rect, to_canvas, stretch, Vector2.ZERO), null)
+	assert_eq(EditorHandler._fit_viewport_2d_rect(rect, Transform2D(0.0, Vector2.INF), stretch, texture_size), null)
+
+
+func test_screenshot_viewport_2d_restores_canvas_and_redraws_on_empty_image() -> void:
+	var root := EditorInterface.get_edited_scene_root()
+	var viewport := EditorInterface.get_editor_viewport_2d()
+	assert_true(root != null and viewport != null and root.get_viewport() == viewport)
+	if root == null or viewport == null or root.get_viewport() != viewport:
+		return
+	var layer := CanvasLayer.new()
+	layer.name = "Screenshot2DLayer"
+	layer.transform = Transform2D(0.4, Vector2(1.2, 1.7), 0.0, Vector2(4000, -3600))
+	root.add_child(layer, true)
+	track(layer)
+	var rect := ColorRect.new()
+	rect.name = "Target"
+	rect.size = Vector2(128, 76)
+	rect.position = Vector2(42, 18)
+	rect.rotation = -0.6
+	layer.add_child(rect)
+	var expected_path := McpScenePath.from_node(rect, root)
+	var shorthand_path := String(root.get_path_to(rect))
+	var handler := Viewport2DReadbackStub.new(McpLogBuffer.new())
+	handler.next_image = Image.create_empty(8, 4, false, Image.FORMAT_RGBA8)
+
+	var original_transform := viewport.global_canvas_transform
+	var original_update := viewport.render_target_update_mode
+	var before := Transform2D(0.25, Vector2(0.23, 0.56), 0.1, Vector2(24, 61))
+	viewport.global_canvas_transform = before
+	viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	var draws: Array[Transform2D] = []
+	var observe_draw := func() -> void: draws.append(viewport.global_canvas_transform)
+	RenderingServer.frame_pre_draw.connect(observe_draw)
+
+	var current := handler.take_screenshot({"source": "viewport_2d"})
+	var framed := handler.take_screenshot({"source": "viewport_2d", "view_target": shorthand_path})
+	var after_success := viewport.global_canvas_transform
+	var success_update := viewport.render_target_update_mode
+	handler.next_image = null
+	var missing := handler.take_screenshot({"source": "viewport_2d", "view_target": expected_path})
+	var after_null := viewport.global_canvas_transform
+	var null_update := viewport.render_target_update_mode
+	handler.next_image = Image.new()
+	var empty := handler.take_screenshot({"source": "viewport_2d", "view_target": expected_path})
+	var after_empty := viewport.global_canvas_transform
+	var empty_update := viewport.render_target_update_mode
+
+	RenderingServer.frame_pre_draw.disconnect(observe_draw)
+	viewport.global_canvas_transform = original_transform
+	viewport.render_target_update_mode = original_update
+	RenderingServer.force_draw(false)
+
+	assert_eq(current.get("data", {}).get("width"), 8)
+	assert_false(current.get("data", {}).has("view_target"))
+	assert_eq(framed.get("data", {}).get("view_target"), expected_path)
+	assert_eq(framed.get("data", {}).get("view_target_count"), 1)
+	assert_is_error(missing, ErrorCodes.EDITOR_NOT_READY)
+	assert_is_error(empty, ErrorCodes.EDITOR_NOT_READY)
+	if missing.has("error") and empty.has("error"):
+		assert_eq(missing.error.data.sub_code, ErrorCodes.SUB_EDITOR_VIEWPORT_EMPTY)
+		assert_eq(empty.error.data.sub_code, ErrorCodes.SUB_EDITOR_VIEWPORT_EMPTY)
+	assert_eq(after_success, before)
+	assert_eq(after_null, before)
+	assert_eq(after_empty, before)
+	assert_eq(success_update, SubViewport.UPDATE_DISABLED)
+	assert_eq(null_update, SubViewport.UPDATE_DISABLED)
+	assert_eq(empty_update, SubViewport.UPDATE_DISABLED)
+	assert_eq(handler.update_modes, [SubViewport.UPDATE_DISABLED, SubViewport.UPDATE_ALWAYS,
+		SubViewport.UPDATE_ALWAYS, SubViewport.UPDATE_ALWAYS])
+	assert_eq(handler.transforms.size(), 4)
+	if handler.transforms.size() == 4:
+		assert_ne(handler.transforms[1], before)
+		assert_eq(draws, [before, handler.transforms[1], before, handler.transforms[2], before, handler.transforms[3], before],
+			"Every framed draw restores the prior view with a second draw")
+
+
+func test_screenshot_viewport_2d_refuses_invalid_targets_without_drawing() -> void:
+	var root := EditorInterface.get_edited_scene_root()
+	assert_true(root != null)
+	if root == null:
+		return
+	var fixture := Node.new()
+	fixture.name = "Screenshot2DRefusals"
+	root.add_child(fixture, true)
+	track(fixture)
+	var nested := SubViewport.new()
+	nested.name = "Nested"
+	fixture.add_child(nested)
+	var nested_rect := ColorRect.new()
+	nested_rect.size = Vector2(32, 32)
+	nested.add_child(nested_rect, true)
+	var layer := CanvasLayer.new()
+	layer.name = "Redirected"
+	layer.custom_viewport = nested
+	fixture.add_child(layer)
+	var redirected_rect := ColorRect.new()
+	redirected_rect.size = Vector2(32, 32)
+	layer.add_child(redirected_rect, true)
+	var hidden := ColorRect.new()
+	hidden.hide()
+	hidden.size = Vector2(32, 32)
+	fixture.add_child(hidden, true)
+	var empty := ColorRect.new()
+	fixture.add_child(empty, true)
+	var sprite := Sprite2D.new()
+	fixture.add_child(sprite, true)
+
+	var handler := Viewport2DReadbackStub.new(McpLogBuffer.new())
+	var cases := [
+		["bad,other", ErrorCodes.VALUE_OUT_OF_RANGE, "exactly one"],
+		["..", ErrorCodes.NODE_NOT_FOUND, "edited scene"],
+		["/Invalid/Target", ErrorCodes.NODE_NOT_FOUND, "not found"],
+		[McpScenePath.from_node(fixture, root), ErrorCodes.WRONG_TYPE, "must be a Control"],
+		[McpScenePath.from_node(sprite, root), ErrorCodes.WRONG_TYPE, "with a texture"],
+		[McpScenePath.from_node(hidden, root), ErrorCodes.VALUE_OUT_OF_RANGE, "hidden"],
+		[McpScenePath.from_node(empty, root), ErrorCodes.VALUE_OUT_OF_RANGE, "finite nondegenerate"],
+		[McpScenePath.from_node(nested_rect, root), ErrorCodes.VALUE_OUT_OF_RANGE, "different render viewport"],
+		[McpScenePath.from_node(redirected_rect, root), ErrorCodes.VALUE_OUT_OF_RANGE, "different render viewport"],
+	]
+	for spec in cases:
+		var result := handler.take_screenshot({"source": "viewport_2d", "view_target": spec[0]})
+		assert_is_error(result, spec[1])
+		if result.has("error"):
+			assert_contains(result.error.message, spec[2])
+	for field in ["coverage", "elevation", "azimuth", "fov"]:
+		var invalid := handler.take_screenshot({"source": "viewport_2d", field: true if field == "coverage" else 20.0})
+		assert_is_error(invalid, ErrorCodes.INVALID_PARAMS)
+	assert_eq(handler.transforms.size(), 0)

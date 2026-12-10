@@ -20,6 +20,80 @@ func suite_setup(ctx: Dictionary) -> void:
 	_handler = ResourceHandler.new(_undo_redo)
 
 
+func test_mesh_surface_formats_pages_native_channels() -> void:
+	var mesh := ArrayMesh.new()
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	var points := PackedVector3Array()
+	points.resize(65536)
+	arrays[Mesh.ARRAY_VERTEX] = points
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_POINTS, arrays)
+	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array([Vector3.ZERO, Vector3.RIGHT, Vector3.UP])
+	arrays[Mesh.ARRAY_TEX_UV2] = PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.UP])
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var instance := MeshInstance3D.new()
+	instance.name = "SurfaceFormatsProbe"
+	instance.mesh = mesh
+	var root := EditorInterface.get_edited_scene_root()
+	root.add_child(instance)
+	var params := {"node_path": McpScenePath.from_node(instance, root), "limit": 1.0}
+	var first := _handler.mesh_surface_formats(params)
+	assert_has_key(first, "data")
+	assert_eq(first.data.surface_count, 2)
+	assert_eq(first.data.next_offset, 1)
+	assert_eq(first.data.surfaces.size(), 1)
+	assert_eq(first.data.surfaces[0].primitive, Mesh.PRIMITIVE_POINTS)
+	assert_eq(first.data.surfaces[0].channels, ["vertex"])
+	params.offset = 1
+	var second := _handler.mesh_surface_formats(params)
+	assert_eq(second.data.next_offset, null)
+	assert_eq(second.data.surfaces[0].index, 1)
+	assert_eq(second.data.surfaces[0].format, mesh.surface_get_format(1))
+	assert_eq(second.data.surfaces[0].channels, ["vertex", "uv2"])
+	params.offset = 100
+	assert_eq(_handler.mesh_surface_formats(params).data.surfaces, [])
+	instance.mesh = BoxMesh.new()
+	assert_is_error(_handler.mesh_surface_formats(params), ErrorCodes.WRONG_TYPE)
+	instance.free()
+
+
+func test_mesh_surface_formats_refuses_invalid_page_and_scene() -> void:
+	var params := {"node_path": "/Main/World/Ground"}
+	for limit in [0, 33, -1]:
+		params.limit = limit
+		assert_is_error(_handler.mesh_surface_formats(params), ErrorCodes.VALUE_OUT_OF_RANGE)
+	params.limit = 2.5
+	assert_is_error(_handler.mesh_surface_formats(params), ErrorCodes.WRONG_TYPE)
+	params.limit = 32
+	params.scene_file = "res://other_scene.tscn"
+	assert_is_error(_handler.mesh_surface_formats(params), ErrorCodes.EDITED_SCENE_MISMATCH)
+
+
+func test_mesh_surface_formats_refuses_nodes_outside_the_edited_scene() -> void:
+	## #1319: the node lookup falls back to get_node_or_null, which accepts
+	## `/root/...` and `..`, so editor-internal meshes outside the scene could
+	## be read. Like material_inspect_surfaces, refuse them as NODE_NOT_FOUND.
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		skip("No scene open")
+		return
+	var mesh := ArrayMesh.new()
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array([Vector3.ZERO, Vector3.RIGHT, Vector3.UP])
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var outside := track(MeshInstance3D.new()) as MeshInstance3D
+	outside.name = "_McpSurfaceFormatsOutside"
+	outside.mesh = mesh
+	root.get_tree().root.add_child(outside)
+	var outside_path := String(outside.get_path())
+	for path in [outside_path, String(root.get_path_to(outside))]:
+		assert_eq(root.get_node_or_null(path), outside, "Outside path resolves in the live tree: %s" % path)
+		var result := _handler.mesh_surface_formats({"node_path": path})
+		assert_is_error(result, ErrorCodes.NODE_NOT_FOUND)
+		assert_false(result.has("data"), "no surface formats may come back for %s" % path)
+
+
 # ----- search_resources -----
 
 func test_search_resources_missing_filters() -> void:

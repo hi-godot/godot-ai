@@ -214,7 +214,7 @@ def test_cutoff_qualification_has_pinned_uv_and_retains_build_resolution():
             step for step in job["steps"] if step.get("uses", "").startswith("astral-sh/setup-uv@")
         ]
         assert len(setup) == 1
-        assert setup[0]["uses"] == "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78"
+        assert setup[0]["uses"] == "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d"
         assert setup[0]["with"]["version"] == "0.13.5"
         assert "python-version" not in setup[0]["with"]
     uploads = [

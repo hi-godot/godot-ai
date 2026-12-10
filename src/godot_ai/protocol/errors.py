@@ -31,9 +31,12 @@ class ErrorCode(StrEnum):
     INTERNAL_ERROR = "INTERNAL_ERROR"
     DEFERRED_TIMEOUT = "DEFERRED_TIMEOUT"
     # #1120: filesystem mutation discovery failed before any disk effect
-    # (deadline/cancellation, entry/byte limits, or unreadable owner metadata).
-    # Kept separate from INVALID_PARAMS so callers can distinguish an
-    # environmental discovery failure from a bad filesystem_manage request.
+    # (deadline/cancellation, entry/byte limits, unreadable owner metadata, a
+    # linked entry in the project walk, entries changing mid-discovery, or a
+    # UID the cache does not resolve). Kept separate from INVALID_PARAMS so
+    # callers can distinguish an environmental discovery failure from a bad
+    # filesystem_manage request. ``error.data.sub_code`` carries a
+    # FilesystemDiscoverySubCode naming the refusal path.
     FILESYSTEM_DISCOVERY_FAILED = "FILESYSTEM_DISCOVERY_FAILED"
     # A test run aborted at its between-test ceiling before finishing;
     # error.data carries the partial summary and get_test_results keeps the
@@ -112,6 +115,99 @@ class EditorNotReadySubCode(StrEnum):
     # command arrived while a synchronous test run held the editor main
     # thread and was rejected (retryable) instead of buffered.
     EDITOR_TEST_RUNNING = "EDITOR_TEST_RUNNING"
+
+
+class FilesystemDiscoverySubCode(StrEnum):
+    """#1120: sub-codes carried in ``error.data.sub_code`` on
+    FILESYSTEM_DISCOVERY_FAILED errors.
+
+    Never emitted as a top-level ``error.code``. Each value names one refusal
+    path in ``handlers/filesystem_mutation.gd`` and carries no path, name or
+    size, so telemetry can count them. Keep in sync with the
+    ``DISCOVERY_SUB_*`` constants in utils/error_codes.gd — enforced by
+    tests/unit/test_filesystem_discovery_sub_codes.py.
+    """
+
+    DISCOVERY_EXPIRED = "DISCOVERY_EXPIRED"
+    # Local to the plugin job: a cancelled job's result is never delivered,
+    # so this value does not reach callers or telemetry.
+    DISCOVERY_CANCELLED = "DISCOVERY_CANCELLED"
+    DISCOVERY_ENTRY_LIMIT = "DISCOVERY_ENTRY_LIMIT"
+    DISCOVERY_BYTE_LIMIT = "DISCOVERY_BYTE_LIMIT"
+    DISCOVERY_OWNER_TOO_LARGE = "DISCOVERY_OWNER_TOO_LARGE"
+    DISCOVERY_DIRECTORY_UNREADABLE = "DISCOVERY_DIRECTORY_UNREADABLE"
+    DISCOVERY_OWNER_UNREADABLE = "DISCOVERY_OWNER_UNREADABLE"
+    DISCOVERY_BINARY_UNREADABLE = "DISCOVERY_BINARY_UNREADABLE"
+    DISCOVERY_LINKED_ENTRY = "DISCOVERY_LINKED_ENTRY"
+    DISCOVERY_CHANGED = "DISCOVERY_CHANGED"
+    DISCOVERY_UID_UNRESOLVED = "DISCOVERY_UID_UNRESOLVED"
+    DISCOVERY_UID_UNKNOWN = "DISCOVERY_UID_UNKNOWN"
+
+
+class GameNotReadySubCode(StrEnum):
+    """Sub-codes carried in ``error.data.sub_code`` on EVAL_GAME_NOT_READY.
+
+    The top-level code stays EVAL_GAME_NOT_READY. Each sub-code names the
+    game state that stopped a game-side request, so telemetry can separate a
+    game parked at a debugger break from one that stopped, is still starting,
+    or has a stalled main loop. Keep in sync with
+    utils/error_codes.gd GAME_NOT_READY_SUB_* — enforced by
+    tests/unit/test_game_not_ready_sub_codes.py.
+    """
+
+    GAME_NOT_READY_NO_RUN = "GAME_NOT_READY_NO_RUN"
+    GAME_NOT_READY_RUN_ENDED = "GAME_NOT_READY_RUN_ENDED"
+    GAME_NOT_READY_RUN_CHANGED = "GAME_NOT_READY_RUN_CHANGED"
+    GAME_NOT_READY_SESSION_GONE = "GAME_NOT_READY_SESSION_GONE"
+    GAME_NOT_READY_LAUNCHING = "GAME_NOT_READY_LAUNCHING"
+    GAME_NOT_READY_NOT_LIVE = "GAME_NOT_READY_NOT_LIVE"
+    GAME_NOT_READY_BREAK = "GAME_NOT_READY_BREAK"
+    GAME_NOT_READY_NO_HELPER = "GAME_NOT_READY_NO_HELPER"
+    GAME_NOT_READY_LIVENESS_TIMEOUT = "GAME_NOT_READY_LIVENESS_TIMEOUT"
+    GAME_NOT_READY_LOOP_STALLED = "GAME_NOT_READY_LOOP_STALLED"
+
+
+class FilesystemMutationSubCode(StrEnum):
+    """#1120: sub-codes carried in ``error.data.sub_code`` on the INVALID_PARAMS
+    refusals of ``filesystem_manage`` move/rename/remove.
+
+    The top-level code stays INVALID_PARAMS so failure history compares across
+    versions; the sub-code names which refusal path in
+    ``handlers/filesystem_mutation.gd`` fired. No value carries a path, name or
+    size, so telemetry can count them, for ``filesystem_manage`` only. The
+    ``MUTATION_PATH_REWRITE_*`` values all mean "Move requires dependency path
+    rewrites" and name the kind of the first literal-path reference that
+    blocked the move. Keep in sync with the ``MUTATION_SUB_*`` constants in
+    utils/error_codes.gd — enforced by
+    tests/unit/test_filesystem_mutation_sub_codes.py.
+    """
+
+    MUTATION_DIRECT_CALL_REQUIRED = "MUTATION_DIRECT_CALL_REQUIRED"
+    MUTATION_BUSY = "MUTATION_BUSY"
+    MUTATION_PROTECTED_PATH = "MUTATION_PROTECTED_PATH"
+    MUTATION_SIDECAR_PATH = "MUTATION_SIDECAR_PATH"
+    MUTATION_INVALID_NEW_NAME = "MUTATION_INVALID_NEW_NAME"
+    MUTATION_SELF_OR_SUBTREE = "MUTATION_SELF_OR_SUBTREE"
+    MUTATION_DESTINATION_PARENT_MISSING = "MUTATION_DESTINATION_PARENT_MISSING"
+    MUTATION_PERMANENT_DIRECTORY_UNSUPPORTED = "MUTATION_PERMANENT_DIRECTORY_UNSUPPORTED"
+    MUTATION_LINKED_PATH = "MUTATION_LINKED_PATH"
+    MUTATION_LINK_INSPECTION_UNAVAILABLE = "MUTATION_LINK_INSPECTION_UNAVAILABLE"
+    MUTATION_SOURCE_EXCLUDED = "MUTATION_SOURCE_EXCLUDED"
+    MUTATION_TARGET_LIMIT = "MUTATION_TARGET_LIMIT"
+    MUTATION_STILL_REFERENCED = "MUTATION_STILL_REFERENCED"
+    MUTATION_PATH_REWRITE_EXT_RESOURCE = "MUTATION_PATH_REWRITE_EXT_RESOURCE"
+    MUTATION_PATH_REWRITE_RESOURCE_STRING = "MUTATION_PATH_REWRITE_RESOURCE_STRING"
+    MUTATION_PATH_REWRITE_SCRIPT_LITERAL = "MUTATION_PATH_REWRITE_SCRIPT_LITERAL"
+    MUTATION_PATH_REWRITE_SHADER_LITERAL = "MUTATION_PATH_REWRITE_SHADER_LITERAL"
+    MUTATION_PATH_REWRITE_RELATIVE_LITERAL = "MUTATION_PATH_REWRITE_RELATIVE_LITERAL"
+    MUTATION_PATH_REWRITE_BINARY_RESOURCE = "MUTATION_PATH_REWRITE_BINARY_RESOURCE"
+    MUTATION_PATH_REWRITE_OVERSIZED_BINARY = "MUTATION_PATH_REWRITE_OVERSIZED_BINARY"
+    MUTATION_PATH_REWRITE_UNCLASSIFIED = "MUTATION_PATH_REWRITE_UNCLASSIFIED"
+    MUTATION_DESTINATION_EXISTS = "MUTATION_DESTINATION_EXISTS"
+    MUTATION_PROJECT_SETTING_REFERENCE = "MUTATION_PROJECT_SETTING_REFERENCE"
+    MUTATION_SCENE_OPEN = "MUTATION_SCENE_OPEN"
+    MUTATION_UID_NOT_AUTHORITATIVE = "MUTATION_UID_NOT_AUTHORITATIVE"
+    MUTATION_UID_UNKNOWN = "MUTATION_UID_UNKNOWN"
 
 
 class EditorTransportSubCode(StrEnum):

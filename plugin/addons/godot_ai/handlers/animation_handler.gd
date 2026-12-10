@@ -20,6 +20,7 @@ const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 
 const AnimationPresets := preload("res://addons/godot_ai/handlers/animation_presets.gd")
 const AnimationValues := preload("res://addons/godot_ai/handlers/animation_values.gd")
+const BezierTrack := preload("res://addons/godot_ai/handlers/animation_bezier.gd")
 
 var _undo_redo: EditorUndoRedoManager
 var _presets
@@ -266,12 +267,11 @@ func add_property_track(params: Dictionary) -> Dictionary:
 			"transition": kf.get("transition", "linear"),
 		})
 
+	var authored := Animation.new()
+	_do_add_property_track(authored, track_path, interp_str, coerced_keyframes)
 	_create_scene_pinned_action("MCP: Add property track %s to %s" % [track_path, anim_name])
-	_undo_redo.add_do_method(self, "_do_add_property_track", anim, track_path, interp_str, coerced_keyframes)
-	# Undo locates the track by (path, type) at undo time rather than caching
-	# an index captured at do time. Cached indices go stale if any other track
-	# mutation lands between do and undo (Godot editor, another MCP call, etc.)
-	_undo_redo.add_undo_method(self, "_undo_remove_track_by_path", anim, track_path, Animation.TYPE_VALUE)
+	_undo_redo.add_do_method(authored, "copy_track", 0, anim)
+	_undo_redo.add_undo_method(self, "_undo_remove_authored_value_track", anim, authored)
 	_undo_redo.commit_action()
 
 	return {
@@ -286,10 +286,8 @@ func add_property_track(params: Dictionary) -> Dictionary:
 	}
 
 
-## Insert a pre-coerced track into the animation. Callers must coerce
-## values against the target property before calling this (see
-## AnimationValues.coerce_value_for_track) — this method runs inside the
-## undo do-method path where error propagation isn't possible.
+## Build a native value track from keyframes already validated against the
+## target property. Both authoring operations use this before committing undo.
 func _do_add_property_track(
 	anim: Animation,
 	track_path: String,
@@ -303,6 +301,85 @@ func _do_add_property_track(
 		var t: float = float(kf.get("time", 0.0))
 		var trans: float = AnimationValues.parse_transition(kf.get("transition", "linear"))
 		anim.track_insert_key(idx, t, kf.get("value"), trans)
+
+
+func _undo_remove_authored_value_track(anim: Animation, authored: Animation) -> void:
+	# Track indices can shift, and multiple value tracks may use the same
+	# path. The appended track is the last one matching the authored data.
+	var path := authored.track_get_path(0)
+	var count := authored.track_get_key_count(0)
+	for index in range(anim.get_track_count() - 1, -1, -1):
+		if anim.track_get_type(index) != Animation.TYPE_VALUE \
+				or anim.track_get_path(index) != path \
+				or anim.track_get_key_count(index) != count \
+				or anim.track_get_interpolation_type(index) != authored.track_get_interpolation_type(0) \
+				or anim.value_track_get_update_mode(index) != authored.value_track_get_update_mode(0) \
+				or anim.track_is_imported(index) != authored.track_is_imported(0) \
+				or anim.track_is_enabled(index) != authored.track_is_enabled(0) \
+				or anim.track_get_interpolation_loop_wrap(index) != authored.track_get_interpolation_loop_wrap(0):
+			continue
+		var matches := true
+		for key in count:
+			if anim.track_get_key_time(index, key) != authored.track_get_key_time(0, key) \
+					or anim.track_get_key_transition(index, key) != authored.track_get_key_transition(0, key) \
+					or anim.track_get_key_value(index, key) != authored.track_get_key_value(0, key):
+				matches = false
+				break
+		if matches:
+			anim.remove_track(index)
+			return
+
+
+# ============================================================================
+# animation_add_bezier_track
+# ============================================================================
+
+func add_bezier_track(params: Dictionary) -> Dictionary:
+	for field in ["player_path", "animation_name", "track_path"]:
+		var value: Variant = params.get(field, "")
+		if not value is String:
+			return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "%s must be a string" % field)
+		if value.is_empty():
+			return ErrorCodes.make(ErrorCodes.MISSING_REQUIRED_PARAM, "Missing required param: %s" % field)
+	var player_path: String = params.player_path
+	var anim_name: String = params.animation_name
+	var track_path: String = params.track_path
+	var resolved := _resolve_player(player_path)
+	if resolved.has("error"):
+		return resolved
+	var player: AnimationPlayer = resolved.player
+	var anim_resolved := _resolve_animation(player, anim_name)
+	if anim_resolved.has("error"):
+		return anim_resolved
+	var anim: Animation = anim_resolved.animation
+	var context := AnimationValues.resolve_track_prop_context(track_path, player)
+	if context.has("error"):
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, context.error)
+	var target_error := BezierTrack.target_error(player, track_path, EditorInterface.get_edited_scene_root())
+	if not target_error.is_empty():
+		return target_error
+	var staged := BezierTrack.stage(NodePath(track_path), params.get("keyframes"))
+	if staged.has("error"):
+		return staged
+	var track: Animation = staged.animation
+	var edit := BezierTrack.new(anim, track, player)
+	if edit.has_target_track():
+		return ErrorCodes.make(ErrorCodes.INVALID_PARAMS,
+			"A Bézier track already targets '%s'" % track_path)
+
+	_create_scene_pinned_action("MCP: Add Bézier track %s to %s" % [track_path, anim_name])
+	_undo_redo.add_do_method(edit, &"apply")
+	_undo_redo.add_undo_method(edit, &"revert")
+	_undo_redo.add_do_reference(edit)
+	_undo_redo.commit_action()
+	return {"data": {
+		"player_path": player_path,
+		"animation_name": anim_name,
+		"track_path": track_path,
+		"track_type": "bezier",
+		"keyframe_count": track.track_get_key_count(0),
+		"undoable": true,
+	}}
 
 
 # ============================================================================
@@ -387,6 +464,140 @@ func _do_add_method_track(anim: Animation, target_path: String, keyframes: Array
 		var method_name: String = str(kf.get("method", ""))
 		var args: Array = kf.get("args", [])
 		anim.track_insert_key(idx, t, {"method": method_name, "args": args})
+
+
+# ============================================================================
+# animation_add_audio_track
+# ============================================================================
+
+func add_audio_track(params: Dictionary) -> Dictionary:
+	var player_path = params.get("player_path", "")
+	var anim_name = params.get("animation_name", "")
+	var target_path = params.get("target_node_path", "")
+	var keyframes = params.get("keyframes", [])
+	if not (player_path is String and anim_name is String and target_path is String):
+		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "player_path, animation_name and target_node_path must be strings")
+	for param: String in ["player_path", "animation_name", "target_node_path"]:
+		if params.get(param, "").is_empty():
+			return ErrorCodes.make(ErrorCodes.MISSING_REQUIRED_PARAM, "Missing required param: %s" % param)
+	var target_node_path := NodePath(target_path)
+	if target_node_path.is_absolute() or target_path.contains(":"):
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
+			"target_node_path must be a relative node path from AnimationPlayer.root_node (got '%s')" % target_path)
+	if not keyframes is Array or keyframes.is_empty():
+		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "keyframes must be a non-empty array")
+
+	var resolved := _resolve_player(player_path)
+	if resolved.has("error"):
+		return resolved
+	var player: AnimationPlayer = resolved.player
+	var scene_root := EditorInterface.get_edited_scene_root()
+	var anim_resolved := _resolve_animation(player, anim_name)
+	if anim_resolved.has("error"):
+		return anim_resolved
+	var anim: Animation = anim_resolved.animation
+	var animation_root := player.get_node_or_null(player.root_node)
+	if McpScenePath.from_node(animation_root, scene_root).is_empty():
+		return ErrorCodes.make(ErrorCodes.NODE_NOT_FOUND,
+			"AnimationPlayer.root_node '%s' at %s must resolve inside the edited scene" % [player.root_node, player_path])
+	var target := animation_root.get_node_or_null(target_node_path)
+	if McpScenePath.from_node(target, scene_root).is_empty():
+		return ErrorCodes.make(ErrorCodes.NODE_NOT_FOUND,
+			"target_node_path '%s' must resolve inside the edited scene relative to AnimationPlayer.root_node" % target_path)
+	if not (target is AudioStreamPlayer or target is AudioStreamPlayer2D or target is AudioStreamPlayer3D):
+		return ErrorCodes.make(ErrorCodes.WRONG_TYPE,
+			"target_node_path '%s' is not an AudioStreamPlayer, AudioStreamPlayer2D or AudioStreamPlayer3D (got %s)" % [target_path, target.get_class()])
+	var track_path := animation_root.get_path_to(target)
+	for i in anim.get_track_count():
+		if anim.track_get_type(i) == Animation.TYPE_AUDIO and animation_root.get_node_or_null(anim.track_get_path(i)) == target:
+			return ErrorCodes.make(ErrorCodes.INVALID_PARAMS,
+				"Animation '%s' already has an audio track for '%s'" % [anim_name, track_path])
+
+	var prepared := _prepare_audio_track(track_path, keyframes)
+	if prepared.has("error"):
+		return prepared
+	if EditorInterface.get_edited_scene_root() != scene_root:
+		return ErrorCodes.make(ErrorCodes.EDITED_SCENE_MISMATCH, "The edited scene changed while loading audio keyframes")
+	var scratch: Animation = prepared.animation
+	_create_scene_pinned_action("MCP: Add audio track %s to %s" % [track_path, anim_name])
+	_undo_redo.add_do_method(scratch, "copy_track", 0, anim)
+	_undo_redo.add_do_reference(scratch)
+	_undo_redo.add_undo_method(self, "_undo_remove_track_by_path", anim, String(track_path), Animation.TYPE_AUDIO)
+	_undo_redo.commit_action()
+	return {"data": {
+		"player_path": player_path,
+		"animation_name": anim_name,
+		"target_node_path": String(track_path),
+		"keyframe_count": scratch.track_get_key_count(0),
+		"undoable": true,
+	}}
+
+
+static func _prepare_audio_track(track_path: NodePath, keyframes: Array) -> Dictionary:
+	var frames: Array[Dictionary] = []
+	var streams := {}
+	var single_precision := not OS.has_feature("double")
+	for i in keyframes.size():
+		var key = keyframes[i]
+		var prefix := "keyframes[%d]" % i
+		if not key is Dictionary:
+			return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "%s must be a dictionary" % prefix)
+		if not key.has("time"):
+			return ErrorCodes.make(ErrorCodes.MISSING_REQUIRED_PARAM, "%s.time is required" % prefix)
+		var frame := {"input_index": i}
+		for field: String in ["time", "start_offset", "end_offset"]:
+			var value = key.get(field, 0.0)
+			if not (value is int or value is float):
+				return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "%s.%s must be a number" % [prefix, field])
+			var number := float(value)
+			if not is_finite(number) or number < 0.0:
+				return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "%s.%s must be finite and nonnegative (got %s)" % [prefix, field, number])
+			# Godot stores offsets and serializes audio key times as real_t.
+			# Build the track at that precision so saving cannot collapse its keys.
+			var stored: float = PackedFloat32Array([number])[0] if single_precision else number
+			if not is_finite(stored) or (number > 0.0 and stored == 0.0):
+				return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "%s.%s is outside Godot's audio track precision (got %s)" % [prefix, field, number])
+			frame[field] = stored
+		var stream_path = key.get("stream_path", "")
+		if not stream_path is String:
+			return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "%s.stream_path must be a string" % prefix)
+		var path_error = McpPathValidator.path_error(stream_path, prefix + ".stream_path")
+		if path_error != null:
+			return path_error
+		if not streams.has(stream_path):
+			if not FileAccess.file_exists(stream_path) or not ResourceLoader.exists(stream_path):
+				return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "%s AudioStream not found: %s" % [prefix, stream_path])
+			# Check the scanned type first: loading runs whatever the file
+			# carries, such as a .tres with a tool script.
+			var file_type := EditorInterface.get_resource_filesystem().get_file_type(stream_path)
+			if file_type.is_empty():
+				return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND,
+					"%s %s is not in the editor's filesystem yet; wait for the scan to finish and retry" % [prefix, stream_path])
+			if not ClassDB.is_parent_class(file_type, "AudioStream"):
+				return ErrorCodes.make(ErrorCodes.WRONG_TYPE,
+					"%s resource at %s is not an AudioStream (got %s)" % [prefix, stream_path, file_type])
+			var stream := ResourceLoader.load(stream_path, "AudioStream")
+			if stream == null:
+				return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "%s could not load AudioStream: %s" % [prefix, stream_path])
+			if not stream is AudioStream:
+				return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "%s resource at %s is not an AudioStream (got %s)" % [prefix, stream_path, stream.get_class()])
+			streams[stream_path] = stream
+		frame["stream"] = streams[stream_path]
+		frames.append(frame)
+
+	# Use the same time order as copy_track. Native insertion can replace an
+	# existing key even for distinct times when they are approximately equal.
+	frames.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.time < b.time)
+	var scratch := Animation.new()
+	var track := scratch.add_track(Animation.TYPE_AUDIO)
+	scratch.track_set_path(track, track_path)
+	for i in frames.size():
+		var frame := frames[i]
+		var inserted := scratch.audio_track_insert_key(track, frame.time, frame.stream, frame.start_offset, frame.end_offset)
+		if inserted < 0 or scratch.track_get_key_count(track) != i + 1:
+			return ErrorCodes.make(ErrorCodes.INVALID_PARAMS,
+				"keyframes[%d].time (%s) collides with another audio key in Godot" % [frame.input_index, frame.time])
+	return {"animation": scratch}
 
 
 # ============================================================================
@@ -571,28 +782,27 @@ func create_simple(params: Dictionary) -> Dictionary:
 	var coerce_root: Node = player_parent if created_player else null
 	var per_track_keyframes: Array = []
 	for spec in tweens:
-		var target: String = str(spec.get("target", ""))
-		var property: String = str(spec.get("property", ""))
-		var track_path: String = target + ":" + property
+		var track_path: String = str(spec.target) + ":" + str(spec.property)
 		var duration: float = float(spec.get("duration", 1.0))
 		var delay: float = float(spec.get("delay", 0.0))
 		var trans_str = spec.get("transition", "linear")
-		var from_result := AnimationValues.coerce_value_for_track(spec.get("from"), track_path, player, coerce_root)
-		if from_result.has("error"):
+		var context := AnimationValues.resolve_track_prop_context(track_path, player, coerce_root)
+		if context.has("error"):
 			if created_player:
 				player.queue_free()
-			return ErrorCodes.make(ErrorCodes.INVALID_PARAMS, "tween '%s': %s" % [track_path, from_result.error])
-		var to_result := AnimationValues.coerce_value_for_track(spec.get("to"), track_path, player, coerce_root)
-		if to_result.has("error"):
-			if created_player:
-				player.queue_free()
-			return ErrorCodes.make(ErrorCodes.INVALID_PARAMS, "tween '%s': %s" % [track_path, to_result.error])
+			return ErrorCodes.make(ErrorCodes.INVALID_PARAMS, "tween '%s': %s" % [track_path, context.error])
+		var resolved_keys: Array = []
+		for edge in ["from", "to"]:
+			var value := AnimationValues.coerce_with_context(spec[edge], context)
+			if value.has("error"):
+				if created_player:
+					player.queue_free()
+				return ErrorCodes.make(ErrorCodes.INVALID_PARAMS, "tween '%s' %s: %s" % [track_path, edge, value.error])
+			var time := delay if edge == "from" else delay + duration
+			resolved_keys.append({"time": time, "value": value.ok, "transition": trans_str})
 		per_track_keyframes.append({
 			"track_path": track_path,
-			"keyframes": [
-				{"time": delay, "value": from_result.ok, "transition": trans_str},
-				{"time": delay + duration, "value": to_result.ok, "transition": trans_str},
-			],
+			"keyframes": resolved_keys,
 		})
 
 	# Build the animation fully in memory before touching the undo stack.

@@ -158,8 +158,24 @@ var _config_path_warning_mutex := Mutex.new()
 ## Path inside the config object where the per-server map lives.
 ## Cursor / Claude Desktop / most others: ["mcpServers"]
 ## VS Code:                                ["servers"]
-## OpenCode:                               ["mcp"]
+## OpenCode:                               ["mcp", "servers"] (V2); V1 used ["mcp"]
 var server_key_path: PackedStringArray = PackedStringArray()
+
+## Optional alternate server-map path for clients whose config shape changed
+## across releases. When `server_key_path_version_min` is set, the strategies
+## probe `server_key_path_version_cli` and write:
+##   - `server_key_path` at/above the minimum version
+##   - `server_key_path_legacy` below it
+## When the installed version cannot be determined, an existing map in the
+## config wins; with no existing map the canonical `server_key_path` is used.
+var server_key_path_legacy: PackedStringArray = PackedStringArray()
+
+## CLI names and arguments used by the optional version gate above. Empty
+## `server_key_path_version_min` disables the gate.
+var server_key_path_version_cli: PackedStringArray = PackedStringArray()
+var server_key_path_version_args: PackedStringArray = PackedStringArray(["--version"])
+var server_key_path_version_min: String = ""
+
 ## Alternative server-map paths accepted by the client, in precedence order
 ## after `server_key_path`. JSON strategy operations select the first non-null
 ## existing path so Configure, status, and Remove agree with the client parser.
@@ -243,9 +259,33 @@ var command_legacy_key_exceptions: Dictionary = {}
 ## user-owned and survive Configure. Currently consumed by the JSON strategy.
 var command_env_legacy_keys: PackedStringArray = PackedStringArray()
 
+## Optional value-preserving migrations for keys in `command_legacy_keys`.
+## Each entry is `{old_key: {"target": new_key, "invert": bool}}`. When the old
+## key is present and the target is not, Configure writes the mapped value
+## before scrubbing the old key. OpenCode maps V1 `enabled: false` to V2
+## `disabled: true`. Only applied to the current (non-legacy) shape.
+var command_legacy_field_migrations: Dictionary = {}
+
+## V1's single integer `timeout` expands to these keys when writing a modern
+## command entry. Empty means the client has no object-form timeout.
+var command_timeout_object_keys: PackedStringArray = PackedStringArray()
+
+## Required fields for command entries, written on every Configure and
+## verified by the default verifier. Unlike `command_initial_fields`, these are
+## not user-mutable state - use them for transport/schema pins such as
+## OpenCode V2's `protocol: "legacy"`.
+var command_extra_fields: Dictionary = {}
+
+## Legacy-shape variants of the command fields above. Strategies select these
+## when the descriptor's version gate says the installed client predates the
+## current config shape. Empty dictionaries/lists mean "none".
+var command_extra_fields_legacy: Dictionary = {}
+var command_legacy_keys_legacy: PackedStringArray = PackedStringArray()
+
 ## Defaults seeded only for a new entry. Reconfigure preserves user values.
 ## Codex uses this for enabled/startup/tool timeout defaults.
 var command_initial_fields: Dictionary = {}
+var command_initial_fields_legacy: Dictionary = {}
 
 ## Declarative documentation of fields owned by the user and timeout fields
 ## supported by this client. Strategies preserve these values and tests pin
@@ -315,6 +355,73 @@ var toml_legacy_section_aliases: PackedStringArray = PackedStringArray()
 ## Lines (without the [header]) emitted under the section, with `{url}`
 ## tokens. Substituted at call time.
 var toml_body_template: PackedStringArray = PackedStringArray()
+
+
+## Whether this descriptor declares a version-gated config shape.
+func has_server_key_version_gate() -> bool:
+	return not server_key_path_legacy.is_empty() and not server_key_path_version_min.is_empty()
+
+
+## Whether the installed client uses the legacy config shape. A known version
+## is authoritative. When the probe fails, an existing map in `root` is the
+## fallback; with neither signal the canonical (current) shape wins.
+func uses_legacy_server_key_path(root: Dictionary = {}, allow_probe: bool = true) -> bool:
+	if not has_server_key_version_gate():
+		return false
+	var version := McpClientVersionGate.version_for(
+		server_key_path_version_cli,
+		server_key_path_version_args,
+		allow_probe,
+	)
+	if not version.is_empty():
+		return not McpClientVersionGate.at_least(version, server_key_path_version_min)
+	if not root.is_empty():
+		var canonical := _dictionary_path_value(root, server_key_path)
+		## A null canonical value is absent; an empty object is a present map.
+		## A direct server definition (OpenCode's V1 server literally named
+		## `servers`) is not the nested map the V2 client reads.
+		if canonical != null and not looks_like_direct_server(canonical):
+			return false
+		if _dictionary_path_value(root, server_key_path_legacy) != null:
+			return true
+	return false
+
+
+func resolved_server_key_path(root: Dictionary = {}, allow_probe: bool = true) -> PackedStringArray:
+	if uses_legacy_server_key_path(root, allow_probe):
+		return server_key_path_legacy
+	return server_key_path
+
+
+static func _dictionary_path_value(root: Dictionary, key_path: PackedStringArray) -> Variant:
+	var current: Variant = root
+	for key in key_path:
+		if not (current is Dictionary) or not current.has(key):
+			return null
+		current = current[key]
+	return current
+
+
+## Mirrors OpenCode's `isDirectServer`: an object carrying a scalar/null
+## `type` or `enabled` member is one server definition, not a server map. The
+## distinction matters because a V1 server can literally be named `servers`,
+## which otherwise looks like the V2 `mcp.servers` envelope.
+static func looks_like_direct_server(value: Variant) -> bool:
+	if not (value is Dictionary):
+		return false
+	var record: Dictionary = value
+	for key in ["type", "enabled"]:
+		if not record.has(key):
+			continue
+		var member: Variant = record[key]
+		if member == null or (not (member is Dictionary) and not (member is Array)):
+			return true
+	## V1 entries written before the launch/shape migration may omit `type`.
+	## `command`/`url` are scalar/array fields of a server, never a map key.
+	var command: Variant = record.get("command")
+	if command is String or command is Array:
+		return true
+	return record.get("url") is String
 
 
 ## Resolved absolute config path for this client on the current OS. Exact-file
@@ -773,6 +880,22 @@ static func launch_values_mention_godot_ai(values: PackedStringArray) -> bool:
 	return false
 
 
+## Whether a stored launcher command matches the expected one, for every
+## strategy that reads `command` back from a config file. Windows accepts `/`
+## and `\` interchangeably and other tooling may rewrite one as the other, so
+## separators are unified there. Elsewhere a backslash is a legal filename
+## character and the comparison is exact. Launch arguments are never
+## normalized. `platform` is injectable so tests cover both rules on any OS.
+static func commands_equal(
+	stored: Variant, expected: Variant, platform: String = OS.get_name()
+) -> bool:
+	if not (stored is String and expected is String):
+		return false
+	if platform != "Windows":
+		return stored == expected
+	return stored.replace("\\", "/") == expected.replace("\\", "/")
+
+
 ## The launch-bearing fields of an entry, one value each, for the check
 ## above. The entry sits under our server name, so the name itself must not
 ## count.
@@ -788,3 +911,173 @@ static func entry_launch_values(entry: Dictionary) -> PackedStringArray:
 		else:
 			values.append(str(value))
 	return values
+
+
+# Environment overrides in our own entry (#1321) -----------------------------
+## Configure keeps every key a user adds to the godot-ai entry, `env` included,
+## and the verifiers deliberately ignore those keys. An entry whose `env`
+## changes which interpreter or packages the launcher resolves, or which
+## certificates, indexes and proxies it trusts, would otherwise read as plain
+## Configured. Status stays CONFIGURED — a fifth status would break the
+## `status_label` consumers, and `_verify_post_state` would turn Configure of
+## such an entry into a failure, since Configure preserves `env` — but every
+## file strategy attaches the matching names as `env_overrides`, which the
+## dock row and the `client_status` tool surface.
+const LAUNCH_ENV_OVERRIDE_NAMES := [
+	"PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE",
+	"PYTHONPLATLIBDIR", "PYTHONEXECUTABLE", "VIRTUAL_ENV", "CONDA_PREFIX", "PATH",
+	"SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+]
+## uv and pip read their index URLs, trusted/insecure hosts, cache and
+## interpreter choices from these prefixes.
+const LAUNCH_ENV_OVERRIDE_PREFIXES := ["UV_", "PIP_"]
+## Reported in place of names when an entry carries `env` in a form the
+## strategy cannot read: unknown contents must not read as "no overrides".
+const UNREADABLE_ENV_OVERRIDE := "env"
+
+
+## Whether `name` is an environment variable that changes interpreter or
+## package resolution or trust. Case-insensitive: Windows environment names
+## are, and a lowercase `https_proxy` is honoured by most tooling.
+static func is_launch_env_override(name: String) -> bool:
+	var upper := unquote_env_name(name).to_upper()
+	if upper.is_empty():
+		return false
+	if LAUNCH_ENV_OVERRIDE_NAMES.has(upper):
+		return true
+	for prefix in LAUNCH_ENV_OVERRIDE_PREFIXES:
+		if upper.begins_with(prefix):
+			return true
+	return false
+
+
+## The override names among `names` (an Array, PackedStringArray, or the keys
+## of a Dictionary), unquoted, de-duplicated and sorted so the status text is
+## stable across refreshes.
+static func launch_env_overrides(names: Variant) -> PackedStringArray:
+	var source: Array = []
+	if names is Dictionary:
+		source = (names as Dictionary).keys()
+	elif names is Array:
+		source = names
+	elif names is PackedStringArray:
+		for packed_name in names:
+			source.append(packed_name)
+	var out := PackedStringArray()
+	for raw in source:
+		var name := unquote_env_name(str(raw))
+		if is_launch_env_override(name) and not out.has(name):
+			out.append(name)
+	out.sort()
+	return out
+
+
+## A key as written in YAML or TOML may be quoted; the variable name is not.
+static func unquote_env_name(raw: String) -> String:
+	var name := raw.strip_edges()
+	if name.length() >= 2:
+		var first := name[0]
+		if (first == "\"" or first == "'") and name.ends_with(first):
+			name = name.substr(1, name.length() - 2)
+	return name
+
+
+## The CONFIGURED details every file strategy returns. `env_overrides` is
+## present only when non-empty, so plain entries keep the exact old shape.
+static func configured_details(env_overrides: PackedStringArray = PackedStringArray()) -> Dictionary:
+	var details := {"status": Status.CONFIGURED, "error_msg": ""}
+	if not env_overrides.is_empty():
+		details["env_overrides"] = env_overrides
+	return details
+
+
+## One-line detail for the dock row: "env overrides: PYTHONPATH, UV_INDEX_URL".
+static func env_overrides_note(env_overrides: PackedStringArray) -> String:
+	if env_overrides.is_empty():
+		return ""
+	return "env overrides: %s" % ", ".join(env_overrides)
+
+
+## Keys of a flow mapping — a TOML inline table (`separator` "=") or a YAML
+## flow map (`separator` ":"). Returns {"ok": false} for anything else, so the
+## caller reports the env as unreadable instead of empty.
+static func flow_mapping_keys(text: String, separator: String) -> Dictionary:
+	var s := text.strip_edges()
+	if s.length() < 2 or not s.begins_with("{") or not s.ends_with("}"):
+		return {"ok": false}
+	var segments: Array[String] = []
+	var segment := ""
+	var quote := ""
+	var escaped := false
+	var depth := 0
+	for i in range(1, s.length() - 1):
+		var c := s[i]
+		if not quote.is_empty():
+			segment += c
+			if quote == "\"" and c == "\\" and not escaped:
+				escaped = true
+				continue
+			if c == quote and not escaped:
+				quote = ""
+			escaped = false
+			continue
+		if c == "\"" or c == "'":
+			quote = c
+		elif c == "{" or c == "[":
+			depth += 1
+		elif c == "}" or c == "]":
+			depth -= 1
+			if depth < 0:
+				return {"ok": false}
+		elif c == "," and depth == 0:
+			segments.append(segment)
+			segment = ""
+			continue
+		segment += c
+	if not quote.is_empty() or depth != 0:
+		return {"ok": false}
+	segments.append(segment)
+	var keys := PackedStringArray()
+	for raw_segment in segments:
+		var part := raw_segment.strip_edges()
+		if part.is_empty():
+			continue
+		var cut := unquoted_index(part, separator)
+		if cut <= 0:
+			return {"ok": false}
+		var raw_key := part.substr(0, cut)
+		if is_escaped_basic_key(raw_key):
+			return {"ok": false}
+		keys.append(unquote_env_name(raw_key))
+	return {"ok": true, "keys": keys}
+
+
+## True for a double-quoted key holding a backslash. TOML basic strings and
+## YAML double-quoted scalars decode escapes (`"PYTHONPATH"` is
+## PYTHONPATH), and these hand-rolled parsers do not decode them, so callers
+## report the env as unreadable instead of guessing the name.
+static func is_escaped_basic_key(raw: String) -> bool:
+	var key := raw.strip_edges()
+	return key.begins_with("\"") and key.contains("\\")
+
+
+## Index of the first `needle` outside quotes in `text`, or -1.
+static func unquoted_index(text: String, needle: String) -> int:
+	var quote := ""
+	var escaped := false
+	for i in range(text.length()):
+		var c := text[i]
+		if not quote.is_empty():
+			if quote == "\"" and c == "\\" and not escaped:
+				escaped = true
+				continue
+			if c == quote and not escaped:
+				quote = ""
+			escaped = false
+			continue
+		if c == "\"" or c == "'":
+			quote = c
+		elif c == needle:
+			return i
+	return -1

@@ -308,10 +308,11 @@ def run_with_reload(
     os.environ[WS_CAPABILITY_ENV] = capabilities.websocket
 
     ## Bind off loopback only when an allowlist is named; the guard (rebuilt
-    ## inside create_app from the same env) still gates every request.
-    from godot_ai.transport.origin_guard import bind_host_for_networks
+    ## inside create_app from the same env) still gates every request. Never
+    ## fall back to fastmcp.settings.host: it honours FASTMCP_HOST (#1316).
+    from godot_ai.transport.origin_guard import http_bind_host
 
-    bind_host = bind_host_for_networks(allow_host_networks) or fastmcp.settings.host
+    bind_host = http_bind_host(allow_host_networks)
 
     src_dir = str(Path(__file__).resolve().parent.parent)
     uvicorn.run(

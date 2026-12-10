@@ -9,7 +9,7 @@ capture within 20s" timeouts.
 | Goal | `source` | Notes |
 |------|----------|-------|
 | Verify a 3D scene framing as the editor camera sees it | `viewport` (the default) | Captures the editor's **3D** viewport — no debugger bridge, no game subprocess. Requires Node3D content in the edited scene; a 2D-only scene (or no scene open) returns `EDITOR_NOT_READY` with a hint. Supports `view_target` reframing; `coverage` / `elevation` / `azimuth` / `fov` only take effect together with `view_target` (without it they are silently ignored). |
-| Verify a 2D scene as the editor shows it | `viewport_2d` | Captures the editor's **2D** viewport at its *current pan/zoom* — whatever is on screen in the 2D view. It has no framing parameters: `view_target`, `coverage`, `elevation`, `azimuth`, and `fov` are rejected with `INVALID_PARAMS`. |
+| Inspect a 2D scene or frame one HUD control or sprite | `viewport_2d` | Captures the editor's **2D** viewport. Omit `view_target` for the current pan and zoom, or supply one visible `Control` or textured `Sprite2D` in the same viewport. Coverage, elevation, azimuth, and FOV are 3D options. |
 | Verify a running game's framebuffer (menus that exist at runtime, gameplay state, particle effects, runtime UI animations) | `game` | Requires the game subprocess + `_mcp_game_helper` autoload + a `project_run`-driven play cycle. |
 | Verify a specific `Camera3D` view without playing | `cinematic` | Renders the edited scene through its active `Camera3D` (no editor gizmos). Prefers a camera marked `current`, else the first `Camera3D` found; `NODE_NOT_FOUND` if the scene has none. |
 
@@ -21,6 +21,72 @@ views, not the surrounding editor chrome.
 **Default to `viewport` for 3D scenes and `viewport_2d` for 2D scenes.**
 `source="game"` is only the right answer when the thing you want to see
 only exists in the *running* game.
+
+## Compare a material with and without scene lighting
+
+Capture the same static mesh twice to see how much lighting contributes
+to its appearance. Each call produces one 3D viewport image and reports the
+requested `render_mode` in its metadata.
+
+```python
+editor_screenshot(source="viewport", view_target="/Level/WestWall", render_mode="normal")
+editor_screenshot(source="viewport", view_target="/Level/WestWall", render_mode="unshaded")
+```
+
+`normal` uses the scene lighting. `unshaded` shows the material without
+lighting. Each capture restores the editor's prior display mode. Omit
+`render_mode` to capture whatever mode is already displayed. Explicit modes
+work with a single current or framed view, including custom framing angles.
+
+## Inspect a room in orthographic projection
+
+Use a top view to check doorway alignment, or a side view to compare platform
+heights. Equal-sized objects appear the same size at different depths.
+
+```python
+editor_screenshot(source="viewport", view_target="/Level/Room", orthographic_view="top")
+editor_screenshot(source="viewport", view_target="/Level/Room", orthographic_view="right")
+editor_screenshot(source="viewport", view_target="/Level/Room", orthographic_view="custom",
+                  elevation=35.264, azimuth=45, render_mode="unshaded")
+```
+
+Each call returns one shot. Choose `top`, `bottom`, `front`, `back`, `left`,
+or `right` for a Godot editor axis view. For `custom`, supply both angles
+in degrees. Elevation ranges from −90 to +90 and azimuth wraps around the
+vertical axis. Supply angles only for `custom`. Omit `fov` and leave
+`coverage=False` for these captures.
+
+The selected targets' combined bounds fit into 80% of the limiting viewport
+dimension. The shot metadata includes the view and `orthographic_size` in
+world units along the camera's locked aspect axis. The next ordinary shot
+uses the editor's original camera. If the 3D viewport is previewing a scene
+camera, exit Camera Preview or Cinematic Preview before requesting an
+orthographic view.
+
+## Compare grid and gizmo overlays
+
+Check a room's floor alignment, then inspect the same room without the grid
+or node gizmos. Both calls use the first 3D editor viewport.
+
+```python
+editor_manage(op="viewport_overlays_get")
+editor_screenshot(source="viewport", view_target="/Level/Room", orthographic_view="top",
+                  show_grid=True, show_gizmos=False)
+editor_screenshot(source="viewport", view_target="/Level/Room", orthographic_view="top",
+                  show_grid=False, show_gizmos=False)
+```
+
+The read returns `show_grid` and `show_gizmos` for this viewport and
+`global_grid_enabled` for the editor-wide **View Grid** switch. Enable the
+editor-wide grid before requesting `show_grid=True`. To capture with it
+disabled, omit `show_grid` or pass `False`.
+
+Each omitted flag uses its viewport setting. Supplying either flag adds
+`viewport_overlays` to the image metadata with the settings used for that
+capture. **View Gizmos** controls node gizmos. Godot has a separate toggle
+for transform handles. Overlay overrides work on single 3D viewport images,
+including normal and unshaded views. Exit Camera Preview or Cinematic
+Preview before overriding overlays.
 
 ## Save a cinematic render at an exact size
 
@@ -50,6 +116,21 @@ metadata and adds `preview_error` instead of an image. Failed file publication
 reports recovery paths in the error data; retain those files until recovery is
 complete. `backup_cleanup_failed` with `backup_path` means the new PNG was saved
 but the previous file's backup could not be removed.
+
+## Inspect an offscreen HUD control
+
+```python
+editor_screenshot(source="viewport_2d", view_target="/Main/HUD/HealthBar")
+```
+
+The shot centers the control and fits its bounds into 80% of the viewport,
+preserving aspect ratio. Nearby artwork and anything covering the control
+appear in the image. The next ordinary capture uses the editor's original
+pan and zoom. The same call works for a textured sprite, including one
+with an offset or a selected sprite-sheet frame.
+
+After creating or editing the target in `batch_execute`, call
+`editor_screenshot` separately so Godot can redraw the target before capture.
 
 ## Recipe: testing a runtime UI option (e.g. main menu)
 

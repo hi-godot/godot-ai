@@ -175,7 +175,7 @@ static func parse_quaternion(value: Variant) -> Variant:
 ## Basis: accepts the canonical serializer shape ({x:{x,y,z}, y:{…}, z:{…}})
 ## and a 3-element array of axis vectors. Each axis goes through
 ## `parse_vector3`, so the component strictness is shared.
-static func parse_basis(value: Variant) -> Variant:
+static func parse_basis(value: Variant, report_range_errors := false) -> Variant:
 	if value is Basis:
 		return value
 	var rows: Array = []
@@ -193,9 +193,9 @@ static func parse_basis(value: Variant) -> Variant:
 		return null
 	var axes: Array = []
 	for row in rows:
-		var axis: Variant = parse_vector3(row)
-		if axis == null or not _is_finite_vector3(axis as Vector3):
-			return null
+		var axis: Variant = _parse_finite_vector3(row, report_range_errors)
+		if not axis is Vector3:
+			return axis
 		axes.append(axis)
 	return Basis(axes[0], axes[1], axes[2])
 
@@ -204,7 +204,8 @@ static func parse_basis(value: Variant) -> Variant:
 ## ({basis:{x,y,z}, origin:{x,y,z}}) and the ergonomic
 ## ({position, rotation_degrees?, scale?}) shape — rotation defaults to zero
 ## and scale to one so a bare position is a valid translation.
-static func parse_transform3d(value: Variant) -> Variant:
+## With report_range_errors, numeric overflow returns ERR_PARAMETER_RANGE_ERROR.
+static func parse_transform3d(value: Variant, report_range_errors := false) -> Variant:
 	if value is Transform3D:
 		return value
 	if not value is Dictionary:
@@ -213,30 +214,32 @@ static func parse_transform3d(value: Variant) -> Variant:
 	if d.has("basis") or d.has("origin"):
 		if not (d.has("basis") and d.has("origin")):
 			return null
-		var basis: Variant = parse_basis(d.basis)
-		var origin: Variant = parse_vector3(d.origin)
-		if basis == null or origin == null or not _is_finite_vector3(origin as Vector3):
-			return null
+		var basis: Variant = parse_basis(d.basis, report_range_errors)
+		if not basis is Basis:
+			return basis
+		var origin: Variant = _parse_finite_vector3(d.origin, report_range_errors)
+		if not origin is Vector3:
+			return origin
 		return Transform3D(basis, origin)
 	if d.has("position"):
-		var pos: Variant = parse_vector3(d.position)
-		if pos == null or not _is_finite_vector3(pos as Vector3):
-			return null
+		var pos: Variant = _parse_finite_vector3(d.position, report_range_errors)
+		if not pos is Vector3:
+			return pos
 		var rot_basis := Basis.IDENTITY
 		if d.has("rotation_degrees"):
-			var rot_deg: Variant = parse_vector3(d.rotation_degrees)
-			if rot_deg == null or not _is_finite_vector3(rot_deg as Vector3):
-				return null
+			var rot_deg: Variant = _parse_finite_vector3(d.rotation_degrees, report_range_errors)
+			if not rot_deg is Vector3:
+				return rot_deg
 			rot_basis = Basis.from_euler((rot_deg as Vector3) * (PI / 180.0))
 		elif d.has("rotation"):
-			var rot: Variant = parse_vector3(d.rotation)
-			if rot == null or not _is_finite_vector3(rot as Vector3):
-				return null
+			var rot: Variant = _parse_finite_vector3(d.rotation, report_range_errors)
+			if not rot is Vector3:
+				return rot
 			rot_basis = Basis.from_euler(rot)
 		if d.has("scale"):
-			var scale: Variant = parse_vector3(d.scale)
-			if scale == null or not _is_finite_vector3(scale as Vector3):
-				return null
+			var scale: Variant = _parse_finite_vector3(d.scale, report_range_errors)
+			if not scale is Vector3:
+				return scale
 			## Local axes: the ergonomic shape describes a node transform, and
 			## `scaled()` would apply the scale in global axes (skewing the
 			## rotation for a non-uniform scale).
@@ -343,6 +346,13 @@ static func _is_finite_vector2(v: Vector2) -> bool:
 
 static func _is_finite_vector3(v: Vector3) -> bool:
 	return is_finite(v.x) and is_finite(v.y) and is_finite(v.z)
+
+
+static func _parse_finite_vector3(value: Variant, report_range_errors: bool) -> Variant:
+	var parsed: Variant = parse_vector3(value)
+	if parsed != null and not (parsed as Vector3).is_finite():
+		return ERR_PARAMETER_RANGE_ERROR if report_range_errors else null
+	return parsed
 
 
 static func _is_finite_quaternion(v: Quaternion) -> bool:

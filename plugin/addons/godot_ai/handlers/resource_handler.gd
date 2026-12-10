@@ -9,6 +9,10 @@ const ClassIntrospection := preload("res://addons/godot_ai/utils/class_introspec
 
 const NodeHandler := preload("res://addons/godot_ai/handlers/node_handler.gd")
 
+## Names follow Mesh.ArrayType order, from ARRAY_VERTEX through ARRAY_INDEX.
+const SURFACE_CHANNELS := ["vertex", "normal", "tangent", "color", "uv", "uv2",
+	"custom0", "custom1", "custom2", "custom3", "bones", "weights", "index"]
+
 var _undo_redo: EditorUndoRedoManager
 var _connection: McpConnection
 
@@ -16,6 +20,47 @@ var _connection: McpConnection
 func _init(undo_redo: EditorUndoRedoManager, connection: McpConnection = null) -> void:
 	_undo_redo = undo_redo
 	_connection = connection
+
+
+func mesh_surface_formats(params: Dictionary) -> Dictionary:
+	for key in ["node_path", "scene_file"]:
+		var type_error: Variant = McpParamValidators.require_string(key, params.get(key, ""))
+		if type_error != null:
+			return type_error
+	var offset: Variant = params.get("offset", 0)
+	var limit: Variant = params.get("limit", 16)
+	for value: Variant in [offset, limit]:
+		if not (value is int or (value is float and is_finite(value) and floor(value) == value)):
+			return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "offset and limit must be whole numbers")
+	if offset < 0 or limit < 1 or limit > 32:
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Expected offset >= 0 and limit between 1 and 32")
+	var resolved := McpNodeValidator.resolve_or_error(params.get("node_path", ""), "node_path", params.get("scene_file", ""))
+	if resolved.has("error"):
+		return resolved
+	## resolve_or_error falls back to get_node_or_null, which accepts
+	## `/root/...` and `..`; only nodes inside the edited scene may be read
+	## (#1319), as material_inspect_surfaces and csg_bake_mesh already require.
+	var canonical_path := McpScenePath.from_node(resolved.node, resolved.scene_root)
+	if canonical_path.is_empty():
+		return ErrorCodes.make(ErrorCodes.NODE_NOT_FOUND,
+			McpScenePath.format_node_error(str(params.get("node_path", "")), resolved.scene_root))
+	var instance := resolved.node as MeshInstance3D
+	if instance == null or not instance.mesh is ArrayMesh:
+		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "Expected a MeshInstance3D with an ArrayMesh at %s" % params.node_path)
+	var mesh := instance.mesh as ArrayMesh
+	var total := mesh.get_surface_count()
+	var start := int(min(offset, total))
+	var end := mini(start + int(limit), total)
+	var rows: Array[Dictionary] = []
+	for index in range(start, end):
+		var format := mesh.surface_get_format(index)
+		var channels: Array[String] = []
+		for slot in SURFACE_CHANNELS.size():
+			if format & (1 << slot):
+				channels.append(SURFACE_CHANNELS[slot])
+		rows.append({"index": index, "primitive": mesh.surface_get_primitive_type(index), "format": format, "channels": channels})
+	return {"data": {"node_path": canonical_path,
+		"surface_count": total, "surfaces": rows, "next_offset": end if end < total else null}}
 
 
 func search_resources(params: Dictionary) -> Dictionary:
@@ -75,9 +120,12 @@ func load_resource(params: Dictionary) -> Dictionary:
 	if not ResourceLoader.exists(path):
 		return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Resource not found: %s" % path)
 
-	var res: Resource = load(path)
+	var res: Resource = McpPathValidator.load_for_read(path)
 	if res == null:
 		return ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Failed to load resource: %s" % path)
+	var json_link_err: Variant = McpPathValidator.linked_json_error(res, "path")
+	if json_link_err != null:
+		return json_link_err
 
 	var properties: Array[Dictionary] = []
 	for prop in res.get_property_list():
@@ -139,9 +187,12 @@ func assign_resource(params: Dictionary) -> Dictionary:
 	if not ResourceLoader.exists(resource_path):
 		return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Resource not found: %s" % resource_path)
 
-	var res: Resource = load(resource_path)
+	var res: Resource = McpPathValidator.load_for_read(resource_path)
 	if res == null:
 		return ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Failed to load resource: %s" % resource_path)
+	var json_link_err: Variant = McpPathValidator.linked_json_error(res, "resource_path")
+	if json_link_err != null:
+		return json_link_err
 
 	var old_value = node.get(property)
 
@@ -472,12 +523,15 @@ static func _apply_resource_properties(res: Resource, properties: Dictionary, de
 				var vpath_err = McpPathValidator.loadable_error(v, "property '%s'" % key)
 				if vpath_err != null:
 					return vpath_err
-				var loaded := ResourceLoader.load(v)
+				var loaded := McpPathValidator.load_for_read(v)
 				if loaded == null:
 					return ErrorCodes.make(
 						ErrorCodes.RESOURCE_NOT_FOUND,
 						"Resource not found at path '%s' for property '%s'" % [v, key]
 					)
+				var json_link_err: Variant = McpPathValidator.linked_json_error(loaded, "property '%s'" % key)
+				if json_link_err != null:
+					return json_link_err
 				v = loaded
 		elif target_type == TYPE_OBJECT and v is Dictionary and v.has("__class__"):
 			# Nested shortcut: the same {"__class__": "X", ...} form that

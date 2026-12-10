@@ -1,6 +1,7 @@
 """Exercise the authenticated loopback probe through a real HTTP client."""
 
 import asyncio
+import contextlib
 import json
 import ssl
 
@@ -9,8 +10,16 @@ import pytest
 from godot_ai import __version__
 from godot_ai.attach.ensure import AttachStartupError, probe_backend
 from godot_ai.protocol.attach import ATTACH_PROTOCOL_VERSION
+from godot_ai.transport import status_proof
 from godot_ai.transport.capability import generate_capabilities, write_capabilities
 from tests.conftest import isolate_capability_directory
+
+
+def _request_headers(request: bytes) -> dict[str, str]:
+    return {
+        name.decode().lower(): value.decode().strip()
+        for name, value in (line.split(b":", 1) for line in request.split(b"\r\n")[1:-2])
+    }
 
 
 @pytest.mark.parametrize("reply", ["status", "drip", "redirect"])
@@ -39,23 +48,32 @@ async def test_loopback_probe_needs_no_ca_bundle(tmp_path, monkeypatch, reply: s
                     "Content-Length: 0\r\n\r\n"
                 ).encode())
             else:
+                challenge = _request_headers(requests[-1])[status_proof.CHALLENGE_HEADER]
+                proof = status_proof.response_proof(capabilities.http, challenge, body)
                 writer.write((
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    f"{status_proof.RESPONSE_PROOF_HEADER}: {proof}\r\n"
                     f"Content-Length: {len(body)}\r\n\r\n"
                 ).encode() + (b"" if reply == "drip" else body))
             await writer.drain()
             if reply == "drip":
                 for byte in body:
-                    writer.write(bytes([byte]))
-                    await writer.drain()
                     try:
+                        writer.write(bytes([byte]))
+                        await writer.drain()
                         await asyncio.wait_for(reader.read(1), timeout=0.02)
                         break
                     except TimeoutError:
                         continue
+                    except ConnectionError:
+                        # The probe gives up mid-body and resets the socket.
+                        break
         finally:
             writer.close()
-            await writer.wait_closed()
+            # An abandoned drip ends in a peer reset; on macOS asyncio can
+            # surface it from wait_closed() (ECONNRESET, Errno 54).
+            with contextlib.suppress(ConnectionError):
+                await writer.wait_closed()
             handlers.discard(task)
 
     def load_ca_bundle(*_args, **_kwargs):
@@ -90,8 +108,10 @@ async def test_loopback_probe_needs_no_ca_bundle(tmp_path, monkeypatch, reply: s
             await asyncio.wait_for(asyncio.gather(*handlers), timeout=2)
     assert len(requests) == 1
     assert requests[0].startswith(b"GET /godot-ai/status HTTP/1.1\r\n")
-    headers = dict(
-        (name.lower(), value.strip())
-        for name, value in (line.split(b":", 1) for line in requests[0].split(b"\r\n")[1:-2])
+    headers = _request_headers(requests[0])
+    ## #1339: whoever answers the port sees a proof, never the capability.
+    assert capabilities.http.encode() not in requests[0]
+    assert headers["authorization"] == (
+        f"{status_proof.AUTH_SCHEME} "
+        f"{status_proof.request_proof(capabilities.http, headers[status_proof.CHALLENGE_HEADER])}"
     )
-    assert headers[b"authorization"] == f"Bearer {capabilities.http}".encode()

@@ -128,6 +128,48 @@ server that holds `READY` for 60 seconds earns a fresh budget on its next loss.
 A failed recovery probe can leave the lifecycle blocked immediately; the five
 delays limit repeated disconnects, not retries of a single failed probe.
 
+The same budget bounds a start probe whose occupant is unproven: a
+godot-ai capability record names the port, yet the status probe through it did
+not complete, or a Windows listener table could not be read. The record proves
+nothing about who holds the port. The occupant may be a peer server slow to
+answer, one whose listener died, or an unrelated process behind a stale
+record, and nothing tells them apart. So the block keeps its probed reason,
+is re-probed on the five delays instead of blocking at once, and after the
+last attempt stays `BLOCKED` until the user frees the port or the occupant
+answers and clicks Restart. That evidence never makes the occupant
+replaceable, and an owned endpoint keeps its process grant through the
+re-probe, with every attempt re-checking the same identity. A foreign occupant
+that answers, a pre-v4 server, and an incompatible version still block at
+once.
+
+Once either budget is spent, a read-only watch runs every 60 seconds (#1294).
+Each check repeats the start probe without leaving `BLOCKED`. Only a server
+the probe proves (an authenticated record that matches the live status) is
+adopted, or owned again when this editor still holds that process's grant.
+Every other result keeps the block unchanged. The watch never launches, stops
+or replaces a process, so a server that comes back later, for example from
+`godot-ai attach` or a restart after a crash, is picked up without a spawn
+storm. Restart, Stop or any new episode ends it. `adoption_watch` in the status
+reports it, and the dock adds "watching..." to the blocked heading.
+
+A backend whose HTTP listener is closed by the event loop after an accept
+failure (Windows reports `WinError 64` and the proactor stops accepting)
+shuts itself down, releasing both ports and its capability record so the
+next editor or bridge can start a fresh one. Two independent triggers share
+one exit: the loop's exception handler for the accept-failure report, and a
+listener probe that connects to the HTTP port on the listener's loopback
+address family (`::1` for IPv6-only binds, `127.0.0.1` otherwise) every poll
+interval. The probe arms after one successful connect, stops once an ordinary
+server shutdown begins so listener closure during request draining cannot force
+an early exit, and requires `PROBE_FAILURE_THRESHOLD` consecutive failed polls
+to request shutdown, so a single slow poll under load cannot kill a healthy
+server. The process sends itself `SIGINT` once.
+
+Only the CLI's non-reload HTTP transports arm these triggers
+(`create_server(exit_on_listener_loss=True)`), because the signal ends the
+whole process. In-process tests, embedding hosts, and `--reload` leave them
+off. The lifespan restores the previous loop exception handler on exit.
+
 Startup effects are `PROBE`, `LAUNCH`, and `PROVE`; control effects are
 `REPLACE` and `STOP`. Every effect carries the active episode ID. Completion
 for an older or cancelled episode is discarded, so a late worker cannot revive
@@ -159,13 +201,18 @@ in `BLOCKED`.
 Status probes share a three-second deadline during normal startup, recovery,
 and post-update adoption. The former 800 ms normal-start window could reject
 a healthy backend whose authenticated status took over a second. This gives
-slow responses a finite settling window; it does not retry a failed probe or
-eliminate concurrent-launch races. An unanswered bound endpoint can still
-leave startup blocked when that deadline expires.
+slow responses a finite settling window; it does not retry a failed probe on
+its own (an occupant left unproven joins the endpoint budget described above)
+or eliminate concurrent-launch races. An unanswered port with no record can
+still leave startup blocked when that deadline expires.
 
 1. Read the private per-port capability record.
-2. Probe `/godot-ai/status` with its HTTP bearer and enforce the 8 KiB response
-   bound.
+2. Probe `/godot-ai/status` with a proof of the record's HTTP capability over
+   a fresh challenge, never the bearer itself, and enforce the 8 KiB response
+   bound. Believe the reply only with the server's proof over the same
+   challenge and body. A server from 4.4.2 or earlier cannot answer the
+   proof; the bearer follows only when the operating system shows the
+   listener is the current user's own process (see the status route below).
 3. If the authenticated endpoint has the expected version and WS port, adopt
    its transport authority. Adoption deliberately carries no process grant.
 4. If the HTTP port is free, check the WebSocket port too: the server binds
@@ -195,16 +242,67 @@ report wins and the record's publication disarms it. The dock appends that
 text to "exited before publishing capabilities", to the proof timeout, and to
 a launch whose process identity could not be captured (the process usually
 died refusing to start, and the report says why). The report is quoted,
-bounded and never interpreted. When the HTTP port is held and a capability
+bounded and never interpreted.
+
+A launch can die before Python runs at all: uvx refuses an interpreter, finds
+no wheel under `--no-build`, or hits a proxy or cache failure, and no report is
+written (#1165). The spawn still discards the child's output. Piping the
+server's stdio would tie every later log write to pipes the editor must keep
+draining, and those pipes close when the editor exits while the server keeps
+running for keep-alive, attach leases, or adoption by the next editor. Instead,
+when the launched process has exited, no startup report exists, and the launch
+is `launch_unproven` or the proof finds it `launch_gone`, the plugin re-runs the
+same command once with only `--version` appended. That re-run repeats uv's
+interpreter, resolution and download steps and the server's dependency check,
+then exits without binding a port. It goes through `McpCliExec` with a
+10-second bound, a kill on timeout, the same uv environment isolation and no
+capabilities. A non-zero exit appends ` Launcher reported: <line>` to the block
+message, which the dock shows and the editor log prints. The line is uv's
+`error:` line when there is one, otherwise the last line of a Python traceback,
+the first non-progress line, or a `warning:`, capped at 300 characters. A
+re-check that succeeds or times out adds nothing.
+
+When the HTTP port is held and a capability
 record exists for it but does not authenticate the occupant, the block names
 the reason (a probe timeout, a different instance, a non-godot-ai listener).
+When no readable record exists on Windows, the block checks whether an
+MSIX-packaged client's redirected copy exists under
+`%LOCALAPPDATA%\Packages\*\LocalCache\Local\godot-ai\capabilities` and, if
+so, names the package and sets the wording-only `packaged_client_record`
+hint. That check lists directories only and follows no link. It never opens
+the file, and it grants no transport or replacement authority
+([port-conflicts.md](port-conflicts.md#windows-a-packaged-ai-client-hides-the-record)).
 
-The Python server owns the private record and a per-port launch claim. HTTP,
-status, and lease routes require the HTTP bearer. The editor WebSocket stays on
-IPv4 loopback and uses a transcript-bound challenge/response before the editor
-reveals project metadata. There is no legacy v3 protocol fallback, tokenless
-retry, or bare URL fallback in v4. One deliberately untrusted read exists
-beside the probe:
+The Python server owns the private record and a per-port launch claim. A
+launch that cannot take the claim waits ten seconds for the incumbent, then
+fails; the failed lifespan ends the process by itself, and its startup report
+carries the cause. HTTP and lease routes require the HTTP bearer. The status
+route accepts the bearer too, but neither the editor nor the attach bridge
+sends it there to a listener it has not identified: a status probe is the
+first request to a port, before the listener is known to be a godot-ai
+server, so the bearer would go to whoever holds the port (#1339). The probe sends a random challenge and an HMAC over
+it, keyed by the record's HTTP capability, and believes a reply only when it
+carries the server's HMAC over the same challenge and the exact response
+body. That proof is accepted on `GET /godot-ai/status` and nowhere else, so a
+listener that captures one can at most read the real server's status
+document. A godot-ai server from before the proof (4.4.2 or earlier) refuses
+the scheme and can only be verified with the bearer. The editor sends it
+only after the operating system shows that the listener on the port is the
+current user's own process: every listening socket's owner in
+`/proc/net/tcp` on Linux, the owner SID of every listening PID on Windows,
+and on macOS an `lsof` listener of the current user on exactly
+`127.0.0.1:<port>`. Such a process can already read the capability record,
+so the bearer tells it nothing new. This is what lets an update replace the
+old server that an attached AI client keeps alive across it. When ownership
+cannot be shown, the editor blocks with a message naming an older server
+and does not adopt or replace it. The ownership check and the request are
+not atomic: a bearer sent after the listener changed belongs to the
+instance that just left the port. The attach bridge has no such check and
+exits with `BACKEND_UNVERIFIABLE`. The
+editor WebSocket stays on IPv4 loopback and uses a transcript-bound
+challenge/response before the editor reveals project metadata. There is no
+legacy v3 protocol fallback, tokenless retry, or bare URL fallback in v4. One
+deliberately untrusted read exists beside the probe:
 when the port is bound and the authenticated probe finds no record, the
 lifecycle performs a single bounded, tokenless GET of `/godot-ai/status`
 and, only if the body claims `name: godot-ai` with a `3.x`

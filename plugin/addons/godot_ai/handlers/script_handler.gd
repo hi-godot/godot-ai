@@ -29,6 +29,13 @@ const CSHARP_VALIDATION_HINT := (
 const UNSUPPORTED_EXTENSION_MESSAGE := (
 	"Path must end with .gd or .cs (use filesystem_manage op=\"write_text\" for other text files)"
 )
+## `script_editor` values on a write response; see refresh_open_script_tab.
+const SCRIPT_TAB_RELOADED := "reloaded"
+const SCRIPT_TAB_NOT_OPEN := "not_open"
+const SCRIPT_TAB_UNSAVED_KEPT := "unsaved_changes_kept"
+const SCRIPT_TAB_AUTO_RELOAD_DISABLED := "auto_reload_disabled"
+const SCRIPT_TAB_UNAVAILABLE := "unavailable"
+const SCRIPT_AUTO_RELOAD_SETTING := "text_editor/behavior/files/auto_reload_scripts_on_external_change"
 
 var _undo_redo: EditorUndoRedoManager
 var _connection: McpConnection
@@ -119,6 +126,8 @@ func create_script(params: Dictionary) -> Dictionary:
 			_refresh_loaded_gdscript(data, path, content)
 
 	_register_written_file(path)
+	# The loaded script is fresh; an open Script Editor tab is not (#1272).
+	refresh_open_script_tab(data, path, content)
 
 	# `.gd.uid` is the sidecar Godot generates on scan; list both so the caller
 	# can rm the full set in one go. A `.cs` only gets a sidecar on a .NET
@@ -232,7 +241,7 @@ static func _class_name_registered(cn: String) -> bool:
 func read_script(params: Dictionary) -> Dictionary:
 	var path: String = params.get("path", "")
 
-	var path_err = McpPathValidator.path_error(path, "path")
+	var path_err = McpPathValidator.read_error(path, "path")
 	if path_err != null:
 		return path_err
 
@@ -347,6 +356,130 @@ static func _refresh_loaded_gdscript(data: Dictionary, path: String, content: St
 		data["reload_error"] = err
 		return
 	data["reloaded"] = true
+
+
+## Bring a Script Editor tab that already shows `path` in step with the bytes
+## just written, and report what happened as `data.script_editor` (#1272).
+## Shared by script_create, script_patch and filesystem write_text.
+##
+## Godot compares open tabs with the disk only when the editor window regains
+## focus or before its own save, so a tab open during an MCP write kept the old
+## text while the user stayed in the editor, and a later save could write that
+## stale buffer back over the fresh file. `ScriptEditor.reload_open_files()`
+## (bound since 4.7) runs that same check now: every tab whose file changed on
+## disk reloads silently when it has no unsaved edits and the editor setting
+## `auto_reload_scripts_on_external_change` is on; otherwise Godot opens its
+## "files changed on disk" dialog. Values:
+##
+## - `reloaded`: the tab had no unsaved edits and now shows the written text.
+## - `not_open`: no Script Editor tab shows this file.
+## - `unsaved_changes_kept`: the tab has unsaved edits. Nothing is reloaded and
+##   no dialog is opened here; Godot asks on its next disk check (focus-in or
+##   before saving that one script). `save_all_scripts()`, which Godot also
+##   runs when saving a scene, skips that check and writes the buffer back.
+## - `auto_reload_disabled`: the tab is clean but the user turned automatic
+##   reload off, so it is left for Godot to ask about on its next disk check.
+## - `unavailable`: this editor has no Script Editor.
+##
+## The handler runs from the dispatcher's main-thread queue, never from a
+## WebSocket callback, so the reload below happens synchronously and only
+## Godot's own dialog (if any) is deferred.
+static func refresh_open_script_tab(data: Dictionary, path: String, content: String) -> void:
+	data["script_editor"] = _refresh_open_script_tab(
+		EditorInterface.get_script_editor(), path, content, _script_auto_reload_enabled()
+	)
+
+
+## The decision behind refresh_open_script_tab, with the editor and the
+## auto-reload preference passed in so tests can use a stand-in editor.
+## `script_editor` is duck-typed: get_unsaved_files(), get_open_scripts(),
+## get_open_script_editors() and reload_open_files(), as on ScriptEditor.
+static func _refresh_open_script_tab(
+	script_editor: Object, path: String, content: String, auto_reload: bool
+) -> String:
+	if not is_instance_valid(script_editor):
+		return SCRIPT_TAB_UNAVAILABLE
+	var target := path.simplify_path()
+	var unsaved: PackedStringArray = script_editor.get_unsaved_files()
+	for unsaved_path: String in unsaved:
+		if unsaved_path.simplify_path() == target:
+			return SCRIPT_TAB_UNSAVED_KEPT
+	if _open_script_index(script_editor.get_open_scripts(), target) < 0:
+		return SCRIPT_TAB_NOT_OPEN
+	if not auto_reload:
+		return SCRIPT_TAB_AUTO_RELOAD_DISABLED
+	script_editor.reload_open_files()
+	# Godot compares modification times in whole seconds, so a write in the
+	# same second as the tab's last load or reload (two quick patches) looks
+	# unchanged and is skipped. The tab is known clean here, so finish the job
+	# the way Godot's own reload would.
+	var code_edit := _open_script_code_edit(script_editor, target)
+	if code_edit != null and _eol_normalized(code_edit.text) != _eol_normalized(content):
+		_replace_clean_tab_text(code_edit, content)
+	return SCRIPT_TAB_RELOADED
+
+
+static func _script_auto_reload_enabled() -> bool:
+	var settings := EditorInterface.get_editor_settings()
+	if settings == null or not settings.has_setting(SCRIPT_AUTO_RELOAD_SETTING):
+		return true  # Godot's default.
+	return bool(settings.get_setting(SCRIPT_AUTO_RELOAD_SETTING))
+
+
+static func _open_script_index(open_scripts: Array, target: String) -> int:
+	for i in open_scripts.size():
+		var script := open_scripts[i] as Resource
+		if script != null and script.resource_path.simplify_path() == target:
+			return i
+	return -1
+
+
+## The CodeEdit of the open Script tab for `target`, or null if it cannot be
+## identified. ScriptEditor lists tabs (get_open_script_editors) and the
+## scripts they edit (get_open_scripts) separately. Both walk the tabs in
+## order, but get_open_scripts skips text-file tabs (TextFile, JSON), so when
+## the lengths differ only the ScriptTextEditor tabs line up with it.
+static func _open_script_code_edit(script_editor: Object, target: String) -> CodeEdit:
+	var scripts: Array = script_editor.get_open_scripts()
+	var index := _open_script_index(scripts, target)
+	if index < 0:
+		return null
+	var tabs: Array = script_editor.get_open_script_editors()
+	if tabs.size() != scripts.size():
+		tabs = tabs.filter(
+			func(tab: Object) -> bool: return tab != null and tab.is_class("ScriptTextEditor")
+		)
+	if tabs.size() != scripts.size():
+		return null
+	var tab: Object = tabs[index]
+	if tab == null or not tab.has_method("get_base_editor"):
+		return null
+	return tab.call("get_base_editor") as CodeEdit
+
+
+## Godot's TextEditorBase::reload_text through the public CodeEdit API: new
+## text, caret and scroll kept, and the text tagged as the saved version so
+## the tab stays clean. Only reached for a tab without unsaved edits.
+static func _replace_clean_tab_text(code_edit: CodeEdit, content: String) -> void:
+	var caret_line := code_edit.get_caret_line()
+	var caret_column := code_edit.get_caret_column()
+	var h_scroll := code_edit.scroll_horizontal
+	var v_scroll := code_edit.scroll_vertical
+	code_edit.text = content
+	code_edit.set_caret_line(mini(caret_line, code_edit.get_line_count() - 1), false)
+	code_edit.set_caret_column(caret_column, false)
+	code_edit.scroll_horizontal = h_scroll
+	code_edit.scroll_vertical = v_scroll
+	code_edit.tag_saved_version()
+	# set_text() emits no text_changed, so the tab's CodeTextEditor never
+	# restarts its validation timer; reload_text calls _validate_script() here.
+	# Its only listeners are that timer and the find bar's result count, and the
+	# saved version tagged above keeps the tab clean.
+	code_edit.text_changed.emit()
+
+
+static func _eol_normalized(text: String) -> String:
+	return text.replace("\r\n", "\n")
 
 
 static func _validate_gdscript_source(content: String, path: String) -> Dictionary:
@@ -486,6 +619,7 @@ func patch_script(params: Dictionary) -> Dictionary:
 		# editor loads the script inside update_file() (see _refresh_loaded_gdscript).
 		_refresh_loaded_gdscript(data, path, new_content)
 	_register_written_file(path)
+	refresh_open_script_tab(data, path, new_content)
 
 	return {"data": data}
 
@@ -597,7 +731,7 @@ func detach_script(params: Dictionary) -> Dictionary:
 func find_symbols(params: Dictionary) -> Dictionary:
 	var path: String = params.get("path", "")
 
-	var path_err = McpPathValidator.path_error(path, "path")
+	var path_err = McpPathValidator.read_error(path, "path")
 	if path_err != null:
 		return path_err
 

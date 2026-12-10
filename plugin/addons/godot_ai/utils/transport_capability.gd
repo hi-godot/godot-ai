@@ -26,6 +26,14 @@ const _FLATPAK_HOST_EXCLUDED: Array[String] = [
 	"lib", "lib32", "lib64", "bin", "sbin", "usr", "boot", "root",
 	"tmp", "etc", "app", "run", "proc", "sys", "dev", "var",
 ]
+## `packaged_client_record_folder` stops after this many package folders;
+## a Windows profile's `%LOCALAPPDATA%\Packages` usually holds a few hundred.
+const PACKAGED_CLIENT_MAX_PACKAGES := 4096
+## The fixed shape below `Packages\<package>` that MSIX virtualization gives
+## a redirected `%LOCALAPPDATA%\godot-ai\capabilities`.
+const _PACKAGED_CLIENT_SUBPATH: Array[String] = [
+	"LocalCache", "Local", "godot-ai", "capabilities",
+]
 const _KEYS: Array[String] = [
 	"version", "http", "websocket", "instance_nonce",
 ]
@@ -339,6 +347,50 @@ static func path_for_http_port(http_port: int) -> String:
 	if directory.is_empty() or not directory.is_absolute_path():
 		return ""
 	return directory.simplify_path().path_join("http-%d.json" % http_port)
+
+
+## A Windows MSIX-packaged MCP client (the Claude desktop app, for one) runs
+## the server inside the package's filesystem virtualization. When that
+## process is the first to create `%LOCALAPPDATA%\godot-ai`, Windows puts the
+## folder in the package's private `LocalCache\Local` instead, where an editor
+## started outside the package never sees the capability record (#1279).
+##
+## Returns that redirected `godot-ai` folder when one holds an entry named
+## `http-<port>.json`, else "". Diagnostic only: it lists `Packages` once and
+## then walks one fixed path shape per package. It never opens, reads, or
+## trusts the record (it holds a secret), never follows a link, and never
+## changes where records are written or read. `local_app_data` is injectable
+## so tests can build a fake `Packages` tree on any OS; the production caller
+## passes `%LOCALAPPDATA%` on Windows only.
+static func packaged_client_record_folder(http_port: int, local_app_data: String) -> String:
+	if http_port < 1 or http_port > 65535:
+		return ""
+	var root := local_app_data.strip_edges()
+	if root.is_empty() or not root.is_absolute_path():
+		return ""
+	var packages := root.simplify_path().path_join("Packages")
+	var listing := DirAccess.open(root.simplify_path())
+	if listing == null or not _unlinked_directory(listing, packages):
+		return ""
+	var record_name := "http-%d.json" % http_port
+	var names := DirAccess.get_directories_at(packages)
+	for index in range(mini(names.size(), PACKAGED_CLIENT_MAX_PACKAGES)):
+		var capabilities := packages.path_join(names[index])
+		var reached := _unlinked_directory(listing, capabilities)
+		for component in _PACKAGED_CLIENT_SUBPATH:
+			if not reached:
+				break
+			capabilities = capabilities.path_join(component)
+			reached = _unlinked_directory(listing, capabilities)
+		## A directory listing only: the record's name is enough, so the file
+		## itself is never opened and a link named like it is never followed.
+		if reached and DirAccess.get_files_at(capabilities).has(record_name):
+			return capabilities.get_base_dir()
+	return ""
+
+
+static func _unlinked_directory(listing: DirAccess, path: String) -> bool:
+	return not listing.is_link(path) and listing.dir_exists(path)
 
 
 ## The config directory a Linux process outside this one would also name.

@@ -7,6 +7,7 @@ extends McpTestSuite
 ## worker itself is live-verified in the editor (see docs/vision-routing.md).
 
 const VisionRoutingScript := preload("res://addons/godot_ai/vision_routing.gd")
+const EditorHandler := preload("res://addons/godot_ai/handlers/editor_handler.gd")
 
 
 func suite_name() -> String:
@@ -36,6 +37,106 @@ func _make_router() -> VisionRoutingScript:
 	var router := VisionRoutingScript.new()
 	router.log_buffer = null
 	return router
+
+
+class ScreenshotConnection:
+	extends McpConnection
+	var replies: Array[Dictionary] = []
+
+	func _send_json(data: Dictionary, _allow_pre_auth := false) -> bool:
+		replies.append(data)
+		return true
+
+
+class TargetedCapture:
+	extends EditorHandler
+
+	func _take_screenshot_impl(params: Dictionary) -> Dictionary:
+		return {"data": {"image_base64": "test-frame", "view_target": params.view_target}}
+
+
+class TargetedRouter:
+	extends VisionRoutingScript
+	var worker_result := {"desc": "framed HUD"}
+
+	func is_routing_enabled() -> bool:
+		return true
+
+	func _active_provider_id() -> String:
+		return "groq"
+
+	func _resolved_api_key(_provider_id: String) -> String:
+		return "offline-test"
+
+	func _provider_with_model(_provider_id: String) -> Dictionary:
+		return {"model": "test-model"}
+
+	func _route_worker(_provider: Dictionary, _image_b64: String, _prompt: String, _api_key: String, rid: String) -> Dictionary:
+		return {"request_id": rid, "result": worker_result}
+
+	func finish_worker() -> void:
+		var worker: Thread = _threads["targeted"]
+		var outcome: Dictionary = worker.wait_to_finish()
+		_threads.erase("targeted")
+		_on_route_complete(outcome.request_id, outcome.result)
+
+
+func _finish_targeted_capture(router: VisionRoutingScript) -> ScreenshotConnection:
+	var connection := ScreenshotConnection.new()
+	track(connection)
+	connection.dispatcher = McpDispatcher.new(McpLogBuffer.new())
+	connection.dispatcher._register_deferred("targeted", "take_screenshot", 13000)
+	var handler := TargetedCapture.new(McpLogBuffer.new(), connection, null, null, null, null, null, router)
+	var root := EditorInterface.get_edited_scene_root()
+	handler._finish_targeted_2d_screenshot({"source": "viewport_2d", "view_target": "/Main/HUD",
+		"_request_id": "targeted"}, "targeted", root.get_instance_id() if root != null else 0)
+	return connection
+
+
+func test_targeted_2d_returns_frame_once_when_routing_is_off() -> void:
+	var connection := _finish_targeted_capture(null)
+	assert_eq(connection.replies.size(), 1)
+	assert_eq(connection.replies[0].data.image_base64, "test-frame")
+	assert_eq(connection.replies[0].data.view_target, "/Main/HUD")
+	assert_eq(connection.dispatcher.pending_deferred_count(), 0)
+
+
+func test_targeted_2d_routes_original_capture_once() -> void:
+	var router := TargetedRouter.new()
+	var connection := _finish_targeted_capture(router)
+	assert_true(connection.replies.is_empty())
+	router.finish_worker()
+	assert_eq(connection.replies.size(), 1)
+	assert_eq(connection.replies[0].data.vision_description, "framed HUD")
+	assert_eq(connection.replies[0].data.view_target, "/Main/HUD")
+	assert_eq(connection.dispatcher.pending_deferred_count(), 0)
+
+
+func test_targeted_2d_returns_frame_on_provider_failure_before_expiry() -> void:
+	var router := TargetedRouter.new()
+	router.worker_result = {"error": "offline"}
+	var connection := _finish_targeted_capture(router)
+	router.finish_worker()
+	assert_eq(connection.replies.size(), 1)
+	assert_eq(connection.replies[0].data.image_base64, "test-frame")
+	assert_contains(connection.replies[0].data.note, "offline")
+	assert_eq(connection.dispatcher.pending_deferred_count(), 0)
+
+
+func test_targeted_2d_timeout_returns_error_and_discards_late_provider() -> void:
+	var router := TargetedRouter.new()
+	var connection := _finish_targeted_capture(router)
+	var dispatcher: McpDispatcher = connection.dispatcher
+	dispatcher._pending_deferred["targeted"]["started_ms"] -= 13000
+	var responses := dispatcher.tick()
+	assert_eq(responses.size(), 1)
+	assert_eq(responses[0].request_id, "targeted")
+	assert_eq(responses[0].error.code, "DEFERRED_TIMEOUT")
+	assert_eq(responses[0].error.data.command, "take_screenshot")
+	assert_false(responses[0].has("data"))
+	router.finish_worker()
+	assert_true(connection.replies.is_empty(), "a late worker must not send a second reply")
+	assert_eq(dispatcher.pending_deferred_count(), 0)
 
 
 # ----- key storage -----

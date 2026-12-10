@@ -10,6 +10,7 @@ from typing import Any
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from godot_ai.transport import status_proof
 from godot_ai.transport.capability import validate_capability
 
 MAX_HTTP_BODY_BYTES = 4 * 1024 * 1024
@@ -32,7 +33,14 @@ _ERRORS = {
     "TRANSPORT_AUTH_REQUIRED": (
         HTTPStatus.UNAUTHORIZED,
         "A valid Godot AI transport capability is required.",
-        ((b"www-authenticate", b'Bearer realm="godot-ai"'),),
+        (
+            (b"www-authenticate", b'Bearer realm="godot-ai"'),
+            ## Tells a prober this backend can prove itself without the bearer.
+            (
+                status_proof.SUPPORT_HEADER.encode("ascii"),
+                status_proof.PROOF_VERSION.encode("ascii"),
+            ),
+        ),
     ),
     "TRANSPORT_OVERLOADED": (
         HTTPStatus.SERVICE_UNAVAILABLE,
@@ -103,22 +111,77 @@ class CapabilityAuthMiddleware(_Wrapper):
             await self.app(scope, receive, send)
             return
         values = _headers(scope, b"authorization")
-        supplied = ""
+        scheme = supplied = ""
         try:
             scheme, space, supplied = values[0].decode("ascii").partition(" ")
-            valid = (
-                len(values) == 1
-                and space == " "
-                and scheme.lower() == "bearer"
-                and supplied == supplied.strip()
-                and hmac.compare_digest(supplied, self._capability)
-            )
+            well_formed = len(values) == 1 and space == " " and supplied == supplied.strip()
         except (IndexError, UnicodeDecodeError):
-            valid = False
-        if not valid:
-            await _reject(send, "TRANSPORT_AUTH_REQUIRED")
-            return
-        await self.app(scope, receive, send)
+            well_formed = False
+        if well_formed and scheme.lower() == "bearer":
+            if hmac.compare_digest(supplied, self._capability):
+                await self.app(scope, receive, send)
+                return
+        elif well_formed and scheme.lower() == status_proof.AUTH_SCHEME.lower():
+            challenge = self._proven_status_challenge(scope, supplied)
+            if challenge is not None:
+                await self.app(scope, receive, self._proving_send(send, challenge))
+                return
+        await _reject(send, "TRANSPORT_AUTH_REQUIRED")
+
+    def _proven_status_challenge(self, scope: Scope, supplied: str) -> str | None:
+        """The request's challenge when its proof is valid for the status route.
+
+        The proof stands in for the bearer on ``GET /godot-ai/status`` only, so
+        a captured proof can never authorize a tool call or a lease (#1339).
+        """
+
+        if scope.get("method") != "GET" or scope.get("path") != status_proof.STATUS_PATH:
+            return None
+        challenges = _headers(scope, status_proof.CHALLENGE_HEADER.encode("ascii"))
+        try:
+            challenge = challenges[0].decode("ascii") if len(challenges) == 1 else ""
+        except UnicodeDecodeError:
+            return None
+        if not status_proof.valid_challenge(challenge) or not status_proof.valid_proof(supplied):
+            return None
+        expected = status_proof.request_proof(self._capability, challenge)
+        return challenge if hmac.compare_digest(supplied, expected) else None
+
+    def _proving_send(self, send: Send, challenge: str) -> Send:
+        """Hold the response until its body is complete, then sign both.
+
+        The status document is a few hundred bytes, so the buffer is bounded
+        by the route itself.
+        """
+
+        start: Message | None = None
+        body = bytearray()
+
+        async def proving_send(message: Message) -> None:
+            nonlocal start
+            if message["type"] == "http.response.start":
+                start = message
+                return
+            if message["type"] != "http.response.body" or start is None:
+                await send(message)
+                return
+            body.extend(message.get("body", b""))
+            if message.get("more_body", False):
+                return
+            proof = status_proof.response_proof(self._capability, challenge, bytes(body))
+            headers = [
+                (key, value)
+                for key, value in start.get("headers", ())
+                if key.lower() not in (b"content-length", b"transfer-encoding")
+            ]
+            headers.append((b"content-length", str(len(body)).encode("ascii")))
+            headers.append(
+                (status_proof.RESPONSE_PROOF_HEADER.encode("ascii"), proof.encode("ascii"))
+            )
+            await send({**start, "headers": headers})
+            await send({"type": "http.response.body", "body": bytes(body), "more_body": False})
+
+        return proving_send
 
 
 class BoundedHTTPMiddleware(_Wrapper):

@@ -45,6 +45,7 @@ func test_mutation_refuses_batch_without_a_deferred_request() -> void:
 	var result := _handler.move_file({"path": MUTATION_ROOT + ".txt", "new_path": MUTATION_ROOT + "_moved.txt"})
 	assert_is_error(result, "INVALID_PARAMS")
 	assert_contains(result.error.message, "outside batch_execute")
+	assert_eq(result.error.data.sub_code, "MUTATION_DIRECT_CALL_REQUIRED")
 
 
 func test_mutation_move_and_rename_preserve_bytes() -> void:
@@ -73,6 +74,7 @@ func test_mutation_uid_script_owner_refuses_remove_and_survives_move() -> void:
 	var refused: Dictionary = await Mutation.new().run({"path": source, "permanent": true}, "remove")
 	assert_is_error(refused, "INVALID_PARAMS")
 	assert_eq(refused.error.data.outcome, "unchanged")
+	assert_eq(refused.error.data.sub_code, "MUTATION_STILL_REFERENCED")
 	assert_eq(FileAccess.get_file_as_bytes(source), before)
 	var moved: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_has_key(moved, "data", str(moved))
@@ -93,8 +95,28 @@ func test_mutation_path_owner_blocks_move_without_rewriting() -> void:
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
 	assert_is_error(result, "INVALID_PARAMS")
 	assert_contains(result.error.message, "dependency path rewrites")
+	assert_eq(result.error.data.sub_code, "MUTATION_PATH_REWRITE_SCRIPT_LITERAL")
 	assert_eq(FileAccess.get_file_as_string(owner), owner_text)
 	assert_true(FileAccess.file_exists(source))
+	_mutation_cleanup()
+
+
+func test_mutation_ext_resource_header_without_uid_names_its_kind() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".gd"
+	_mutation_uid_script(source)
+	var owner := MUTATION_ROOT + "_owner.tscn"
+	var owner_text := "[gd_scene format=3]\n\n[ext_resource type=\"Script\" path=\"%s\" id=\"1\"]\n\n[node name=\"Fixture\" type=\"Node\"]\nscript = ExtResource(\"1\")\n" % source
+	_mutation_write(owner, owner_text)
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
+	assert_is_error(result, "INVALID_PARAMS")
+	if result.has("error"):
+		assert_contains(result.error.message, "dependency path rewrites")
+		assert_eq(result.error.data.sub_code, "MUTATION_PATH_REWRITE_EXT_RESOURCE")
+	assert_eq(FileAccess.get_file_as_string(owner), owner_text)
+	assert_true(FileAccess.file_exists(source))
+	DirAccess.remove_absolute(owner)
+	EditorInterface.get_resource_filesystem().update_file(owner)
 	_mutation_cleanup()
 
 
@@ -106,6 +128,7 @@ func test_mutation_collision_preserves_both_files() -> void:
 	_mutation_write(destination, "destination")
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_DESTINATION_EXISTS")
 	assert_eq(FileAccess.get_file_as_string(source), "source")
 	assert_eq(FileAccess.get_file_as_string(destination), "destination")
 	_mutation_cleanup()
@@ -159,7 +182,61 @@ func test_mutation_cancel_before_commit_preserves_source() -> void:
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move", func() -> bool: return false)
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.outcome, "unchanged")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_CANCELLED", "a caller that stopped waiting is a cancellation, not an expiry")
 	assert_eq(FileAccess.get_file_as_string(source), "source")
+	_mutation_cleanup()
+
+
+func test_mutation_deadline_expiry_is_reported_as_expired() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	_mutation_write(source, "source")
+	var job := Mutation.new()
+	## The caller is still waiting; only the deadline has passed.
+	var still_waiting := func() -> bool:
+		job._deadline = 0
+		return true
+	var result: Dictionary = await job.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move", still_waiting)
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_EXPIRED")
+	assert_eq(result.error.data.outcome, "unchanged")
+	assert_eq(FileAccess.get_file_as_string(source), "source")
+	assert_false(FileAccess.file_exists(MUTATION_ROOT + "_moved.txt"))
+	_mutation_cleanup()
+
+
+func test_mutation_owner_change_during_discovery_is_reported() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	var owner := MUTATION_ROOT + "_owner.gd"
+	_mutation_write(source, "source")
+	_mutation_write(owner, "extends RefCounted\n")
+	var job := Mutation.new()
+	job._deadline = Time.get_ticks_msec() + Mutation.DEADLINE_MSEC
+	assert_true(await job._collect_tree("res://", [] as Array[String]), "fixture walk must succeed")
+	assert_true(await job._read_bounded(owner) != null, "fixture owner must read")
+	_mutation_write(owner, "extends RefCounted\n# edited mid-discovery\n")
+	assert_false(await job._revalidate(), "a changed owner must fail revalidation")
+	assert_eq(job._fault_code, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(job._fault_sub_code, "DISCOVERY_CHANGED")
+	assert_eq(job._fault_result().error.data.sub_code, "DISCOVERY_CHANGED")
+	_mutation_cleanup()
+
+
+func test_mutation_large_owner_expiry_is_not_reported_as_changed() -> void:
+	_mutation_cleanup()
+	var owner := MUTATION_ROOT + ".txt"
+	_mutation_write(owner, "unchanged owner")
+	var job := Mutation.new()
+	job._large_owners[owner] = {
+		"modified": FileAccess.get_modified_time(owner),
+		"size": FileAccess.get_file_as_bytes(owner).size(),
+		"dependencies": job._owner_dependencies(owner),
+	}
+	## The owner is unchanged; only the deadline has passed.
+	job._deadline = 0
+	assert_false(await job._large_owners_unchanged(), "an expired check must not pass")
+	assert_eq(job._fault_sub_code, "DISCOVERY_EXPIRED", "an unchanged owner must not be reported as changed")
 	_mutation_cleanup()
 
 
@@ -169,6 +246,7 @@ func test_mutation_permanent_directory_refused_without_deleting() -> void:
 	_mutation_write(path.path_join("sentinel.txt"), "keep")
 	var result: Dictionary = await Mutation.new().run({"path": path, "permanent": true}, "remove")
 	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_PERMANENT_DIRECTORY_UNSUPPORTED")
 	assert_eq(FileAccess.get_file_as_string(path.path_join("sentinel.txt")), "keep")
 	DirAccess.remove_absolute(path.path_join("sentinel.txt"))
 	DirAccess.remove_absolute(path)
@@ -203,6 +281,7 @@ func test_mutation_project_setting_refused_even_with_force() -> void:
 	ProjectSettings.set_setting("filesystem_fixture/target", source)
 	var result: Dictionary = await Mutation.new().run({"path": source, "permanent": true, "force": true}, "remove")
 	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_PROJECT_SETTING_REFERENCE")
 	assert_eq(FileAccess.get_file_as_string(source), "keep")
 	ProjectSettings.set_setting("filesystem_fixture/target", null)
 	_mutation_cleanup()
@@ -243,6 +322,7 @@ func test_mutation_relative_script_owner_blocks_move() -> void:
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
 	assert_is_error(result, "INVALID_PARAMS")
 	assert_contains(result.error.message, "dependency path rewrites")
+	assert_eq(result.error.data.sub_code, "MUTATION_PATH_REWRITE_RELATIVE_LITERAL")
 	assert_eq(FileAccess.get_file_as_string(owner), owner_text)
 	assert_true(FileAccess.file_exists(source))
 	_mutation_cleanup()
@@ -270,10 +350,72 @@ func test_mutation_settings_added_after_revalidation_prevent_disk_effects() -> v
 	var result: Dictionary = await job.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
 	assert_true(invoked[0], "change must happen after yielding revalidation")
 	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_PROJECT_SETTING_REFERENCE")
 	assert_true(FileAccess.file_exists(source), "late setting prevents any rename")
 	assert_false(FileAccess.file_exists(MUTATION_ROOT + "_moved.txt"))
 	assert_eq(ProjectSettings.get_setting("filesystem_fixture/late_target"), source)
 	ProjectSettings.set_setting("filesystem_fixture/late_target", null)
+	_mutation_cleanup()
+
+
+## #1120: the UID refusals say whether the editor has no record of the UID or
+## has it registered to another file, and name the UID, that file and the owner.
+func test_mutation_owner_uid_registered_elsewhere_names_the_other_file() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".gd"
+	var uid := _mutation_uid_script(source)
+	var owner := MUTATION_ROOT + "_owner.gd"
+	_mutation_write(owner, "extends RefCounted\nconst Target = preload(\"%s\")\n" % ResourceUID.id_to_text(uid))
+	ResourceUID.set_id(uid, owner)
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
+	ResourceUID.set_id(uid, source)
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_UID_UNRESOLVED")
+	assert_eq(result.error.data.uid, ResourceUID.id_to_text(uid))
+	assert_eq(result.error.data.target, source)
+	assert_eq(result.error.data.mapped_path, owner)
+	assert_eq(result.error.data.owner, owner)
+	assert_contains(result.error.message, owner)
+	assert_true(FileAccess.file_exists(source), "a UID registered elsewhere prevents any rename")
+	_mutation_cleanup()
+
+
+func test_mutation_owner_uid_unknown_to_the_editor_is_named() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".gd"
+	var uid := _mutation_uid_script(source)
+	var owner := MUTATION_ROOT + "_owner.gd"
+	_mutation_write(owner, "extends RefCounted\nconst Target = preload(\"%s\")\n" % ResourceUID.id_to_text(uid))
+	ResourceUID.remove_id(uid)
+	var read_back := ResourceLoader.get_resource_uid(source)
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
+	if not ResourceUID.has_id(uid):
+		ResourceUID.add_id(uid, source)
+	assert_eq(read_back, uid, "the file must still carry the UID the cache dropped")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_UID_UNKNOWN")
+	assert_eq(result.error.data.uid, ResourceUID.id_to_text(uid))
+	assert_eq(result.error.data.owner, owner)
+	assert_false(result.error.data.has("mapped_path"), "an unknown UID has no registered path")
+	assert_true(FileAccess.file_exists(source), "an unknown UID prevents any rename")
+	_mutation_cleanup()
+
+
+func test_mutation_unreferenced_uid_unknown_to_the_editor_is_named() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".gd"
+	var uid := _mutation_uid_script(source)
+	ResourceUID.remove_id(uid)
+	var read_back := ResourceLoader.get_resource_uid(source)
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
+	if not ResourceUID.has_id(uid):
+		ResourceUID.add_id(uid, source)
+	assert_eq(read_back, uid, "the file must still carry the UID the cache dropped")
+	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_UID_UNKNOWN")
+	assert_eq(result.error.data.uid, ResourceUID.id_to_text(uid))
+	assert_eq(result.error.data.target, source)
+	assert_true(FileAccess.file_exists(source), "an unknown UID prevents any rename")
 	_mutation_cleanup()
 
 
@@ -291,6 +433,10 @@ func test_mutation_uid_remapped_after_revalidation_prevents_disk_effects() -> vo
 	var result: Dictionary = await job.run({"path": source, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
 	assert_true(invoked[0], "UID change must happen after yielding revalidation")
 	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_UID_NOT_AUTHORITATIVE")
+	assert_eq(result.error.data.uid, ResourceUID.id_to_text(uid))
+	assert_eq(result.error.data.target, source)
+	assert_eq(result.error.data.mapped_path, owner)
 	assert_true(FileAccess.file_exists(source), "late UID remap prevents any rename")
 	assert_false(FileAccess.file_exists(MUTATION_ROOT + "_moved.gd"))
 	assert_eq(ResourceUID.get_id_path(uid), owner, "refusal must not overwrite concurrent UID change")
@@ -307,12 +453,14 @@ func test_mutation_linked_entry_refused_without_touching_external_sentinel() -> 
 	var source := MUTATION_ROOT + ".txt"
 	_mutation_write(source, "inside")
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
-	assert_is_error(result, "INVALID_PARAMS")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED", "a link elsewhere in the project is a discovery failure")
 	assert_contains(result.error.message, "linked")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_LINKED_ENTRY")
 	assert_eq(FileAccess.get_file_as_string(source), "inside")
 	assert_eq(FileAccess.get_file_as_string(sentinel), "outside sentinel")
 	var remove_link: Dictionary = await Mutation.new().run({"path": link, "force": true}, "remove")
-	assert_is_error(remove_link, "INVALID_PARAMS")
+	assert_is_error(remove_link, "INVALID_PARAMS", "mutating the link itself stays a request refusal")
+	assert_eq(remove_link.error.data.sub_code, "MUTATION_LINKED_PATH")
 	assert_eq(FileAccess.get_file_as_string(sentinel), "outside sentinel")
 	assert_eq(DirAccess.rename_absolute(ProjectSettings.globalize_path(link), parked), OK)
 	_mutation_cleanup()
@@ -372,11 +520,123 @@ func test_mutation_large_tree_yields_and_cancels_before_disk_effects() -> void:
 	assert_true(frames[0] > 0, "discovery must return control to a real process frame")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.outcome, "unchanged")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_CANCELLED")
 	assert_eq(FileAccess.get_file_as_string(source), "keep")
 	assert_false(FileAccess.file_exists(MUTATION_ROOT + "_moved.txt"))
 	for index in 512:
 		DirAccess.remove_absolute(folder.path_join("entry_%04d.txt" % index))
 	DirAccess.remove_absolute(folder)
+	_mutation_cleanup()
+
+
+func _mutation_many(folder: String, count: int, extension: String) -> void:
+	assert_eq(DirAccess.make_dir_absolute(folder), OK)
+	for index in count:
+		_mutation_write(folder.path_join("entry_%03d.%s" % [index, extension]), "fixture")
+
+
+func _mutation_drop_many(folder: String, count: int, extension: String) -> void:
+	for index in count:
+		DirAccess.remove_absolute(folder.path_join("entry_%03d.%s" % [index, extension]))
+	DirAccess.remove_absolute(folder)
+	_mutation_cleanup()
+
+
+## #1120: assets and sidecars outside the mutation hold no owner, so they do
+## not use up the discovery limit.
+func test_mutation_unrelated_assets_do_not_count_toward_entry_limit() -> void:
+	_mutation_cleanup()
+	var folder := MUTATION_ROOT + "_many"
+	_mutation_many(folder, 60, "txt")
+	var source := MUTATION_ROOT + ".txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	_mutation_write(source, "keep")
+	var mutation := Mutation.new()
+	mutation._entry_limit = 40
+	var result: Dictionary = await mutation.run({"path": source, "new_path": destination}, "move")
+	assert_has_key(result, "data", str(result))
+	assert_eq(FileAccess.get_file_as_string(destination), "keep")
+	_mutation_drop_many(folder, 60, "txt")
+
+
+func test_mutation_owner_files_count_toward_entry_limit() -> void:
+	_mutation_cleanup()
+	var folder := MUTATION_ROOT + "_many"
+	_mutation_many(folder, 60, "tres")
+	var source := MUTATION_ROOT + ".txt"
+	_mutation_write(source, "keep")
+	var mutation := Mutation.new()
+	mutation._entry_limit = 40
+	var result: Dictionary = await mutation.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_ENTRY_LIMIT")
+	assert_contains(result.error.message, "Most entries seen so far are under res://tests")
+	assert_contains(result.error.message, ".gdignore")
+	assert_eq(FileAccess.get_file_as_string(source), "keep")
+	_mutation_drop_many(folder, 60, "tres")
+
+
+func test_mutation_members_count_toward_entry_limit() -> void:
+	_mutation_cleanup()
+	var folder := MUTATION_ROOT + "_many"
+	_mutation_many(folder, 60, "txt")
+	var mutation := Mutation.new()
+	mutation._entry_limit = 40
+	var result: Dictionary = await mutation.run({"path": folder, "new_path": MUTATION_ROOT + "_many_moved"}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_ENTRY_LIMIT")
+	assert_true(DirAccess.dir_exists_absolute(folder), "a refused folder move must leave the folder")
+	_mutation_drop_many(folder, 60, "txt")
+
+
+func test_mutation_walk_limit_bounds_every_entry() -> void:
+	_mutation_cleanup()
+	var folder := MUTATION_ROOT + "_many"
+	_mutation_many(folder, 60, "txt")
+	var source := MUTATION_ROOT + ".txt"
+	_mutation_write(source, "keep")
+	var mutation := Mutation.new()
+	mutation._walk_limit = 40
+	var result: Dictionary = await mutation.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_ENTRY_LIMIT")
+	assert_contains(result.error.message, "40 entries")
+	assert_eq(FileAccess.get_file_as_string(source), "keep")
+	_mutation_drop_many(folder, 60, "txt")
+
+
+## A first walk that uses too much of the deadline cannot be repeated for
+## revalidation, so it refuses at once with what it found.
+func test_mutation_slow_first_walk_refuses_before_the_deadline() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	_mutation_write(source, "keep")
+	var mutation := Mutation.new()
+	mutation._walk_budget_msec = -1
+	var started := Time.get_ticks_msec()
+	var result: Dictionary = await mutation.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_ENTRY_LIMIT")
+	assert_contains(result.error.message, "too slow to list it again")
+	assert_contains(result.error.message, ".gdignore")
+	assert_true(Time.get_ticks_msec() - started < Mutation.DEADLINE_MSEC / 2, "the refusal must not wait for the deadline")
+	assert_eq(FileAccess.get_file_as_string(source), "keep")
+	_mutation_cleanup()
+
+
+## A file directly under res:// is counted for the root, so the refusal never
+## names a file as the folder holding most entries.
+func test_mutation_entry_limit_names_a_folder_not_a_root_file() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	_mutation_write(source, "keep")
+	var mutation := Mutation.new()
+	mutation._walk_limit = 1
+	var result: Dictionary = await mutation.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_ENTRY_LIMIT")
+	var named: String = result.error.message.get_slice("under res://", 1).get_slice(".", 0)
+	assert_true(named.is_empty() or DirAccess.dir_exists_absolute("res://" + named), "must name the root or a folder, got: " + named)
 	_mutation_cleanup()
 
 
@@ -391,6 +651,7 @@ func test_mutation_root_relative_loader_owner_blocks_move() -> void:
 	_mutation_write(owner, owner_text)
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_PATH_REWRITE_RELATIVE_LITERAL")
 	assert_true(FileAccess.file_exists(source), "root-relative literal owner must prevent move")
 	assert_false(FileAccess.file_exists(destination))
 	assert_eq(FileAccess.get_file_as_string(owner), owner_text)
@@ -414,6 +675,8 @@ func test_mutation_shader_include_owners_prevent_move() -> void:
 		_mutation_write(owner, owner_text)
 		var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 		assert_is_error(result, "INVALID_PARAMS", extension)
+		if result.has("error"):
+			assert_eq(result.error.data.sub_code, "MUTATION_PATH_REWRITE_SHADER_LITERAL", extension)
 		assert_true(FileAccess.file_exists(source), extension)
 		assert_false(FileAccess.file_exists(destination), extension)
 		assert_eq(FileAccess.get_file_as_string(owner), owner_text)
@@ -474,6 +737,7 @@ func test_mutation_remove_open_scene_refused_even_with_force() -> void:
 	assert_true(EditorInterface.get_open_scenes().has(path), "real scene tab must be open")
 	var result: Dictionary = await Mutation.new().run({"path": path, "permanent": true, "force": true}, "remove")
 	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_SCENE_OPEN")
 	assert_true(FileAccess.file_exists(path), "open scene bytes remain intact")
 	# This isolated editor quits immediately afterward; retain its open scene
 	# fixture on disk rather than deleting the file under its live tab.
@@ -517,6 +781,7 @@ func test_mutation_binary_string_owner_is_not_cleared_by_dependencies() -> void:
 	assert_is_error(refused, "INVALID_PARAMS")
 	if refused.has("error"):
 		assert_contains(refused.error.message, "dependency path rewrites")
+		assert_eq(refused.error.data.sub_code, "MUTATION_PATH_REWRITE_BINARY_RESOURCE")
 		assert_eq(refused.error.data.outcome, "unchanged")
 	assert_true(FileAccess.file_exists(source), "unknown binary ownership must preserve source")
 	assert_false(FileAccess.file_exists(destination), "unknown binary ownership must not move")
@@ -587,6 +852,7 @@ func test_mutation_compressed_binary_string_owner_fails_closed() -> void:
 	assert_is_error(refused, "INVALID_PARAMS")
 	if refused.has("error"):
 		assert_contains(refused.error.message, "dependency path rewrites")
+		assert_eq(refused.error.data.sub_code, "MUTATION_PATH_REWRITE_BINARY_RESOURCE")
 		assert_eq(refused.error.data.outcome, "unchanged")
 	assert_true(FileAccess.file_exists(source), "a compressed owner's reference must preserve source")
 	assert_false(FileAccess.file_exists(destination), "a compressed owner's reference must not move")
@@ -646,6 +912,7 @@ func test_mutation_binary_ext_resource_owner_blocks_move() -> void:
 	assert_is_error(refused, "INVALID_PARAMS")
 	if refused.has("error"):
 		assert_contains(refused.error.message, "dependency path rewrites")
+		assert_eq(refused.error.data.sub_code, "MUTATION_PATH_REWRITE_BINARY_RESOURCE")
 	assert_true(FileAccess.file_exists(source), "a binary ext_resource reference must preserve source")
 	assert_false(FileAccess.file_exists(destination), "a binary ext_resource reference must not move")
 	for path in [owner, owner + ".uid", stale, stale + ".uid"]:
@@ -683,6 +950,7 @@ func test_mutation_compressed_container_expands_across_blocks() -> void:
 			var truncated := Mutation.new()
 			assert_true(truncated._binary_scan_bytes(path, raw.slice(0, raw.size() / 2)) == null, "a truncated container cannot be inspected")
 			assert_eq(truncated._fault_code, "FILESYSTEM_DISCOVERY_FAILED")
+			assert_eq(truncated._fault_sub_code, "DISCOVERY_BINARY_UNREADABLE")
 
 
 func test_mutation_malformed_compressed_binary_owner_fails_discovery() -> void:
@@ -696,6 +964,7 @@ func test_mutation_malformed_compressed_binary_owner_fails_discovery() -> void:
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	if result.has("error"):
 		assert_contains(result.error.message, "compressed binary owner")
+		assert_eq(result.error.data.sub_code, "DISCOVERY_BINARY_UNREADABLE")
 	assert_true(FileAccess.file_exists(source), "an unreadable owner must preserve source")
 	assert_false(FileAccess.file_exists(destination), "an unreadable owner must not move")
 	for path in [owner, owner + ".uid"]:
@@ -718,9 +987,11 @@ func test_mutation_large_text_owner_fails_closed() -> void:
 			file.store_string("# padding for the oversized-owner branch\n")
 		file.close()
 	EditorInterface.get_resource_filesystem().update_file(owner)
+	await _mutation_settle()
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_contains(result.error.message, "exceeds")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
 	assert_true(FileAccess.file_exists(source), "oversized text owner must preserve source")
 	assert_false(FileAccess.file_exists(destination), "oversized text owner must not move")
 	for path in [owner, owner + ".uid"]:
@@ -728,6 +999,174 @@ func test_mutation_large_text_owner_fails_closed() -> void:
 			DirAccess.remove_absolute(path)
 	EditorInterface.get_resource_filesystem().update_file(owner)
 	_mutation_cleanup()
+
+
+## Writes an oversized script whose text is `lead`, then `padding` bytes of
+## comment filler, then `body`, then enough filler to pass MAX_FILE_BYTES.
+func _mutation_large_owner(path: String, lead: String, padding: int, body: String) -> void:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	assert_true(file != null, "large text owner fixture must open")
+	if file == null:
+		return
+	file.store_string(lead)
+	var filler := "#".repeat(padding - 1) + "\n" if padding > 0 else ""
+	file.store_string(filler)
+	file.store_string(body)
+	for _index in 30000:
+		file.store_string("# padding for the oversized-owner branch\n")
+	file.close()
+	EditorInterface.get_resource_filesystem().update_file(path)
+
+
+## A streamed owner must be older than STREAM_SETTLE_SEC to be scanned.
+func _mutation_settle() -> void:
+	await (Engine.get_main_loop() as SceneTree).create_timer(Mutation.STREAM_SETTLE_SEC + 1.2).timeout
+
+
+func _mutation_drop_owner(owner: String) -> void:
+	for path in [owner, owner + ".uid"]:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)
+	EditorInterface.get_resource_filesystem().update_file(owner)
+	_mutation_cleanup()
+
+
+## #1120: one oversized script or text resource anywhere in the project used to
+## refuse every move, rename and remove, related or not.
+func test_mutation_large_unrelated_text_owner_allows_move() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "keep")
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\nconst Other = \"res://other.txt\"\n", 0, "")
+	await _mutation_settle()
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_has_key(result, "data", str(result))
+	assert_eq(FileAccess.get_file_as_string(destination), "keep")
+	assert_false(FileAccess.file_exists(source))
+	_mutation_drop_owner(owner)
+
+
+func test_mutation_large_text_owner_name_across_pieces_fails_closed() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "keep")
+	# The quoted name starts a few bytes before the first piece ends, in mixed
+	# case, so only the carried-over tail can complete the match.
+	var body := "const Target = \"%s\"\n" % source.to_upper().replace("RES://", "res://")
+	var lead := "@tool\nextends RefCounted\n"
+	var name_at := lead.length() + body.find(source.get_file().to_upper())
+	_mutation_large_owner(owner, lead, Mutation.STREAM_CHUNK_BYTES - name_at - 5, body)
+	await _mutation_settle()
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_true(FileAccess.file_exists(source), "a split name must still preserve source")
+	assert_false(FileAccess.file_exists(destination))
+	_mutation_drop_owner(owner)
+
+
+func test_mutation_large_text_owner_uid_reference_fails_closed() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".gd"
+	var destination := MUTATION_ROOT + "_moved.gd"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "extends RefCounted\n")
+	EditorInterface.get_resource_filesystem().update_file(source)
+	var uid := ResourceLoader.get_resource_uid(source)
+	assert_true(uid != ResourceUID.INVALID_ID, "fixture script must have a UID")
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "const Target = preload(\"%s\")\n" % ResourceUID.id_to_text(uid))
+	await _mutation_settle()
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_true(FileAccess.file_exists(source), "a UID reference must still preserve source")
+	_mutation_drop_owner(owner)
+
+
+## U+0130 lowercases to "i", so the full matcher would read "f\u0130le" as
+## "file". The piecewise scan cannot fold it and must refuse instead.
+func test_mutation_large_text_owner_dotted_capital_i_fails_closed() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "keep")
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "const Label = \"\u0130stanbul\"\n")
+	await _mutation_settle()
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_true(FileAccess.file_exists(source), "an unfoldable owner character must preserve source")
+	assert_false(FileAccess.file_exists(destination))
+	_mutation_drop_owner(owner)
+
+
+## An owner written moments ago could be rewritten at the same size within
+## the same modified-time second, which the last recheck cannot see.
+func test_mutation_large_text_owner_written_moments_ago_asks_for_retry() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "keep")
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "")
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_CHANGED")
+	assert_contains(result.error.message, "retry")
+	assert_true(FileAccess.file_exists(source), "a just-written owner must preserve source")
+	assert_false(FileAccess.file_exists(destination))
+	_mutation_drop_owner(owner)
+
+
+class StreamedOwnerRace:
+	extends "res://addons/godot_ai/handlers/filesystem_mutation.gd"
+	var before_revalidation: Callable
+	func _revalidate() -> bool:
+		before_revalidation.call()
+		return await super._revalidate()
+
+
+func test_mutation_large_text_owner_rewritten_before_revalidation_fails_closed() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "keep")
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "const A = 1\n")
+	await _mutation_settle()
+	var job := StreamedOwnerRace.new()
+	var invoked := [false]
+	job.before_revalidation = func() -> void:
+		invoked[0] = true
+		# Same length, different content.
+		_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "const B = 2\n")
+	var result: Dictionary = await job.run({"path": source, "new_path": destination}, "move")
+	assert_true(invoked[0], "the rewrite must happen after the scan cleared the owner")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_CHANGED")
+	assert_true(FileAccess.file_exists(source), "a rewritten owner must preserve source")
+	assert_false(FileAccess.file_exists(destination))
+	_mutation_drop_owner(owner)
+
+
+func test_mutation_large_text_owner_non_ascii_target_fails_closed() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + "_\u00e9.txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "keep")
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "")
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_true(FileAccess.file_exists(source), "an unfoldable name must still preserve source")
+	DirAccess.remove_absolute(source)
+	_mutation_drop_owner(owner)
 
 
 func test_mutation_gdignore_folder_is_not_scanned_for_owners() -> void:
@@ -777,6 +1216,7 @@ func test_mutation_link_inside_hidden_folder_does_not_refuse() -> void:
 	assert_eq(FileAccess.get_file_as_string(MUTATION_ROOT + "_moved.txt"), "inside")
 	var through: Dictionary = await Mutation.new().run({"path": link, "force": true}, "remove")
 	assert_is_error(through, "INVALID_PARAMS")
+	assert_eq(through.error.data.sub_code, "MUTATION_LINKED_PATH")
 	assert_eq(FileAccess.get_file_as_string(sentinel), "outside sentinel")
 	assert_eq(DirAccess.rename_absolute(ProjectSettings.globalize_path(link), parked), OK)
 	DirAccess.remove_absolute(hidden)

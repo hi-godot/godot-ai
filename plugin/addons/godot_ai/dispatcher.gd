@@ -20,6 +20,7 @@ var _lazy_handler_cache: Dictionary = {}  # handler_key -> handler instance
 var _lazy_commands: Dictionary = {}  # command_name -> {handler: String, method: StringName}
 var _pending_deferred: Dictionary = {}  # request_id -> {command, started_ms, timeout_ms}
 var _tick_active := false
+var _tick_scheduled := false
 var _log_buffer
 var _surfaced_error_tracker
 ## The McpConnection whose pause_processing handlers flip around unsafe
@@ -244,6 +245,34 @@ func complete_deferred_response(request_id: String) -> bool:
 ## threaded through params under the "_request_id" key so the handler can
 ## correlate the response.
 const DEFERRED_RESPONSE := {"_deferred": true}
+
+
+## Do not keep McpConnection._process on the stack across native editor
+## operations: a script refresh can invalidate that frame's direct calls.
+## Use process_frame, not call_deferred: native saves open progress dialogs,
+## which Godot forbids during message-queue flushing. Coalesce nested pumps
+## while retaining tick's existing frame budget.
+func schedule_tick(send_response: Callable) -> void:
+	if _tick_scheduled or _tick_active or PluginReload.is_reload_pending():
+		return
+	_tick_scheduled = true
+	pause_target.get_tree().process_frame.connect(
+		_flush_scheduled_tick.bind(send_response), CONNECT_ONE_SHOT
+	)
+
+
+func _flush_scheduled_tick(send_response: Callable) -> void:
+	_tick_scheduled = false
+	## Teardown can free the connection before the next frame.
+	if not send_response.is_valid():
+		return
+	if is_instance_valid(pause_target) and pause_target.pause_processing:
+		return
+	for response in tick():
+		if not send_response.is_valid():
+			return
+		## Named Callables resolve against the current script after dispatch.
+		send_response.call(response)
 
 
 ## Process queued commands within a frame budget (milliseconds).

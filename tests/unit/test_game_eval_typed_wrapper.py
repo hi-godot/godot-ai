@@ -5,12 +5,12 @@ from pathlib import Path
 from tests.unit._gdscript_text import get_func_block
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "plugin" / "addons" / "godot_ai"
-GAME_HELPER = PLUGIN_ROOT / "runtime" / "game_helper.gd"
+EVAL_SCRIPT = PLUGIN_ROOT / "utils" / "eval_script.gd"
 
 
 def _builder_block() -> str:
-    source = GAME_HELPER.read_text(encoding="utf-8")
-    return get_func_block(source, "func _build_eval_script_source(")
+    source = EVAL_SCRIPT.read_text(encoding="utf-8")
+    return get_func_block(source, "static func _build_eval_script_source(")
 
 
 def test_game_eval_execute_wrapper_declares_a_return_type() -> None:

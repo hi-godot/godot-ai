@@ -75,7 +75,7 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Set up uv for cutoff integration tests
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.5"
 
@@ -277,10 +277,25 @@ jobs:
         timeout-minutes: 3
         run: GODOT_BIN=godot pytest -v -s tests/integration/test_filesystem_mutations.py
 
+      - name: Filesystem scan completion contract
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        timeout-minutes: 3
+        run: >-
+          xvfb-run -a env GODOT_BIN=godot pytest -v -s
+          --basetemp="${{ runner.temp }}/pytest-basetemp"
+          tests/integration/test_filesystem_scan_completion.py
+          tests/integration/test_filesystem_scan_reload.py
+
       - name: Startup call timing regression
         shell: bash
         timeout-minutes: 3
         run: GODOT_BIN=godot pytest -v -s tests/integration/test_startup_call_timing.py
+
+      - name: Game text input regression
+        shell: bash
+        timeout-minutes: 3
+        run: GODOT_BIN=godot pytest -v -s tests/integration/test_game_text_input_gdscript.py
 
       - name: Windows ordinary-start client regression
         if: matrix.os == 'windows-latest'
@@ -290,6 +305,12 @@ jobs:
           GODOT_BIN=godot pytest -v -s \
             tests/integration/test_client_owner_restarts.py \
             tests/integration/test_windows_port_occupancy.py
+
+      - name: Native Bézier track playback, undo and persistence
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 4
+        run: GODOT_BIN=godot pytest -v -s tests/integration/test_animation_bezier_editor.py
 
       - name: Real-editor updater scenarios
         # Linux only on pull requests and pushes: the lean updater's real-editor

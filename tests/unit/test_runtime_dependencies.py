@@ -25,6 +25,17 @@ def test_pyproject_exactly_pins_every_checked_runtime_distribution() -> None:
     }
 
 
+def test_dependabot_groups_the_checked_runtime_set_together() -> None:
+    configuration = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text(encoding="utf-8"))
+    pip = next(item for item in configuration["updates"] if item["package-ecosystem"] == "pip")
+    groups = pip["groups"]
+
+    # The runtime group comes first, so no runtime pin falls into the catch-all
+    # and gets bumped apart from its lockstep partner.
+    assert next(iter(groups)) == "runtime"
+    assert set(groups["runtime"]["patterns"]) == set(RUNTIME_DEPENDENCIES)
+
+
 def test_build_and_promotion_tooling_is_exactly_pinned() -> None:
     with (ROOT / "pyproject.toml").open("rb") as file:
         configuration = tomllib.load(file)
@@ -75,7 +86,10 @@ def test_cli_checks_runtime_contract_before_importing_framework_paths() -> None:
     check = source.index("    verify_runtime_dependencies()")
 
     assert check < source.index("        from godot_ai.attach.main import main")
-    assert check < source.index("        import fastmcp")
+    ## The HTTP path's first framework import (#1316 dropped the bare
+    ## ``import fastmcp`` that used to mutate ``fastmcp.settings.host``).
+    assert check < source.index("        from godot_ai.asgi import run_with_reload")
+    assert check < source.index("    from godot_ai.server import create_server")
 
 
 def test_current_test_runtime_matches_release_contract() -> None:

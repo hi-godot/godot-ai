@@ -146,8 +146,14 @@ func create_scene(params: Dictionary) -> Dictionary:
 	if path_err != null:
 		return path_err
 
+	## Validate again after adding the extension, so the path that is written
+	## is checked too (#1305: `res://x` passed while `res://x.tscn` was a link).
+	## The first check still refuses names like `res://project.godot`.
 	if not path.ends_with(".tscn") and not path.ends_with(".scn"):
 		path += ".tscn"
+		path_err = McpPathValidator.path_error(path, "path", true)
+		if path_err != null:
+			return path_err
 
 	if not ClassDB.class_exists(root_type):
 		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Unknown node type: %s" % root_type)
@@ -346,6 +352,14 @@ func save_scene(_params: Dictionary) -> Dictionary:
 			ErrorCodes.INVALID_PARAMS,
 			"Current scene has never been saved; call scene_manage(op='save_as') with a res://... path ending in .tscn or .scn."
 		)
+	## The open scene's own path was never validated as a write target, and a
+	## scene opened through a link would save outside the project (#1305).
+	var link_err = McpPathValidator.link_error(path)
+	if link_err != null:
+		return link_err
+	var external_err: Variant = linked_external_resource_error(scene_root)
+	if external_err != null:
+		return external_err
 
 	if _connection:
 		_connection.pause_processing = true
@@ -375,13 +389,22 @@ func save_scene_as(params: Dictionary) -> Dictionary:
 	if path_err != null:
 		return path_err
 
+	## Validate again after adding the extension, so the path that is written
+	## is checked too (#1305: `res://x` passed while `res://x.tscn` was a link).
+	## The first check still refuses names like `res://project.godot`.
 	if not path.ends_with(".tscn") and not path.ends_with(".scn"):
 		path += ".tscn"
+		path_err = McpPathValidator.path_error(path, "path", true)
+		if path_err != null:
+			return path_err
 
 	var _scene_check := McpNodeValidator.require_scene_or_error()
 	if _scene_check.has("error"):
 		return _scene_check
 	var scene_root: Node = _scene_check.scene_root
+	var external_err: Variant = linked_external_resource_error(scene_root)
+	if external_err != null:
+		return external_err
 
 	# Ensure parent directory exists
 	var dir_path := path.get_base_dir()
@@ -490,6 +513,82 @@ func close_scene(params: Dictionary) -> Dictionary:
 			"reason": "Closing a scene tab cannot be undone via editor undo",
 		}
 	}
+
+
+## Refuse a scene save that could write an external resource through a link
+## (#1320), as a ready error dict or null. `EditorNode::_save_scene` ends with
+## `_save_external_resources()`, which writes back every cached `res://`
+## resource whose edited flag is set (UndoRedo sets it on each property or
+## method change), PackedScenes excepted. That flag is not exposed to scripts,
+## so every external resource the scene references that ResourceSaver could
+## write back to its own path counts as possibly modified, and one behind a
+## link refuses the save. Mirrors the engine's walk: Object properties, Array
+## elements and Dictionary values, through nested resources.
+static func linked_external_resource_error(scene_root: Node) -> Variant:
+	var pending: Array[Object] = []
+	var nodes: Array[Node] = [scene_root]
+	while not nodes.is_empty():
+		var node: Node = nodes.pop_back()
+		pending.append(node)
+		nodes.append_array(node.get_children())
+	var visited := {}
+	var checked := {}
+	while not pending.is_empty():
+		var holder: Object = pending.pop_back()
+		for prop: Dictionary in holder.get_property_list():
+			if not (int(prop.get("usage", 0)) & PROPERTY_USAGE_STORAGE):
+				continue
+			## Walk nested Arrays and Dictionary values too (metadata such as
+			## {"items": [material]}), each container once by identity.
+			var candidates: Array = []
+			var containers: Array = [holder.get(prop.name)]
+			var seen_containers: Array = []
+			while not containers.is_empty():
+				var value: Variant = containers.pop_back()
+				match typeof(value):
+					TYPE_OBJECT:
+						candidates.append(value)
+					TYPE_ARRAY, TYPE_DICTIONARY:
+						if seen_containers.any(func(seen: Variant) -> bool: return is_same(seen, value)):
+							continue
+						seen_containers.append(value)
+						containers.append_array(value if value is Array else (value as Dictionary).values())
+			for candidate: Variant in candidates:
+				if typeof(candidate) != TYPE_OBJECT or not is_instance_valid(candidate) or not (candidate is Resource):
+					continue
+				var resource: Resource = candidate
+				if visited.has(resource.get_instance_id()):
+					continue
+				visited[resource.get_instance_id()] = true
+				var err: Variant = _external_resource_link_error(resource, checked)
+				if err != null:
+					return err
+				pending.append(resource)
+	return null
+
+
+## The link refusal for the file `resource` is saved in, or null. Built-in
+## sub-resources belong to the file before `::`. Only files the editor would
+## actually write are checked: cached, not a PackedScene, and of a type
+## ResourceSaver can save under that extension (an imported `.png` cannot be).
+static func _external_resource_link_error(resource: Resource, checked: Dictionary) -> Variant:
+	var file := resource.resource_path.get_slice("::", 0)
+	if not file.begins_with("res://") or checked.has(file):
+		return null
+	checked[file] = true
+	var saved: Resource = ResourceLoader.get_cached_ref(file)
+	## MCP never edits a Script in memory (script tools write files, which
+	## carry their own link checks), so a script from a linked addon folder
+	## cannot be the modified resource this guards against.
+	if saved == null or saved is PackedScene or saved is Script:
+		return null
+	if not ResourceSaver.get_recognized_extensions(saved).has(file.get_extension().to_lower()):
+		return null
+	var err: Variant = McpPathValidator.link_error(file, "external resource %s" % file)
+	if err == null:
+		return null
+	err.error.message += ". Saving the scene also saves its modified external resources, so this save could write through that link; save from the editor if that is intended"
+	return err
 
 
 func _save_current_scene() -> int:

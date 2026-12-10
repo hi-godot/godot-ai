@@ -31,6 +31,8 @@ var completion_held := false
 var native_changed := false
 var immediate_update_done := false
 var sources_only_root_id := 0
+var readiness_owner: TestConnection
+var readiness_at_change := ""
 
 func _enter_tree() -> void:
 	filesystem = EditorInterface.get_resource_filesystem()
@@ -111,6 +113,9 @@ func _await_reply(request_id: String) -> void:
 
 func _run_contracts() -> void:
 	connection = _new_connection()
+	# A separate owner: cases below free and replace the requesting connection.
+	readiness_owner = _new_connection()
+	readiness_owner._start_scan_tracking(filesystem)
 	for label: String in ["generation_active", "generation_fast", "generation_declined", "generation_adopted"]:
 		await _run_generation_contract(label)
 		if failed:
@@ -144,13 +149,16 @@ func _run_contracts() -> void:
 	var idle_frames := 0
 	var stayed_idle := true
 	var replies_stayed_empty := true
+	var stayed_importing := true
 	# Exceed the old polling implementation's 750 ms grace and yield at least
 	# two frames, even on a slow host. No opportunistic native frame is required.
 	while Time.get_ticks_msec() < idle_deadline or idle_frames < 2:
 		stayed_idle = stayed_idle and not filesystem.is_scanning()
 		replies_stayed_empty = replies_stayed_empty and connection.replies.is_empty()
+		stayed_importing = stayed_importing and McpConnection.get_readiness() == "importing"
 		idle_frames += 1
 		await get_tree().process_frame
+	_expect(stayed_importing, "an unaccepted requested scan released readiness")
 	_expect(stayed_idle, "controlled completion hold did not remain natively idle")
 	_expect(replies_stayed_empty, "reply escaped controlled native-idle completion hold")
 	print("SCAN_TEST controlled native-idle hold frames=", idle_frames)
@@ -163,6 +171,7 @@ func _run_contracts() -> void:
 		_finish()
 		return
 	_expect(immediate_update_done, "immediate post-reply update was not exercised")
+	_expect(McpConnection.get_readiness() != "importing", "accepted scan kept readiness held")
 	_expect(bool(connection.replies.joined.data.was_already_scanning), "concurrent request did not join scan")
 	var found_class := false
 	for entry: Dictionary in ProjectSettings.get_global_class_list():
@@ -200,6 +209,8 @@ func _run_contracts() -> void:
 	await _await_reply("external_sources")
 	_expect(bool(connection.replies.external_sources.data.was_already_scanning), "handler did not adopt a sources-only scan")
 
+	await _run_unobserved_scan_readiness_contract()
+
 	# Disposing a requester must not orphan completion or another request.
 	_write_samples(3)
 	_begin_case("disconnect")
@@ -213,6 +224,23 @@ func _run_contracts() -> void:
 
 	await _run_timeout_contract()
 	_finish()
+
+func _run_unobserved_scan_readiness_contract() -> void:
+	# A full scan nobody requested through the handler, whose worker finishes
+	# before readiness is ever sampled.
+	_begin_case("unobserved_scan")
+	_expect(McpConnection.get_readiness() != "importing", "readiness held before the unobserved scan")
+	readiness_at_change = ""
+	filesystem.filesystem_changed.connect(_capture_readiness, CONNECT_ONE_SHOT)
+	filesystem.scan()
+	_drain_worker()
+	while native_completions == completion_baseline:
+		await get_tree().process_frame
+	_expect(readiness_at_change == "importing", "unobserved scan was ready before sources_changed")
+	_expect(McpConnection.get_readiness() != "importing", "sources_changed did not release readiness")
+
+func _capture_readiness() -> void:
+	readiness_at_change = McpConnection.get_readiness()
 
 func _run_generation_contract(label: String) -> void:
 	_begin_case(label)
@@ -275,6 +303,8 @@ func _has_generation_class(label: String) -> bool:
 
 func _finish() -> void:
 	phase = "finished"
+	readiness_owner._stop_scan_tracking()
+	readiness_owner.queue_free()
 	connection.queue_free()
 	await get_tree().process_frame
 	print("SCAN_TEST_RESULT ", "FAIL" if failed else "PASS")

@@ -31,6 +31,9 @@ Ops:
         Read a live native resource graph without loading or modifying files.
         Depth 0..3; shared references, omission reasons, fixed traversal and
         64 KiB encoded-result limits. Scripted/dynamic properties excluded.
+  • mesh_surface_formats(node_path, scene_file="", offset=0, limit=16)
+        Read native ArrayMesh primitive types and array channels on one MeshInstance3D.
+        Returns at most 32 surfaces per page without extracting geometry.
   • assign(path, property, resource_path)
         Load and assign a resource to a node property. Undoable.
   • get_info(type)
@@ -65,6 +68,15 @@ Ops:
         replacement retains a backup; it is not crash-atomic. Failed
         restoration reports recovery_backup and staged_resource paths. A rare
         post-save refresh failure reports disk_committed=true explicitly.
+  • multimesh_set_instances(path, instances, mesh_path="", mesh_node_path="", scene_file="")
+        Set all placements on a MultiMeshInstance3D in target-local space.
+        Each row requires transform and may include color and custom_data
+        (four shader floats). Omitted channels default to white and four zeros.
+        The submitted and existing placements are limited to 4096 each.
+        Reuse the current mesh, load a Mesh from mesh_path, or take the mesh
+        of a MeshInstance3D at mesh_node_path. [] clears all placements.
+        One scene undo restores the original MultiMesh, including sharing.
+        Call directly for frame-budgeted processing outside batch_execute.
   • curve_set_points(points, path="", property="", resource_path="")
         Replace all points on a Curve / Curve2D / Curve3D. Auto-creates
         the curve resource if the slot is empty (curve_created flag).
@@ -137,11 +149,13 @@ def register_resource_tools(mcp: FastMCP) -> None:
             "search": resource_handlers.resource_search,
             "load": resource_handlers.resource_load,
             "inspect": resource_handlers.resource_inspect,
+            "mesh_surface_formats": resource_handlers.mesh_surface_formats,
             "assign": resource_handlers.resource_assign,
             "get_info": resource_handlers.resource_get_info,
             "create": resource_handlers.resource_create,
             "set_properties": resource_handlers.resource_set_properties,
             "sprite_frames_create": resource_handlers.sprite_frames_create,
+            "multimesh_set_instances": resource_handlers.multimesh_set_instances,
             "curve_set_points": curve_handlers.curve_set_points,
             "environment_create": environment_handlers.environment_create,
             "physics_shape_autofit": physics_shape_handlers.physics_shape_autofit,
@@ -155,6 +169,7 @@ def register_resource_tools(mcp: FastMCP) -> None:
             "search": None,
             "load": None,
             "inspect": None,
+            "mesh_surface_formats": None,
             "get_info": None,
         },
     )

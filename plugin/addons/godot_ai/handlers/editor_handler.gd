@@ -6,6 +6,24 @@ const Telemetry := preload("res://addons/godot_ai/telemetry.gd")
 const PluginReload := preload("res://addons/godot_ai/utils/plugin_reload.gd")
 const VisionRoutingScript := preload("res://addons/godot_ai/vision_routing.gd")
 const MAX_CINEMATIC_DIMENSION := 4096
+## Node3DEditorViewport::GIZMO_GRID_LAYER and GIZMO_EDIT_LAYER, the same
+## render layers used by the native per-viewport View Grid and View Gizmos controls.
+const _GRID_MASK := 1 << 25
+const _GIZMOS_MASK := 1 << 26
+const _ORTHOGRAPHIC_ANGLES := {
+	"top": Vector2(90.0, 0.0),
+	"bottom": Vector2(-90.0, 0.0),
+	"front": Vector2(0.0, 0.0),
+	"back": Vector2(0.0, 180.0),
+	"left": Vector2(0.0, 270.0),
+	"right": Vector2(0.0, 90.0),
+}
+const _ORTHOGRAPHIC_HEADINGS := {
+	0.0: Vector2(0.0, 1.0),
+	90.0: Vector2(1.0, 0.0),
+	180.0: Vector2(0.0, -1.0),
+	270.0: Vector2(-1.0, 0.0),
+}
 
 ## Handles editor state, selection, log, screenshot, and performance commands.
 
@@ -414,6 +432,47 @@ func _compute_coverage_angles(aabb: AABB) -> Array[Dictionary]:
 
 
 func take_screenshot(params: Dictionary) -> Dictionary:
+	var source: Variant = params.get("source", "viewport")
+	if not source is String:
+		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "source must be a string")
+	var view_target: Variant = params.get("view_target", "")
+	var request_id: String = params.get("_request_id", "")
+	if (source == "viewport_2d" and view_target is String
+			and not view_target.is_empty() and not request_id.is_empty() and _connection != null):
+		var root := EditorInterface.get_edited_scene_root()
+		_capture_targeted_2d_after_redraws(params, request_id, root.get_instance_id() if root != null else 0)
+		## One ledger entry covers the redraw and any optional vision worker,
+		## inside the server's 15-second editor screenshot timeout.
+		return {"_deferred": true, "_deferred_timeout_ms": 13000}
+	return _route_screenshot(params)
+
+
+func _capture_targeted_2d_after_redraws(params: Dictionary, request_id: String, scene_id: int) -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	var work := ScriptWork.begin("take_screenshot")
+	## Idle timers run after the deferred CanvasItem redraws and transform
+	## notifications. Wait before changing the viewport so its temporary
+	## transform is always restored within the same frame.
+	await tree.create_timer(0.0).timeout
+	_finish_targeted_2d_screenshot(params, request_id, scene_id)
+	ScriptWork.finish(work)
+
+
+func _finish_targeted_2d_screenshot(params: Dictionary, request_id: String, scene_id: int) -> void:
+	if (not is_instance_valid(_connection) or _connection.dispatcher == null
+			or not _connection.dispatcher.has_pending_deferred_response(request_id)):
+		return
+	var root := EditorInterface.get_edited_scene_root()
+	if (root.get_instance_id() if root != null else 0) != scene_id:
+		_connection.send_deferred_response(request_id, ErrorCodes.make(
+			ErrorCodes.EDITED_SCENE_MISMATCH, "Edited scene changed before the 2D screenshot; retry on the intended scene"))
+		return
+	var result := _route_screenshot(params)
+	if not result.get("_deferred", false):
+		_connection.send_deferred_response(request_id, result)
+
+
+func _route_screenshot(params: Dictionary) -> Dictionary:
 	## Vision Routing hook: when enabled, the capture is described by the
 	## configured vision provider on a worker thread and the text description
 	## is returned instead of the raw image (see vision_routing.gd). Off, no
@@ -425,19 +484,117 @@ func take_screenshot(params: Dictionary) -> Dictionary:
 	return _take_screenshot_impl(params)
 
 
+func get_viewport_overlays(_params: Dictionary) -> Dictionary:
+	var overlays := _read_viewport_overlays(EditorInterface.get_editor_viewport_3d())
+	return overlays if overlays.has("error") else {"data": overlays}
+
+
+static func _read_viewport_overlays(viewport: SubViewport) -> Dictionary:
+	var pane := _find_editor_ancestor(viewport, &"Node3DEditorViewport")
+	var editor := _find_editor_ancestor(pane, &"Node3DEditor")
+	var settings := EditorInterface.get_editor_settings()
+	if pane == null or editor == null or settings == null:
+		return _viewport_overlays_unavailable("3D viewport overlay controls are unavailable")
+	## The native check items share these Shortcut resources even when their
+	## labels are translated or the user has customized the key bindings.
+	var overlays := _find_viewport_overlay_checks(pane, {
+		"show_grid": settings.get_shortcut("spatial_editor/view_grid_lines"),
+		"show_gizmos": settings.get_shortcut("spatial_editor/view_gizmos"),
+	})
+	overlays.merge(_find_viewport_overlay_checks(editor, {
+		"global_grid_enabled": settings.get_shortcut("spatial_editor/view_grid"),
+	}))
+	if overlays.size() != 3:
+		return _viewport_overlays_unavailable("Could not identify the native 3D viewport overlay controls")
+	return overlays
+
+
+static func _find_viewport_overlay_checks(root: Node, shortcuts: Dictionary) -> Dictionary:
+	var checks := {}
+	for node in root.find_children("*", "MenuButton", true, false):
+		var popup := (node as MenuButton).get_popup()
+		for index in popup.item_count:
+			if not popup.is_item_checkable(index):
+				continue
+			var shortcut := popup.get_item_shortcut(index)
+			if shortcut == null:
+				continue
+			for key in shortcuts:
+				if shortcut == shortcuts[key]:
+					if checks.has(key):
+						return {}
+					checks[key] = popup.is_item_checked(index)
+	return checks
+
+
+static func _viewport_overlays_unavailable(message: String, hint := "") -> Dictionary:
+	return ErrorCodes.make_not_ready(ErrorCodes.SUB_EDITOR_VIEWPORT_UNAVAILABLE, message, false, hint)
+
+
+static func _prepare_viewport_overlays(viewport: SubViewport, params: Dictionary) -> Dictionary:
+	var overlays := _read_viewport_overlays(viewport)
+	if overlays.has("error"):
+		return overlays
+	var camera := viewport.get_camera_3d()
+	if camera == null or camera.get_parent() != viewport or not camera.get_camera_rid().is_valid():
+		return _viewport_overlays_unavailable("No editor camera for 3D viewport overlay overrides")
+	if _is_viewport_camera_preview(viewport, camera):
+		return _viewport_overlays_unavailable(
+			"Exit Camera Preview or Cinematic Preview in the 3D viewport before overriding screenshot overlays")
+	if _viewport_overlay_mask(camera.cull_mask, overlays) != camera.cull_mask:
+		return _viewport_overlays_unavailable("3D viewport overlay controls do not match the editor camera layers")
+	if params.get("show_grid", false) and not overlays.global_grid_enabled:
+		return _viewport_overlays_unavailable("The global 3D editor grid is disabled",
+			"Enable View Grid in the main 3D editor toolbar, then retry with show_grid=true.")
+	overlays.show_grid = params.get("show_grid", overlays.show_grid)
+	overlays.show_gizmos = params.get("show_gizmos", overlays.show_gizmos)
+	return overlays
+
+
+static func _viewport_overlay_mask(saved_mask: int, overlays: Dictionary) -> int:
+	return ((saved_mask & ~(_GRID_MASK | _GIZMOS_MASK))
+		| (_GRID_MASK if overlays.show_grid else 0) | (_GIZMOS_MASK if overlays.show_gizmos else 0))
+
+
 func _take_screenshot_impl(params: Dictionary) -> Dictionary:
+	var override_overlays := params.has("show_grid") or params.has("show_gizmos")
+	if override_overlays:
+		for flag in ["show_grid", "show_gizmos", "coverage"]:
+			if params.has(flag) and not params[flag] is bool:
+				return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "%s must be a boolean" % flag)
+		var requested_source: Variant = params.get("source", "viewport")
+		if not requested_source is String:
+			return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "source must be a string")
+		if requested_source != "viewport" or params.get("coverage", false):
+			return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
+				"show_grid and show_gizmos require source='viewport' and coverage=false")
 	var output_error := _screenshot_output_error(params)
 	if not output_error.is_empty():
 		return output_error
+	var orthographic := _orthographic_request(params)
+	if orthographic.has("error"):
+		return orthographic
 	var source: String = params.get("source", "viewport")
 	var max_resolution: int = params.get("max_resolution", 0)
+	if not params.get("view_target", "") is String:
+		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "view_target must be a node path string")
 	var view_target: String = params.get("view_target", "")
 	var coverage: bool = params.get("coverage", false)
 	var custom_elevation = params.get("elevation", null)
 	var custom_azimuth = params.get("azimuth", null)
 	var custom_fov = params.get("fov", null)
+	var render_mode := ""
+	if params.has("render_mode"):
+		if not params.render_mode is String:
+			return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "render_mode must be a string")
+		render_mode = params.render_mode
+		if render_mode not in ["normal", "unshaded"]:
+			return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Invalid render_mode '%s'; use 'normal' or 'unshaded'" % render_mode)
+		if source != "viewport" or coverage:
+			return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "render_mode requires source='viewport' and coverage=false")
 
-	var viewport: Viewport
+	var viewport: SubViewport
+	var overlays := {}
 	match source:
 		"viewport":
 			viewport = EditorInterface.get_editor_viewport_3d()
@@ -455,6 +612,10 @@ func _take_screenshot_impl(params: Dictionary) -> Dictionary:
 			var precheck := viewport_screenshot_precheck(EditorInterface.get_edited_scene_root())
 			if precheck.has("error"):
 				return precheck
+			if override_overlays:
+				overlays = _prepare_viewport_overlays(viewport, params)
+				if overlays.has("error"):
+					return overlays
 		"game":
 			if not EditorInterface.is_playing_scene():
 				## Same editor state as game_eval/game_command's gate below —
@@ -480,31 +641,12 @@ func _take_screenshot_impl(params: Dictionary) -> Dictionary:
 		"cinematic":
 			return _take_cinematic_screenshot(max_resolution, params)
 		"viewport_2d":
-			viewport = EditorInterface.get_editor_viewport_2d()
-			if viewport == null:
-				return ErrorCodes.make_not_ready(
-					ErrorCodes.SUB_EDITOR_VIEWPORT_UNAVAILABLE,
-					"No 2D viewport available", false)
-			var scene_root_2d := EditorInterface.get_edited_scene_root()
-			if scene_root_2d == null:
-				return ErrorCodes.make_not_ready(
-					ErrorCodes.SUB_EDITOR_NO_SCENE,
-					"No scene open — open a scene first", false,
-					"Call scene_open with a scene path (e.g. \"res://main.tscn\") first.")
-			if not view_target.is_empty() or coverage or custom_elevation != null or custom_azimuth != null or custom_fov != null:
+			if coverage or custom_elevation != null or custom_azimuth != null or custom_fov != null:
 				return ErrorCodes.make(
 					ErrorCodes.INVALID_PARAMS,
-					"view_target, coverage, elevation, azimuth, and fov are not supported with source='viewport_2d'"
+					"coverage, elevation, azimuth, and fov are not supported with source='viewport_2d'"
 				)
-			## Capture the 2D editor viewport directly; no view_target/coverage for 2D.
-			RenderingServer.force_draw(false)
-			var image_2d: Image = viewport.get_texture().get_image()
-			if image_2d == null or image_2d.is_empty():
-				return _empty_image_error(
-					"viewport_2d",
-					"Captured an empty image from the 2D viewport. The 2D viewport produced no output — typically headless mode or the 2D viewport has not drawn a frame yet."
-				)
-			return _finalize_image(image_2d, "viewport_2d", max_resolution, viewport.use_hdr_2d)
+			return _take_viewport_2d_screenshot(view_target, max_resolution)
 		_:
 			return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Invalid source '%s' — use 'viewport', 'viewport_2d', 'cinematic', or 'game'" % source)
 
@@ -535,6 +677,8 @@ func _take_screenshot_impl(params: Dictionary) -> Dictionary:
 				not_found.append(p)
 			elif not node is Node3D:
 				not_found.append(p)
+			elif not orthographic.is_empty() and node != scene_root and not scene_root.is_ancestor_of(node):
+				not_found.append(p)
 			else:
 				targets.append(node as Node3D)
 
@@ -546,6 +690,10 @@ func _take_screenshot_impl(params: Dictionary) -> Dictionary:
 			return ErrorCodes.make_not_ready(
 				ErrorCodes.SUB_EDITOR_VIEWPORT_UNAVAILABLE,
 				"No camera in 3D viewport", false)
+		if not orthographic.is_empty() and _is_viewport_camera_preview(viewport, cam):
+			return ErrorCodes.make_not_ready(
+				ErrorCodes.SUB_EDITOR_VIEWPORT_UNAVAILABLE,
+				"Exit Camera Preview or Cinematic Preview in the 3D viewport before taking an orthographic screenshot", false)
 
 		## Merge AABBs from all targets
 		var combined_aabb := _get_visual_aabb(targets[0])
@@ -589,9 +737,7 @@ func _take_screenshot_impl(params: Dictionary) -> Dictionary:
 					entry.data["ortho"] = preset.get("ortho", false)
 					images.append(entry.data)
 
-			## Restore camera state (back to perspective + original transform)
-			RenderingServer.camera_set_perspective(cam_rid, saved_fov, saved_near, saved_far)
-			RenderingServer.camera_set_transform(cam_rid, saved_xform)
+			_restore_coverage_camera(cam, saved_xform)
 
 			## Consistent with single-shot path: error if no frames rendered
 			## (e.g. headless mode where force_draw produces no output).
@@ -617,24 +763,26 @@ func _take_screenshot_impl(params: Dictionary) -> Dictionary:
 				result_data["view_target_not_found"] = not_found
 			return {"data": result_data}
 
-		## --- Custom angle / FOV path ---
-		var use_elev: float = 25.0 if custom_elevation == null else float(custom_elevation)
-		var use_azim: float = 30.0 if custom_azimuth == null else float(custom_azimuth)
+		var use_elev: float = orthographic.get("elevation", 25.0 if custom_elevation == null else float(custom_elevation))
+		var use_azim: float = orthographic.get("azimuth", 30.0 if custom_azimuth == null else float(custom_azimuth))
 		var use_fov: float = saved_fov if custom_fov == null else float(custom_fov)
 
-		var cam_xform := _frame_transform_for_aabb(combined_aabb, use_fov, use_elev, use_azim)
+		var cam_xform: Transform3D
+		var capture_fov: Variant = null
+		var ortho_frame := {}
+		if orthographic.is_empty():
+			cam_xform = _frame_transform_for_aabb(combined_aabb, use_fov, use_elev, use_azim)
+			if custom_fov != null or cam.projection != Camera3D.PROJECTION_PERSPECTIVE:
+				capture_fov = use_fov
+		else:
+			var texture := viewport.get_texture()
+			var texture_size := texture.get_size() if texture != null else Vector2.ZERO
+			ortho_frame = _orthographic_frame(combined_aabb, texture_size, cam.keep_aspect, use_elev, use_azim, cam.near, cam.far)
+			if ortho_frame.has("error"):
+				return ortho_frame
+			cam_xform = ortho_frame.transform
 
-		if custom_fov != null:
-			RenderingServer.camera_set_perspective(cam_rid, use_fov, saved_near, saved_far)
-		RenderingServer.camera_set_transform(cam_rid, cam_xform)
-		RenderingServer.force_draw(false)
-
-		var image: Image = viewport.get_texture().get_image()
-
-		## Restore camera state
-		if custom_fov != null:
-			RenderingServer.camera_set_perspective(cam_rid, saved_fov, saved_near, saved_far)
-		RenderingServer.camera_set_transform(cam_rid, saved_xform)
+		var image := _capture_viewport_image(viewport, render_mode, cam, cam_xform, capture_fov, ortho_frame, overlays)
 
 		if image == null or image.is_empty():
 			return _empty_image_error(
@@ -643,6 +791,10 @@ func _take_screenshot_impl(params: Dictionary) -> Dictionary:
 			)
 
 		var result := _finalize_image(image, "viewport", max_resolution)
+		if not render_mode.is_empty():
+			result.data["render_mode"] = render_mode
+		if override_overlays:
+			result.data["viewport_overlays"] = overlays
 		result.data["view_target"] = view_target
 		result.data["view_target_count"] = targets.size()
 		var aabb_c := combined_aabb.get_center()
@@ -655,11 +807,14 @@ func _take_screenshot_impl(params: Dictionary) -> Dictionary:
 			result.data["azimuth"] = use_azim
 		if custom_fov != null:
 			result.data["fov"] = use_fov
+		if not orthographic.is_empty():
+			result.data["orthographic_view"] = orthographic.view
+			result.data["orthographic_size"] = ortho_frame.size
 		if not not_found.is_empty():
 			result.data["view_target_not_found"] = not_found
 		return result
 
-	var image: Image = viewport.get_texture().get_image()
+	var image := _capture_viewport_image(viewport, render_mode, null, Transform3D.IDENTITY, null, {}, overlays)
 
 	if image == null or image.is_empty():
 		return _empty_image_error(
@@ -667,7 +822,99 @@ func _take_screenshot_impl(params: Dictionary) -> Dictionary:
 			"Captured an empty image from %s. The 3D viewport produced no output — typically headless mode or the 3D viewport has not drawn a frame yet." % source
 		)
 
-	return _finalize_image(image, source, max_resolution)
+	var result := _finalize_image(image, source, max_resolution)
+	if not render_mode.is_empty():
+		result.data["render_mode"] = render_mode
+	if override_overlays:
+		result.data["viewport_overlays"] = overlays
+	return result
+
+
+func _capture_viewport_image(viewport: SubViewport, render_mode: String, cam: Camera3D = null,
+		cam_xform := Transform3D.IDENTITY, fov: Variant = null, orthographic: Dictionary = {},
+		overlays: Dictionary = {}) -> Image:
+	if render_mode.is_empty() and cam == null and overlays.is_empty():
+		return _read_viewport_image(viewport)
+
+	var saved_mode := viewport.debug_draw
+	var saved_update_mode := viewport.render_target_update_mode
+	var saved_xform := Transform3D.IDENTITY
+	if cam != null:
+		saved_xform = cam.get_camera_transform()
+		if not orthographic.is_empty():
+			RenderingServer.camera_set_orthogonal(cam.get_camera_rid(), orthographic.size, orthographic.near, orthographic.far)
+		elif fov != null:
+			RenderingServer.camera_set_perspective(cam.get_camera_rid(), fov, cam.near, cam.far)
+		RenderingServer.camera_set_transform(cam.get_camera_rid(), cam_xform)
+	if not render_mode.is_empty():
+		viewport.debug_draw = Viewport.DEBUG_DRAW_UNSHADED if render_mode == "unshaded" else Viewport.DEBUG_DRAW_DISABLED
+	var overlay_camera_rid := RID()
+	var saved_cull_mask := 0
+	if not overlays.is_empty():
+		var overlay_camera := viewport.get_camera_3d()
+		overlay_camera_rid = overlay_camera.get_camera_rid()
+		saved_cull_mask = overlay_camera.cull_mask
+		RenderingServer.camera_set_cull_mask(overlay_camera_rid, _viewport_overlay_mask(saved_cull_mask, overlays))
+	# Render even if the user has another editor tab open. Neither draw swaps
+	# buffers, and the second replaces the temporary frame before returning.
+	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	RenderingServer.force_draw(false)
+	var image := _read_viewport_image(viewport)
+	if cam != null:
+		if fov != null or not orthographic.is_empty():
+			_restore_viewport_projection(cam)
+		RenderingServer.camera_set_transform(cam.get_camera_rid(), saved_xform)
+	if not render_mode.is_empty():
+		viewport.debug_draw = saved_mode
+	if overlay_camera_rid.is_valid():
+		RenderingServer.camera_set_cull_mask(overlay_camera_rid, saved_cull_mask)
+	RenderingServer.force_draw(false)
+	viewport.render_target_update_mode = saved_update_mode
+	return image
+
+
+func _read_viewport_image(viewport: Viewport) -> Image:
+	var texture := viewport.get_texture()
+	return texture.get_image() if texture != null else null
+
+
+static func _find_editor_ancestor(node: Node, native_class: StringName) -> Node:
+	while node != null and node.get_class() != native_class:
+		node = node.get_parent()
+	return node
+
+
+static func _is_viewport_camera_preview(viewport: SubViewport, camera: Camera3D) -> bool:
+	var control := _find_editor_ancestor(viewport, &"Node3DEditorViewport")
+	if control == null:
+		return false
+	# Both native preview modes attach their scene camera directly to the
+	# renderer and connect this signal, leaving get_camera_3d() unchanged.
+	for connection in control.get_incoming_connections():
+		var source: Signal = connection.signal
+		if source.get_name() == &"property_list_changed" and source.get_object() is Camera3D and source.get_object() != camera:
+			return true
+	return false
+
+
+## Put the viewport camera back after a coverage sweep. The sweep switches the
+## camera RID between perspective and orthographic, and restoring perspective
+## unconditionally left an orthographic or frustum viewport in perspective
+## until the editor next pushed its camera (#1319).
+func _restore_coverage_camera(cam: Camera3D, xform: Transform3D) -> void:
+	_restore_viewport_projection(cam)
+	RenderingServer.camera_set_transform(cam.get_camera_rid(), xform)
+
+
+static func _restore_viewport_projection(cam: Camera3D) -> void:
+	var rid := cam.get_camera_rid()
+	match cam.projection:
+		Camera3D.PROJECTION_ORTHOGONAL:
+			RenderingServer.camera_set_orthogonal(rid, cam.size, cam.near, cam.far)
+		Camera3D.PROJECTION_FRUSTUM:
+			RenderingServer.camera_set_frustum(rid, cam.size, cam.frustum_offset, cam.near, cam.far)
+		Camera3D.PROJECTION_PERSPECTIVE:
+			RenderingServer.camera_set_perspective(rid, cam.fov, cam.near, cam.far)
 
 
 ## Render the edited scene through its active Camera3D without running the
@@ -704,6 +951,160 @@ static func _screenshot_output_error(params: Dictionary) -> Dictionary:
 	if FileAccess.file_exists(save_to) and not params.get("overwrite", false):
 		return ErrorCodes.make(ErrorCodes.INVALID_PARAMS, "Screenshot already exists at %s; pass overwrite=true to replace it" % save_to)
 	return {}
+
+
+func _take_viewport_2d_screenshot(view_target: String, max_resolution: int) -> Dictionary:
+	var viewport := EditorInterface.get_editor_viewport_2d()
+	if viewport == null:
+		return ErrorCodes.make_not_ready(
+			ErrorCodes.SUB_EDITOR_VIEWPORT_UNAVAILABLE, "No 2D viewport available", false)
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		return ErrorCodes.make_not_ready(
+			ErrorCodes.SUB_EDITOR_NO_SCENE, "No scene open — open a scene first", false,
+			"Call scene_open with a scene path (e.g. \"res://main.tscn\") first.")
+
+	var target_path := ""
+	var image: Image
+	if view_target.is_empty():
+		RenderingServer.force_draw(false)
+		image = _read_viewport_2d_image(viewport)
+	else:
+		var framed := _frame_viewport_2d_target(viewport, root, view_target)
+		if framed.has("error"):
+			return framed
+		target_path = framed.path
+		image = _capture_framed_2d_image(viewport, framed.transform)
+	if image == null or image.is_empty():
+		return _empty_image_error(
+			"viewport_2d",
+			"Captured an empty image from the 2D viewport. The 2D viewport produced no output — typically headless mode or the 2D viewport has not drawn a frame yet."
+		)
+	var result := _finalize_image(image, "viewport_2d", max_resolution, viewport.use_hdr_2d)
+	if not target_path.is_empty():
+		result.data["view_target"] = target_path
+		result.data["view_target_count"] = 1
+	return result
+
+
+static func _frame_viewport_2d_target(viewport: SubViewport, root: Node, view_target: String) -> Dictionary:
+	var path := view_target.strip_edges()
+	if path.is_empty() or "," in path or ":" in path:
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "view_target requires exactly one 2D node path")
+	var node := McpScenePath.resolve(path, root)
+	var resolved_path := McpScenePath.from_node(node, root)
+	if resolved_path.is_empty():
+		return ErrorCodes.make(ErrorCodes.NODE_NOT_FOUND, "view_target '%s' was not found in the edited scene" % path)
+	var item := node as CanvasItem
+	var rect: Rect2
+	if node is Control:
+		rect = Rect2(Vector2.ZERO, node.size)
+	elif node is Sprite2D and node.texture != null:
+		rect = node.get_rect()
+	else:
+		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "view_target '%s' must be a Control or a Sprite2D with a texture" % resolved_path)
+
+	var canvas_viewport := item.get_viewport()
+	var layer := item.get_canvas_layer_node()
+	if layer != null and layer.custom_viewport is Viewport:
+		canvas_viewport = layer.custom_viewport
+	if canvas_viewport != viewport:
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "view_target '%s' belongs to a different render viewport; choose a target rendered in the 2D editor viewport" % resolved_path)
+	if not _is_visible_2d_target(item, viewport):
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "view_target '%s' is hidden in the 2D editor viewport" % resolved_path)
+	var to_canvas := item.get_global_transform_with_canvas()
+	var follow_scale := 1.0
+	if layer != null and layer.follow_viewport_enabled and layer.follow_viewport_scale != 1.0:
+		var preview: Variant = _editor_previews_2d_canvas_scale()
+		if preview == null:
+			return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Cannot determine whether the editor previews the CanvasLayer follow scale for view_target '%s'; choose a target on a layer with follow_viewport_scale=1" % resolved_path)
+		# Native viewport rendering applies follow scale about the physical
+		# viewport center, or ignores it when Preview Canvas Scale is off.
+		to_canvas = viewport.canvas_transform * layer.transform * item.get_global_transform()
+		if preview:
+			follow_scale = absf(layer.follow_viewport_scale)
+	var texture := viewport.get_texture()
+	var texture_size := texture.get_size() if texture != null else Vector2.ZERO
+	var transform: Variant = _fit_viewport_2d_rect(rect, to_canvas, viewport.get_stretch_transform(), texture_size, follow_scale)
+	if transform == null:
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "view_target '%s' needs finite nondegenerate 2D bounds and a usable viewport texture size" % resolved_path)
+	return {"path": resolved_path, "transform": transform}
+
+
+static func _is_visible_2d_target(item: CanvasItem, viewport: SubViewport) -> bool:
+	if not item.is_visible_in_tree():
+		return false
+	while item != null:
+		if (item.visibility_layer & viewport.canvas_cull_mask) == 0:
+			return false
+		if item.top_level:
+			break
+		item = item.get_parent() as CanvasItem
+	return true
+
+
+static func _editor_previews_2d_canvas_scale() -> Variant:
+	var shortcut := EditorInterface.get_editor_settings().get_shortcut("canvas_item_editor/preview_canvas_scale")
+	if shortcut == null:
+		return null
+	# The renderer has a setter, but no getter for this editor-wide toggle.
+	# Read the menu item by shortcut identity, independent of translated text.
+	for button: MenuButton in EditorInterface.get_editor_main_screen().find_children("*", "MenuButton", true, false):
+		var menu := button.get_popup()
+		for index in menu.item_count:
+			if menu.get_item_shortcut(index) == shortcut:
+				return menu.is_item_checked(index)
+	return null
+
+
+## The renderer applies stretch * global_canvas_transform * canvas * item.
+## Fit the rendered corners at unit editor zoom, then put the translation
+## back into the global canvas transform's coordinates.
+static func _fit_viewport_2d_rect(rect: Rect2, to_canvas: Transform2D, stretch: Transform2D, texture_size: Vector2, follow_scale: float = 1.0) -> Variant:
+	if not rect.is_finite() or not rect.has_area() or not texture_size.is_finite() or texture_size.x <= 0.0 or texture_size.y <= 0.0 or not is_finite(follow_scale) or follow_scale <= 0.0:
+		return null
+	var projected := stretch * to_canvas
+	var determinant := projected.determinant()
+	var stretch_determinant := stretch.determinant()
+	if not projected.is_finite() or not is_finite(determinant) or determinant == 0.0 or not is_finite(stretch_determinant) or stretch_determinant == 0.0:
+		return null
+	var first := projected * rect.position
+	var bounds := Rect2(first, Vector2.ZERO)
+	if not first.is_finite():
+		return null
+	for corner: Vector2 in [Vector2(rect.end.x, rect.position.y), Vector2(rect.position.x, rect.end.y), rect.end]:
+		var point := projected * corner
+		if not point.is_finite():
+			return null
+		bounds = bounds.expand(point)
+	if not bounds.is_finite() or not bounds.has_area():
+		return null
+	var zoom := 0.8 * minf(texture_size.x / bounds.size.x, texture_size.y / bounds.size.y) / follow_scale
+	var un_stretch := stretch.affine_inverse()
+	var center := un_stretch * bounds.get_center()
+	var viewport_center := un_stretch * (texture_size * 0.5)
+	var framed := Transform2D(Vector2(zoom, 0.0), Vector2(0.0, zoom), viewport_center - center * zoom)
+	if not framed.is_finite() or framed.x.x <= 0.0:
+		return null
+	return framed
+
+
+func _capture_framed_2d_image(viewport: SubViewport, transform: Transform2D) -> Image:
+	var saved_transform := viewport.global_canvas_transform
+	var saved_update := viewport.render_target_update_mode
+	viewport.global_canvas_transform = transform
+	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	RenderingServer.force_draw(false)
+	var image := _read_viewport_2d_image(viewport)
+	viewport.global_canvas_transform = saved_transform
+	RenderingServer.force_draw(false)
+	viewport.render_target_update_mode = saved_update
+	return image
+
+
+func _read_viewport_2d_image(viewport: SubViewport) -> Image:
+	var texture := viewport.get_texture()
+	return texture.get_image() if texture != null else null
 
 
 func _take_cinematic_screenshot(max_resolution: int, params: Dictionary = {}) -> Dictionary:
@@ -958,10 +1359,12 @@ func _finalize_image(image: Image, source: String, max_resolution: int, use_hdr_
 func _get_visual_aabb(node: Node3D) -> AABB:
 	var geometry_bounds: Variant = null
 	var visual_bounds: Variant = null
-	var pending: Array[Node3D] = [node]
+	var world := node.get_world_3d()
+	var pending: Array[Node] = [node]
 	while not pending.is_empty():
-		var current: Node3D = pending.pop_back()
-		if current is VisualInstance3D and current.is_visible_in_tree():
+		var current: Node = pending.pop_back()
+		## A nested viewport can reuse the target world even under an isolated viewport.
+		if current is VisualInstance3D and current.is_visible_in_tree() and current.get_world_3d() == world:
 			var local_bounds: AABB = current.get_aabb()
 			if local_bounds.size != Vector3.ZERO:
 				var bounds: AABB = current.global_transform * local_bounds
@@ -969,14 +1372,122 @@ func _get_visual_aabb(node: Node3D) -> AABB:
 					geometry_bounds = bounds if geometry_bounds == null else geometry_bounds.merge(bounds)
 				else:
 					visual_bounds = bounds if visual_bounds == null else visual_bounds.merge(bounds)
-		for child in current.get_children():
-			if child is Node3D:
-				pending.append(child)
+		pending.append_array(current.get_children())
 	if geometry_bounds != null:
 		return geometry_bounds
 	if visual_bounds != null:
 		return visual_bounds
 	return AABB(node.global_position - Vector3(0.5, 0.5, 0.5), Vector3.ONE)
+
+
+static func _orthographic_request(params: Dictionary) -> Dictionary:
+	if not params.has("orthographic_view"):
+		return {}
+	var view: Variant = params.orthographic_view
+	if not view is String:
+		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "orthographic_view must be a string")
+	if view != "custom" and not _ORTHOGRAPHIC_ANGLES.has(view):
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Invalid orthographic_view '%s'; use top, bottom, front, back, left, right, or custom" % view)
+	var coverage: Variant = params.get("coverage", false)
+	if not coverage is bool:
+		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "coverage must be a boolean")
+	if params.get("source", "viewport") != "viewport" or coverage or params.has("fov"):
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "orthographic_view requires source='viewport', coverage=false, and no fov")
+	var target: Variant = params.get("view_target", "")
+	if not target is String:
+		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "view_target must be a node path string")
+	if target.strip_edges().is_empty():
+		return ErrorCodes.make(ErrorCodes.MISSING_REQUIRED_PARAM, "orthographic_view requires a non-empty view_target")
+
+	if view != "custom":
+		if params.has("elevation") or params.has("azimuth"):
+			return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Named orthographic_view directions do not accept elevation or azimuth; use custom to supply angles")
+		var angles: Vector2 = _ORTHOGRAPHIC_ANGLES[view]
+		return {"view": view, "elevation": angles.x, "azimuth": angles.y}
+
+	if not params.has("elevation") or not params.has("azimuth"):
+		return ErrorCodes.make(ErrorCodes.MISSING_REQUIRED_PARAM, "orthographic_view='custom' requires both elevation and azimuth")
+	for field in ["elevation", "azimuth"]:
+		if not (params[field] is int or params[field] is float):
+			return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "%s must be a number of degrees" % field)
+	var elevation := float(params.elevation)
+	var azimuth := float(params.azimuth)
+	if not is_finite(elevation) or not is_finite(azimuth) or elevation < -90.0 or elevation > 90.0:
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Custom orthographic angles must be finite, with elevation between -90 and 90 degrees")
+	azimuth = fposmod(azimuth, 360.0)
+	return {"view": view, "elevation": elevation, "azimuth": azimuth if azimuth < 360.0 else 0.0}
+
+
+static func _orthographic_frame(aabb: AABB, viewport_size: Vector2, keep_aspect: Camera3D.KeepAspect,
+		elevation: float, azimuth: float, near_clip: float, far_clip: float = 0.0) -> Dictionary:
+	if not viewport_size.is_finite() or viewport_size.x <= 0.0 or viewport_size.y <= 0.0:
+		return ErrorCodes.make_not_ready(
+			ErrorCodes.SUB_EDITOR_VIEWPORT_EMPTY, "The 3D viewport has no usable texture size for orthographic framing", true)
+	if not aabb.is_finite() or not aabb.end.is_finite() or aabb.size.x < 0.0 or aabb.size.y < 0.0 or aabb.size.z < 0.0:
+		return _orthographic_bounds_error()
+
+	var elev := deg_to_rad(elevation)
+	var azim := deg_to_rad(azimuth)
+	var heading: Vector2 = _ORTHOGRAPHIC_HEADINGS.get(azimuth, Vector2(sin(azim), cos(azim)))
+	var horizontal := 0.0 if absf(elevation) == 90.0 else cos(elev)
+	var back := Vector3(horizontal * heading.x, sin(elev), horizontal * heading.y)
+	var right := Vector3(heading.y, 0.0, -heading.x)
+	# This basis fixes roll at the poles without a collinear looking_at up vector.
+	var basis := Basis(right, back.cross(right), back).orthonormalized()
+	var inverse := basis.transposed()
+	var center := aabb.get_center()
+	var minimum := Vector3.INF
+	var maximum := -Vector3.INF
+	for index in 8:
+		var corner := inverse * (aabb.get_endpoint(index) - center)
+		if not corner.is_finite():
+			return _orthographic_bounds_error()
+		minimum = minimum.min(corner)
+		maximum = maximum.max(corner)
+
+	var span := maximum - minimum
+	if not span.is_finite() or (span.x <= 0.0 and span.y <= 0.0):
+		return _orthographic_bounds_error()
+
+	# Use extra depth on both ends so all selected corners clear the clip
+	# planes. Keep the previous far distance when it still covers more context.
+	var near_depth := maxf(near_clip, 0.001)
+	var padding := maxf(0.01, maxf(maxf(span.x, span.y) * 0.5, span.z * 0.1))
+	var projected_center := minimum + span * 0.5
+	projected_center.z = maximum.z + near_depth + padding
+	var origin := center + basis * projected_center
+	if not origin.is_finite():
+		return _orthographic_bounds_error()
+	var projected_origin := inverse * (origin - center)
+	var far_depth := maxf(far_clip, projected_origin.z - minimum.z + padding)
+
+	# At large world coordinates, rounding the camera position can move it
+	# away from the projected center. Fit around its actual position.
+	var extent := (minimum - projected_origin).abs().max((maximum - projected_origin).abs()) * 2.0
+	var aspect := viewport_size.x / viewport_size.y
+	var keep_width := keep_aspect == Camera3D.KEEP_WIDTH
+	var size := maxf(extent.x, extent.y * aspect) / 0.8 if keep_width else maxf(extent.x / aspect, extent.y) / 0.8
+
+	# RenderingServer takes float32 projection parameters even in builds with
+	# double-precision transforms. Verify the matrix axes remain representable.
+	var projection := PackedFloat32Array([size, near_depth, far_depth])
+	for value in projection:
+		if not is_finite(value) or value <= 0.0:
+			return _orthographic_bounds_error()
+	if projection[1] >= projected_origin.z - maximum.z or projection[2] <= projected_origin.z - minimum.z:
+		return _orthographic_bounds_error()
+	var projection_width := projection[0] if keep_width else projection[0] * aspect
+	var projection_height := projection[0] / aspect if keep_width else projection[0]
+	var dimensions := PackedFloat32Array([projection_width, projection_height, 2.0 / projection_width,
+		2.0 / projection_height, projection[2] + projection[1]])
+	for value in dimensions:
+		if not is_finite(value) or value <= 0.0:
+			return _orthographic_bounds_error()
+	return {"transform": Transform3D(basis, origin), "size": projection[0], "near": projection[1], "far": projection[2]}
+
+
+static func _orthographic_bounds_error() -> Dictionary:
+	return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "The view_target bounds cannot be represented in this orthographic view")
 
 
 ## Calculate a camera Transform3D that frames the given AABB nicely.

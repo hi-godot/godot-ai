@@ -54,7 +54,14 @@ from urllib.parse import urlparse
 import httpx
 
 from godot_ai import __version__ as _PACKAGE_VERSION
-from godot_ai.protocol.errors import EditorNotReadySubCode, EditorTransportSubCode, ErrorCode
+from godot_ai.protocol.errors import (
+    EditorNotReadySubCode,
+    EditorTransportSubCode,
+    ErrorCode,
+    FilesystemDiscoverySubCode,
+    FilesystemMutationSubCode,
+    GameNotReadySubCode,
+)
 
 logger = logging.getLogger("godot-ai-telemetry")
 
@@ -1002,15 +1009,33 @@ def _safe_exception_category(exc: Exception) -> str:
     return exc.__class__.__name__
 
 
-def _safe_error_sub_code(exc: Exception) -> str | None:
-    """Return only the fixed sub-codes belonging to this error family."""
+## #1120: INVALID_PARAMS sub-codes are admitted only from the tool whose
+## refusals define them. INVALID_PARAMS from any other tool stays a bare code.
+_INVALID_PARAMS_SUB_CODE_TOOLS: dict[str, frozenset[str]] = {
+    "filesystem_manage": frozenset(m.value for m in FilesystemMutationSubCode),
+}
+
+
+def _safe_error_sub_code(exc: Exception, tool_name: str | None = None) -> str | None:
+    """Return only the fixed sub-codes belonging to this error family.
+
+    Most families are keyed on the error code alone. INVALID_PARAMS is shared
+    by every tool, so its sub-codes are also keyed on ``tool_name``.
+    """
     if exc.__class__.__name__ != "GodotCommandError":
         return None
     code = getattr(exc, "code", None)
+    allowed: frozenset[str] | set[str]
     if code == ErrorCode.EDITOR_NOT_READY:
         allowed = {m.value for m in EditorNotReadySubCode}
     elif code == ErrorCode.TRANSPORT_OUTCOME_UNKNOWN:
         allowed = {m.value for m in EditorTransportSubCode}
+    elif code == ErrorCode.FILESYSTEM_DISCOVERY_FAILED:
+        allowed = {m.value for m in FilesystemDiscoverySubCode}
+    elif code == ErrorCode.EVAL_GAME_NOT_READY:
+        allowed = {m.value for m in GameNotReadySubCode}
+    elif code == ErrorCode.INVALID_PARAMS and tool_name in _INVALID_PARAMS_SUB_CODE_TOOLS:
+        allowed = _INVALID_PARAMS_SUB_CODE_TOOLS[tool_name]
     else:
         return None
     data = getattr(exc, "data", None)
@@ -1032,6 +1057,8 @@ def _instrument(
     is_async = inspect.iscoroutinefunction(func)
     record = record_tool_usage if kind == "tool" else record_resource_usage
     extract_sub_action = _build_sub_action_extractor(func)
+    ## Only tools key INVALID_PARAMS sub-codes; a resource never matches.
+    tool_name = name if kind == "tool" else None
 
     def _emit(
         start: float,
@@ -1072,7 +1099,7 @@ def _instrument(
                 return result
             except Exception as exc:
                 err = _safe_exception_category(exc)
-                _emit(start, False, sub, sid, err, _safe_error_sub_code(exc))
+                _emit(start, False, sub, sid, err, _safe_error_sub_code(exc, tool_name))
                 raise
 
         _expose_wrapped_surface(_async_wrapper, func)
@@ -1090,7 +1117,7 @@ def _instrument(
             return result
         except Exception as exc:
             err = _safe_exception_category(exc)
-            _emit(start, False, sub, sid, err, _safe_error_sub_code(exc))
+            _emit(start, False, sub, sid, err, _safe_error_sub_code(exc, tool_name))
             raise
 
     _expose_wrapped_surface(_sync_wrapper, func)

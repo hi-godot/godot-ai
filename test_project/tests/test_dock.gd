@@ -253,8 +253,8 @@ func test_update_status_renders_transport_phase_and_transient_reason() -> void:
 	assert_eq(_dock._status_label.text, "Connecting — attempt 2")
 	assert_eq(
 		_dock._status_label.tooltip_text,
-		"Server rejected the editor auth token.",
-		"the compact primary label should keep transient detail in its tooltip",
+		"Connecting — attempt 2\nServer rejected the editor auth token.",
+		"the clipped label's tooltip carries the full heading and the transient detail",
 	)
 
 
@@ -276,7 +276,7 @@ func test_update_status_hides_stale_transient_reason_while_connected() -> void:
 	assert_eq(_dock._status_label.text, "Server connected")
 	assert_eq(
 		_dock._status_label.tooltip_text,
-		"",
+		"Server connected",
 		"an OPEN connection must not show the previous peer's transient reason",
 	)
 
@@ -2813,7 +2813,7 @@ func test_endpoint_loss_status_distinguishes_pending_exhausted_and_connected() -
 	manager._episode["state"] = McpServerLifecycleManager.READY
 	manager.transport_lost("Only the editor socket closed again.")
 	dock._update_status()
-	assert_eq(dock._status_label.text, "Connection lost")
+	assert_eq(dock._status_label.text, "Connection lost; watching for the server...")
 	assert_eq(dock._status_icon.color, Color.RED)
 	assert_contains(dock._crash_output.get_parsed_text(), "gave up after 5 attempts")
 	dock.present_lifecycle_snapshot({"state": McpServerState.READY})
@@ -2822,6 +2822,74 @@ func test_endpoint_loss_status_distinguishes_pending_exhausted_and_connected() -
 	assert_eq(dock._status_label.text, "Server connected")
 	assert_eq(dock._status_icon.color, Color.GREEN)
 	assert_false(dock._crash_panel.visible)
+	dock.free()
+
+
+func test_unproven_occupant_status_distinguishes_pending_and_final_block() -> void:
+	## An occupant nobody identified is re-probed for a while: the dock shows
+	## that wait in amber with the probed cause in the panel, and only the
+	## spent budget turns the port conflict red.
+	var dock := McpDockScript.new()
+	dock._build_ui()
+	dock._startup_grace_until_msec = 0
+	dock._post_update_server_pending = false
+	var manager := McpServerLifecycleManager.new()
+	manager.configure({"automatic_effects": false, "http_port": 8000, "ws_port": 9500})
+	manager.start_server()
+	manager.snapshot_changed.connect(dock.present_lifecycle_snapshot)
+	dock.present_transport_snapshot({"connected": false, "status": {"phase": "blocked"}})
+	var unproven := {
+		"outcome": "blocked", "reason": "occupied", "message": "peer slow", "transient": true,
+		"target": {"instance_id": "", "version": "", "port": 8000, "replaceable": false},
+	}
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, McpServerLifecycleManager.PROBE, unproven))
+	dock._update_status()
+	assert_eq(dock._status_label.text, "Port 8000 held by another process; re-probing...")
+	assert_eq(dock._status_icon.color, McpDockScript.COLOR_AMBER)
+	assert_contains(dock._crash_output.get_parsed_text(), "Re-probing in 1s (attempt 1 of 5)")
+	assert_false(dock._crash_restart_btn.visible, "an unproven occupant is never offered Replace")
+	manager._endpoint_recovery_attempts = McpServerLifecycleManager.ENDPOINT_RECOVERY_DELAYS_SECONDS.size()
+	assert_true(manager.recover_lost_endpoint(int(manager.get_status_dict().episode_id)))
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, McpServerLifecycleManager.PROBE, unproven))
+	dock._update_status()
+	assert_eq(dock._status_label.text, "Port 8000 held by another process; watching...")
+	assert_eq(dock._status_icon.color, Color.RED)
+	assert_contains(dock._crash_output.get_parsed_text(), "gave up after 5 attempts")
+	dock.free()
+
+
+func test_unknown_port_discovery_status_distinguishes_pending_and_final_block() -> void:
+	## Windows port discovery failure joins the same re-probe budget: show
+	## "; re-probing..." in amber while recovery is pending, and drop the suffix
+	## in red once the five attempts are spent.
+	var dock := McpDockScript.new()
+	dock._build_ui()
+	dock._startup_grace_until_msec = 0
+	dock._post_update_server_pending = false
+	var manager := McpServerLifecycleManager.new()
+	manager.configure({"automatic_effects": false, "http_port": 8000, "ws_port": 9500})
+	manager.start_server()
+	manager.snapshot_changed.connect(dock.present_lifecycle_snapshot)
+	dock.present_transport_snapshot({"connected": false, "status": {"phase": "blocked"}})
+	var unknown := {
+		"outcome": "blocked",
+		"reason": "port_occupancy_unknown",
+		"message": "Windows could not query listening ports; retry when port discovery is available.",
+		"transient": true,
+		"target": {"instance_id": "", "version": "", "port": 8000, "replaceable": false},
+	}
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, McpServerLifecycleManager.PROBE, unknown))
+	dock._update_status()
+	assert_eq(dock._status_label.text, "Windows port discovery unavailable; re-probing...")
+	assert_eq(dock._status_icon.color, McpDockScript.COLOR_AMBER)
+	assert_contains(dock._crash_output.get_parsed_text(), "Re-probing in 1s (attempt 1 of 5)")
+	manager._endpoint_recovery_attempts = McpServerLifecycleManager.ENDPOINT_RECOVERY_DELAYS_SECONDS.size()
+	assert_true(manager.recover_lost_endpoint(int(manager.get_status_dict().episode_id)))
+	assert_true(manager.complete_effect(manager.episode_snapshot().id, McpServerLifecycleManager.PROBE, unknown))
+	dock._update_status()
+	assert_eq(dock._status_label.text, "Windows port discovery unavailable; watching...")
+	assert_eq(dock._status_icon.color, Color.RED)
+	assert_contains(dock._crash_output.get_parsed_text(), "gave up after 5 attempts")
 	dock.free()
 
 
@@ -2869,6 +2937,40 @@ func test_unknown_port_discovery_names_the_failure_in_status_and_panel() -> void
 	assert_true(dock._port_picker_panel.visible)
 	assert_contains(dock._crash_output.get_parsed_text(), "Windows could not query listening ports")
 	assert_false(dock._crash_output.get_parsed_text().contains("occupied by another process"))
+	dock.free()
+
+
+func test_packaged_client_record_hint_names_the_hidden_record_in_status_and_panel() -> void:
+	## #1279: an MSIX-packaged AI client's private copy of the record.
+	var message := (
+		"Port 8000 is occupied by another process. A packaged (MSIX) AI client, "
+		+ "Claude_pzs8sxrjxfjjc, keeps a private copy of the Godot AI capability record in "
+		+ "C:\\Users\\u\\AppData\\Local\\Packages\\Claude_pzs8sxrjxfjjc\\LocalCache\\Local\\godot-ai, "
+		+ "which an editor started outside that package cannot see."
+	)
+	var dock := McpDockScript.new()
+	dock._build_ui()
+	dock.present_lifecycle_snapshot({
+		"state": McpServerState.FOREIGN_PORT,
+		"episode_reason": "occupied",
+		"conflict_port": 8000,
+		"blocked_hint": McpServerLifecycleManager.PACKAGED_CLIENT_RECORD_HINT,
+		"message": message,
+	})
+	dock._update_status()
+	assert_eq(dock._status_label.text, "Port 8000 held (packaged client?)")
+	assert_contains(dock._crash_output.get_parsed_text(), "Claude_pzs8sxrjxfjjc")
+	assert_true(dock._port_picker_panel.visible, "moving the port remains an option")
+	## Any other hint keeps the generic heading.
+	dock.present_lifecycle_snapshot({
+		"state": McpServerState.FOREIGN_PORT,
+		"episode_reason": "occupied",
+		"conflict_port": 8000,
+		"blocked_hint": McpServerLifecycleManager.STALE_PRE_V4_HINT,
+		"message": "",
+	})
+	dock._update_status()
+	assert_eq(dock._status_label.text, "Port 8000 held by another process")
 	dock.free()
 
 

@@ -121,6 +121,173 @@ class TestTelemetryToolSync:
         assert rec.data["error"] == "EDITOR_NOT_READY"
         assert rec.data["error_sub_code"] == "EDITOR_IMPORTING"
 
+    def test_records_filesystem_discovery_sub_code(self, isolated_collector) -> None:
+        """#1120: FILESYSTEM_DISCOVERY_FAILED carries data.sub_code naming the
+        discovery refusal path; telemetry records it as error_sub_code, and the
+        message (which names project paths) still stays local."""
+        _, sent = isolated_collector
+
+        @tel.telemetry_tool("filesystem_manage")
+        def my_tool() -> None:
+            raise GodotCommandError(
+                code="FILESYSTEM_DISCOVERY_FAILED",
+                message="Cannot establish ownership through a linked entry: res://secret-project/link",
+                data={"sub_code": "DISCOVERY_LINKED_ENTRY", "outcome": "unchanged"},
+            )
+
+        with pytest.raises(GodotCommandError):
+            my_tool()
+        _wait_for(sent, 1)
+
+        rec = sent[0]
+        assert rec.data["error"] == "FILESYSTEM_DISCOVERY_FAILED"
+        assert rec.data["error_sub_code"] == "DISCOVERY_LINKED_ENTRY"
+        assert "secret-project" not in str(rec.data)
+
+    def test_records_game_not_ready_sub_code(self, isolated_collector) -> None:
+        """EVAL_GAME_NOT_READY carries data.sub_code naming the game state;
+        telemetry records it as error_sub_code and nothing else from data."""
+        _, sent = isolated_collector
+
+        @tel.telemetry_tool("editor_manage")
+        def my_tool() -> None:
+            raise GodotCommandError(
+                code="EVAL_GAME_NOT_READY",
+                message="The game is paused at a debugger break: res://secret-project/a.gd",
+                data={"sub_code": "GAME_NOT_READY_BREAK", "game_status": {"status": "break"}},
+            )
+
+        with pytest.raises(GodotCommandError):
+            my_tool()
+        _wait_for(sent, 1)
+
+        rec = sent[0]
+        assert rec.data["error"] == "EVAL_GAME_NOT_READY"
+        assert rec.data["error_sub_code"] == "GAME_NOT_READY_BREAK"
+        assert "secret-project" not in str(rec.data)
+        assert "game_status" not in str(rec.data)
+
+    def test_game_not_ready_drops_other_families_sub_codes(self, isolated_collector) -> None:
+        _, sent = isolated_collector
+
+        @tel.telemetry_tool("editor_manage")
+        def my_tool() -> None:
+            raise GodotCommandError(
+                code="EVAL_GAME_NOT_READY",
+                message="not ready",
+                data={"sub_code": "EDITOR_PLAYING"},
+            )
+
+        with pytest.raises(GodotCommandError):
+            my_tool()
+        _wait_for(sent, 1)
+
+        assert "error_sub_code" not in sent[0].data
+
+    def test_discovery_drops_other_families_sub_codes(self, isolated_collector) -> None:
+        """Each error code admits only its own vocabulary: an EDITOR_NOT_READY
+        sub-code on a discovery failure is dropped, not mis-attributed."""
+        _, sent = isolated_collector
+
+        @tel.telemetry_tool("filesystem_manage")
+        def my_tool() -> None:
+            raise GodotCommandError(
+                code="FILESYSTEM_DISCOVERY_FAILED",
+                message="nope",
+                data={"sub_code": "EDITOR_IMPORTING"},
+            )
+
+        with pytest.raises(GodotCommandError):
+            my_tool()
+        _wait_for(sent, 1)
+
+        assert "error_sub_code" not in sent[0].data
+
+    def test_records_filesystem_mutation_refusal_sub_code(self, isolated_collector) -> None:
+        """#1120: filesystem_manage refusals stay INVALID_PARAMS and carry
+        data.sub_code naming the refusal path; telemetry records it as
+        error_sub_code while paths in the message and details stay local."""
+        _, sent = isolated_collector
+
+        @tel.telemetry_tool("filesystem_manage")
+        def my_tool(op: str) -> None:
+            raise GodotCommandError(
+                code="INVALID_PARAMS",
+                message="Move requires dependency path rewrites: res://secret-project/a.gd",
+                data={
+                    "sub_code": "MUTATION_PATH_REWRITE_EXT_RESOURCE",
+                    "outcome": "unchanged",
+                    "referenced_by": [{"path": "res://secret-project/owner.tscn"}],
+                },
+            )
+
+        with pytest.raises(GodotCommandError):
+            my_tool(op="move")
+        _wait_for(sent, 1)
+
+        rec = sent[0]
+        assert rec.data["error"] == "INVALID_PARAMS"
+        assert rec.data["error_sub_code"] == "MUTATION_PATH_REWRITE_EXT_RESOURCE"
+        assert rec.data["sub_action"] == "move"
+        assert "secret-project" not in str(rec.data)
+
+    def test_mutation_sub_code_dropped_for_other_tools(self, isolated_collector) -> None:
+        """INVALID_PARAMS is shared by every tool, so a mutation sub-code is
+        admitted only from filesystem_manage, never from another tool."""
+        _, sent = isolated_collector
+
+        @tel.telemetry_tool("node_manage")
+        def my_tool() -> None:
+            raise GodotCommandError(
+                code="INVALID_PARAMS",
+                message="nope",
+                data={"sub_code": "MUTATION_DESTINATION_EXISTS"},
+            )
+
+        with pytest.raises(GodotCommandError):
+            my_tool()
+        _wait_for(sent, 1)
+
+        assert sent[0].data["error"] == "INVALID_PARAMS"
+        assert "error_sub_code" not in sent[0].data
+
+    def test_filesystem_manage_drops_unknown_or_cross_family_sub_codes(self) -> None:
+        """Only the mutation vocabulary rides on filesystem_manage
+        INVALID_PARAMS: a discovery or free-form sub-code is dropped, and a
+        mutation sub-code on another error code is not admitted."""
+
+        def err(code: str, sub_code: object) -> GodotCommandError:
+            return GodotCommandError(code=code, message="x", data={"sub_code": sub_code})
+
+        safe = tel._safe_error_sub_code
+        assert safe(err("INVALID_PARAMS", "MUTATION_BUSY"), "filesystem_manage") == "MUTATION_BUSY"
+        assert safe(err("INVALID_PARAMS", "MUTATION_BUSY")) is None
+        assert safe(err("INVALID_PARAMS", "DISCOVERY_EXPIRED"), "filesystem_manage") is None
+        assert safe(err("INVALID_PARAMS", "res://secret.gd"), "filesystem_manage") is None
+        assert safe(err("INVALID_PARAMS", None), "filesystem_manage") is None
+        fs = "filesystem_manage"
+        assert safe(err("FILESYSTEM_DISCOVERY_FAILED", "MUTATION_BUSY"), fs) is None
+        assert safe(err("RESOURCE_NOT_FOUND", "MUTATION_BUSY"), fs) is None
+
+    def test_resource_never_admits_mutation_sub_codes(self, isolated_collector) -> None:
+        """Resources share the decorator but are not tools; their INVALID_PARAMS
+        never carries a mutation sub-code, even under the same name."""
+        _, sent = isolated_collector
+
+        @tel.telemetry_resource("filesystem_manage")
+        def my_resource() -> None:
+            raise GodotCommandError(
+                code="INVALID_PARAMS",
+                message="nope",
+                data={"sub_code": "MUTATION_BUSY"},
+            )
+
+        with pytest.raises(GodotCommandError):
+            my_resource()
+        _wait_for(sent, 1)
+
+        assert "error_sub_code" not in sent[0].data
+
     def test_sub_code_extraction_tolerates_non_dict_data(self) -> None:
         """_safe_error_sub_code duck-types on the class NAME (mirroring
         _safe_exception_category), so a foreign GodotCommandError whose

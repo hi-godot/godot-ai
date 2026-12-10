@@ -942,6 +942,14 @@ static func _client_status_sweep_entry(
 	var error_msg := str(details.get("error_msg", ""))
 	if not error_msg.is_empty():
 		entry["error"] = error_msg
+	## #1321: a configured entry whose `env` redirects interpreter or package
+	## resolution or trust still reads "configured"; name the variables.
+	var env_overrides: Variant = details.get("env_overrides", PackedStringArray())
+	if env_overrides is PackedStringArray and not env_overrides.is_empty():
+		var names: Array = []
+		for env_name in env_overrides:
+			names.append(String(env_name))
+		entry["env_overrides"] = names
 	return entry
 
 
@@ -1870,6 +1878,14 @@ static func get_server_command(trace: Callable = Callable()) -> Array[String]:
 			)
 		else:
 			print("MCP | using uvx (godot-ai==%s)" % pypi_version)
+		## Only consult an already-cached probe: this path must not add a
+		## subprocess. The dock probes uv on startup, so the cache is normally
+		## warm by the time a launch is attempted (#1242).
+		if _uv_version_searched and UvResolution.uv_version_too_old(_uv_version_cache):
+			push_warning(
+				"MCP | %s is older than %s and rejects Godot AI's launch options; update uv (`uv self update`) and restart the editor."
+				% [_uv_version_cache, UvResolution.MIN_UV_VERSION]
+			)
 		var cmd: Array[String] = [uvx]
 		cmd.append_array(UvResolution.args())
 		cmd.append_array(["--from", "godot-ai==%s" % pypi_version, "godot-ai"])
@@ -2059,6 +2075,9 @@ static func invalidate_uvx_cli_cache() -> void:
 ## so this call can never block the main thread on a subprocess.
 static func invalidate_cli_cache() -> void:
 	CliFinder.invalidate()
+	## A just-updated client may have a different version now; dropping the
+	## gate cache makes the next shape decision re-probe immediately.
+	McpClientVersionGate.clear_cache()
 
 
 static var _uv_version_cache: String = ""

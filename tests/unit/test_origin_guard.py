@@ -15,6 +15,7 @@ from godot_ai.transport.origin_guard import (
     LocalhostOnlyHTTPMiddleware,
     bind_host_for_networks,
     evaluate_loopback,
+    http_bind_host,
     is_allowed_host,
     is_allowed_origin,
     is_allowed_sec_fetch_site,
@@ -193,7 +194,7 @@ def test_sec_fetch_site_foreign_values_rejected(value: str) -> None:
 
 def test_evaluate_loopback_native_client() -> None:
     """No Origin, no Sec-Fetch-Site, loopback Host — native client path."""
-    assert evaluate_loopback(["127.0.0.1:9500"], [], []) is True
+    assert evaluate_loopback(["127.0.0.1:9500"], [], [], peer_ip="127.0.0.1") is True
 
 
 def test_evaluate_loopback_loopback_browser_passes() -> None:
@@ -203,9 +204,17 @@ def test_evaluate_loopback_loopback_browser_passes() -> None:
             ["127.0.0.1:9500"],
             ["http://127.0.0.1:9500"],
             ["same-origin"],
+            peer_ip="127.0.0.1",
         )
         is True
     )
+
+
+def test_evaluate_loopback_without_allowlist_requires_loopback_peer() -> None:
+    """#1316: a clean loopback Host from a LAN peer is refused when no
+    ``--allow-host`` allowlist is set, and so is an unknown peer."""
+    assert evaluate_loopback(["localhost:8000"], [], [], peer_ip="192.168.1.50") is False
+    assert evaluate_loopback(["localhost:8000"], [], [], peer_ip=None) is False
 
 
 def test_evaluate_loopback_cross_site_subresource_rejected() -> None:
@@ -244,13 +253,13 @@ async def _call_middleware(
     *,
     headers: list[tuple[bytes, bytes]],
     scope_type: str = "http",
-    client: tuple[str, int] | None = None,
+    client: tuple[str, int] | None = ("127.0.0.1", 50000),
 ) -> tuple[list[dict], bool]:
     """Run the middleware against a synthetic scope; return (sent, inner_called).
 
     ``client`` populates ASGI's ``scope["client"]`` (the real ``(host, port)``
-    peer). Omitted by default so loopback-only tests don't need it — the peer
-    gate is a pass-through unless ``allowed_networks`` is set.
+    peer). It defaults to a loopback peer, which the gate requires even with
+    no allowlist (#1316); pass ``None`` to leave ``scope["client"]`` unset.
     """
     inner_called = False
 
@@ -640,9 +649,33 @@ async def test_middleware_allows_loopback_peer_when_opted_in() -> None:
     assert sent[0]["status"] == 200
 
 
+async def test_middleware_rejects_non_loopback_peer_without_allowlist() -> None:
+    """#1316: with no ``--allow-host`` allowlist, a LAN peer is refused even
+    when it sends a clean ``Host: localhost``. Before the fix the peer gate
+    was a pass-through and relied on the listener being bound to loopback,
+    which ``FASTMCP_HOST=0.0.0.0`` could undo."""
+    middleware = LocalhostOnlyHTTPMiddleware(app=None)  # type: ignore[arg-type]
+    sent, inner_called = await _call_middleware(
+        middleware,
+        headers=[(b"host", b"localhost:8000")],
+        client=("192.168.1.50", 51234),
+    )
+    assert inner_called is False
+    assert sent[0]["status"] == 403
+
+
+async def test_middleware_rejects_unknown_peer_without_allowlist() -> None:
+    middleware = LocalhostOnlyHTTPMiddleware(app=None)  # type: ignore[arg-type]
+    sent, inner_called = await _call_middleware(
+        middleware, headers=[(b"host", b"127.0.0.1:8000")], client=None
+    )
+    assert inner_called is False
+    assert sent[0]["status"] == 403
+
+
 async def test_middleware_rejects_lan_host_without_opt_in() -> None:
-    # Default middleware (no networks) keeps rejecting LAN hosts. A loopback
-    # peer is irrelevant — the loopback bind already guarantees it.
+    # Default middleware (no networks) keeps rejecting LAN hosts, even from a
+    # loopback peer.
     middleware = LocalhostOnlyHTTPMiddleware(app=None)  # type: ignore[arg-type]
     sent, inner_called = await _call_middleware(
         middleware,
@@ -680,14 +713,21 @@ def test_bind_host_for_networks_prioritizes_ipv4_reachability() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_peer_ip_allowed_no_networks_is_passthrough() -> None:
-    # Loopback-only default: the kernel bind guarantees a loopback peer, so the
-    # gate is a pass-through — even when the peer is unknown — keeping behavior
-    # byte-for-byte unchanged.
-    assert peer_ip_allowed(None, None) is True
-    assert peer_ip_allowed("127.0.0.1", None) is True
-    assert peer_ip_allowed("192.168.1.50", None) is True
-    assert peer_ip_allowed("10.0.0.5", []) is True
+@pytest.mark.parametrize("networks", [None, []])
+def test_peer_ip_allowed_no_networks_requires_loopback(networks) -> None:
+    # #1316: the loopback-only default no longer trusts the bind. Only a
+    # loopback peer (127.0.0.0/8, ::1, IPv4-mapped loopback) passes.
+    assert peer_ip_allowed("127.0.0.1", networks) is True
+    assert peer_ip_allowed("127.10.20.30", networks) is True
+    assert peer_ip_allowed("::1", networks) is True
+    assert peer_ip_allowed("::ffff:127.0.0.1", networks) is True
+    assert peer_ip_allowed("192.168.1.50", networks) is False
+    assert peer_ip_allowed("10.0.0.5", networks) is False
+    assert peer_ip_allowed("::ffff:192.168.1.50", networks) is False
+    assert peer_ip_allowed("fd00::1", networks) is False
+    assert peer_ip_allowed(None, networks) is False
+    assert peer_ip_allowed("", networks) is False
+    assert peer_ip_allowed("testclient", networks) is False
 
 
 def test_peer_ip_allowed_in_network() -> None:
@@ -754,3 +794,15 @@ def test_windows_rejects_ipv6_only_bind(values):
 ])
 def test_supported_bind_families_are_unchanged(platform, values, expected):
     assert bind_host_for_networks(parse_allow_hosts(values), platform=platform) == expected
+
+
+def test_http_bind_host_defaults_to_loopback_and_ignores_fastmcp_host(monkeypatch) -> None:
+    """#1316: FASTMCP_HOST (read into ``fastmcp.settings.host``) must not move
+    the bind; only ``--allow-host`` widens it."""
+    import fastmcp
+
+    monkeypatch.setenv("FASTMCP_HOST", "0.0.0.0")
+    monkeypatch.setattr(fastmcp.settings, "host", "0.0.0.0")
+    assert http_bind_host(None) == "127.0.0.1"
+    assert http_bind_host([]) == "127.0.0.1"
+    assert http_bind_host(parse_allow_hosts(["192.168.1.0/24"])) == "0.0.0.0"

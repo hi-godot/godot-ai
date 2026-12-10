@@ -157,15 +157,44 @@ def test_replacement_is_bound_to_status_instance_and_exact_process() -> None:
 def test_status_probe_is_authenticated_and_instance_pinned() -> None:
     source = _lifecycle()
     probe = get_func_block(source, "\nstatic func _probe_with_capability(")
+    exchange = get_func_block(source, "\nstatic func _status_exchange(")
     match = get_func_block(
         source,
         "static func _authenticated_status_matches_record("
         "live: Dictionary, capability: Dictionary) -> bool:",
     )
 
-    assert '"Authorization: Bearer %s" % http_capability' in probe
-    assert "MAX_STATUS_BODY_BYTES" in probe
-    assert 'result.error = "response_too_large"' in probe
+    ## #1339: the probe runs before the listener is known to be godot-ai, so
+    ## the first exchange proves possession of the capability and never sends
+    ## it. The bearer exchange is reachable only from an older server's
+    ## refusal, and only once the operating system shows the port's listener
+    ## is the current user's own process.
+    assert "Bearer" not in probe
+    assert probe.count("_status_exchange(") == 2
+    first = probe.index("_status_exchange(port, http_capability, timeout_ms, false)")
+    refusal = probe.index(
+        'if not bool(result.get("pre_proof_server", false)):\n\t\treturn result'
+    )
+    owned = probe.index("PortResolver.port_listeners_are_own(port)")
+    ## Both exchanges share one timeout_ms: the bearer exchange gets what the
+    ## proof exchange left, and none at all once that is spent.
+    budget = probe.index("var remaining_ms := timeout_ms - exchange_ms")
+    refused = probe.index("if not own or remaining_ms <= 0:\n\t\treturn result")
+    bearer = probe.index("_status_exchange(port, http_capability, remaining_ms, true)")
+    assert first < refusal < owned < budget < refused < bearer
+    assert '"Authorization: %s %s" % [STATUS_PROOF_SCHEME, request_proof]' in exchange
+    assert (
+        'if legacy_bearer:\n\t\theaders = ["Accept: application/json", '
+        '"Authorization: Bearer %s" % http_capability]'
+    ) in exchange
+    assert exchange.count("Bearer") == 1
+    assert (
+        "if not legacy_bearer and not status_response_proves("
+        "http_capability, challenge, body, response_headers)"
+    ) in exchange
+    assert "if not legacy_bearer and is_pre_proof_refusal(" in exchange
+    assert "MAX_STATUS_BODY_BYTES" in exchange
+    assert 'result.error = "response_too_large"' in exchange
     assert 'live.get("instance_id", "")' in match
     assert 'capability.get("instance_nonce", "")' in match
 
@@ -322,3 +351,56 @@ def test_post_update_stale_pre_v4_block_is_reprobed_slowly_within_a_bound() -> N
     after_hint = block.split("STALE_PRE_V4_HINT", 1)[1]
     stale_branch = after_hint.split("if _post_update_reprobes_left > 0:", 1)[0]
     assert "request_replacement" not in stale_branch
+
+
+def test_stale_server_smoke_occupant_answers_the_status_proof(capsys) -> None:
+    """The ownership smoke's stand-in server spells the #1339 proof out by
+    hand. Pin it to the real wire format, so the smoke cannot drift from what
+    the editor sends and believes."""
+
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    from godot_ai.transport import status_proof
+
+    module = runpy.run_path(str(STALE_SERVER_SMOKE))
+    handler = module["_OccupantHandler"]
+    capability, instance = "k" * 43, "a" * 32
+    handler.stale, handler.http_capability, handler.instance = True, capability, instance
+
+    def get(headers: dict[str, str]):
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_port}/godot-ai/status", headers=headers
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, response.headers, response.read()
+        except urllib.error.HTTPError as refused:
+            return refused.code, refused.headers, refused.read()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            challenge = status_proof.new_challenge()
+            code, headers, body = get(status_proof.request_headers(capability, challenge))
+            assert code == 200
+            assert status_proof.response_proves(
+                capability, challenge, body, headers.get(status_proof.RESPONSE_PROOF_HEADER)
+            )
+            assert module["PROBE_MARKER"] in capsys.readouterr().out
+
+            ## The bearer the editor no longer sends, and a proof under another key.
+            for refused in (
+                {"Authorization": f"Bearer {capability}"},
+                status_proof.request_headers("x" * 43, challenge),
+            ):
+                code, headers, _body = get(refused)
+                assert code == 401
+                assert headers.get(status_proof.SUPPORT_HEADER) == status_proof.PROOF_VERSION
+            assert module["PROBE_MARKER"] not in capsys.readouterr().out
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)

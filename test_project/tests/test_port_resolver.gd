@@ -330,6 +330,94 @@ func test_find_all_pids_sees_live_listener_via_netstat_windows() -> void:
 	assert_false(counters.has("powershell"), "netstat found the listener; PowerShell must not run")
 
 
+# ----- listener ownership (pre-proof server fallback) -------------------
+
+func test_lsof_owner_parser_requires_the_callers_own_loopback_listener() -> void:
+	var own := "p4242\nu501\nf6\nn127.0.0.1:8000\n"
+	assert_true(McpPortResolver.lsof_listeners_are_own(own, 8000, "501"))
+	assert_true(
+		McpPortResolver.lsof_listeners_are_own(own + "f7\nn[::1]:8000\n", 8000, "501"),
+		"a second address of the same process"
+	)
+	assert_false(McpPortResolver.lsof_listeners_are_own(own, 8000, "502"), "another user's process")
+	assert_false(McpPortResolver.lsof_listeners_are_own(own, 8001, "501"), "another port")
+	assert_false(
+		McpPortResolver.lsof_listeners_are_own("p4242\nu501\nf6\nn*:8000\n", 8000, "501"),
+		"a wildcard bind does not prove who holds loopback"
+	)
+	assert_false(
+		McpPortResolver.lsof_listeners_are_own("p4242\nu501\nf6\nn[::1]:8000\n", 8000, "501"),
+		"an IPv6-only listener is not the port the probe connects to"
+	)
+	assert_false(
+		McpPortResolver.lsof_listeners_are_own(own + "p77\nu0\nf3\nn*:8000\n", 8000, "501"),
+		"one listener of another user spoils the answer"
+	)
+	assert_false(McpPortResolver.lsof_listeners_are_own("p4242\nf6\nn127.0.0.1:8000\n", 8000, "501"), "no owner field")
+	assert_false(McpPortResolver.lsof_listeners_are_own("", 8000, "501"))
+	assert_false(McpPortResolver.lsof_listeners_are_own(own, 8000, ""))
+	assert_false(McpPortResolver.lsof_listeners_are_own(own, 8000, "root"))
+
+
+func test_linux_listener_uid_parser_reads_the_kernels_socket_owner() -> void:
+	var LinuxProc := preload("res://addons/godot_ai/utils/linux_proc.gd")
+	var header := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	var table := (
+		header
+		+ "   0: 0100007F:1F40 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 31337 1 0000000000000000 100 0 0 10 0\n"
+		+ "   1: 00000000:1F41 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 31338 1 0000000000000000 100 0 0 10 0\n"
+		+ "   2: 0100007F:1F40 0100007F:D431 01 00000000:00000000 00:00000000 00000000  1001        0 31339 1 0000000000000000 20 4 30 10 -1\n"
+	)
+	assert_eq(LinuxProc.parse_tcp_listener_uids(table, 8000), {"known": true, "uids": [1000]})
+	assert_eq(LinuxProc.parse_tcp_listener_uids(table, 8001), {"known": true, "uids": [0]})
+	assert_eq(LinuxProc.parse_tcp_listener_uids(table, 9000), {"known": true, "uids": []})
+	assert_false(bool(LinuxProc.parse_tcp_listener_uids("", 8000).known))
+	assert_false(bool(LinuxProc.parse_tcp_listener_uids("garbage\n", 8000).known))
+	assert_false(
+		bool(LinuxProc.parse_tcp_listener_uids(header + "   0: 0100007F:1F40 00000000:0000 0A\n", 8000).known),
+		"a truncated row is not evidence"
+	)
+	assert_eq(LinuxProc.parse_status_uid("Name:\tgodot\nUid:\t1000\t1001\t1000\t1000\nGid:\t5\t5\t5\t5\n"), 1001, "effective uid")
+	assert_eq(LinuxProc.parse_status_uid("Name:\tgodot\n"), -1)
+	assert_eq(LinuxProc.parse_status_uid("Uid:\tnope\tnope\n"), -1)
+
+
+func test_windows_ownership_refuses_a_port_with_an_unattributed_listener() -> void:
+	## netstat can report PID 0 for one address of a port. Dropping that row
+	## would let the port's other listener answer for it.
+	var snapshot := McpPortResolver.windows_snapshot_from_netstat(0, [
+		"  TCP  127.0.0.1:8000  0.0.0.0:0  LISTENING  0\n"
+		+ "  TCP  [::1]:8000  [::]:0  LISTENING  4242\n"
+		+ "  TCP  127.0.0.1:8001  0.0.0.0:0  LISTENING  4242\n"
+	])
+	assert_eq(snapshot.listeners, {8000: [4242], 8001: [4242]})
+	assert_eq(McpPortResolver.windows_attributed_listener_pids(snapshot, 8000), [])
+	assert_eq(McpPortResolver.windows_attributed_listener_pids(snapshot, 8001), [4242])
+	assert_eq(McpPortResolver.windows_attributed_listener_pids(snapshot, 9000), [])
+	assert_eq(McpPortResolver.windows_attributed_listener_pids({"known": false, "listeners": {}}, 8001), [])
+	var from_powershell := McpPortResolver.windows_snapshot_from_powershell(0, [
+		'{"listeners":[{"LocalPort":8000,"OwningProcess":0},{"LocalPort":8000,"OwningProcess":42}]}'
+	])
+	assert_eq(McpPortResolver.windows_attributed_listener_pids(from_powershell, 8000), [])
+	var none: Array[int] = []
+	assert_false(McpPortResolver.windows_pids_owned_by_current_user(none))
+
+
+func test_port_listeners_are_own_sees_this_editors_listener() -> void:
+	## The live check on every platform: netstat and the owner SID on Windows,
+	## /proc/net/tcp on Linux, lsof on macOS.
+	var port := 51257
+	var holder := TCPServer.new()
+	if holder.listen(port, "127.0.0.1") != OK:
+		skip("could not seize a port for the ownership smoke")
+		return
+	var own := McpPortResolver.port_listeners_are_own(port)
+	holder.stop()
+	assert_true(own, "the editor's own loopback listener must read as the current user's")
+	assert_false(McpPortResolver.port_listeners_are_own(port), "a port nobody holds is not owned")
+	assert_false(McpPortResolver.port_listeners_are_own(0))
+
+
 # ----- command-line brand ----------------------------------------------
 
 func test_brand_ignores_paths_the_plugin_chose_itself() -> void:

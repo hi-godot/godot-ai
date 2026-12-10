@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
+import signal
 import socket
 import time
-from collections.abc import AsyncIterator, Iterable, Sequence
+import weakref
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import uvicorn
 from fastmcp import FastMCP
 from fastmcp.tools import Tool
 from starlette.requests import Request
@@ -114,7 +118,11 @@ from godot_ai.transport.capability import (
     validate_launch_capabilities,
     write_capabilities,
 )
-from godot_ai.transport.origin_guard import IPNetwork, LocalhostOnlyHTTPMiddleware
+from godot_ai.transport.origin_guard import (
+    DEFAULT_HTTP_BIND_HOST,
+    IPNetwork,
+    LocalhostOnlyHTTPMiddleware,
+)
 from godot_ai.transport.security import BoundedHTTPMiddleware, CapabilityAuthMiddleware
 from godot_ai.transport.websocket import GodotWebSocketServer
 
@@ -137,6 +145,33 @@ class AppContext:
     leases: LeaseRegistry
 
 
+## #1316: FastMCP reads these HTTP transport settings from ``FASTMCP_*``
+## environment variables whenever a caller leaves them unset. Each one changes
+## how our transport behaves, so the server passes them explicitly:
+## - ``path``: ``BoundedHTTPMiddleware`` applies the MCP session cap to
+##   ``/mcp`` only, and every client entry and the attach bridge expect it
+##   (``FASTMCP_STREAMABLE_HTTP_PATH`` / ``FASTMCP_SSE_PATH``).
+## - ``stateless_http``: sessionless MCP cannot deliver out-of-request catalog
+##   notifications or session tracking (``FASTMCP_STATELESS_HTTP``).
+## - ``json_response``: changes the response framing (``FASTMCP_JSON_RESPONSE``).
+## - ``host_origin_protection``: ``LocalhostOnlyHTTPMiddleware`` is the Host
+##   and Origin authority; FastMCP's own guard would refuse the LAN Host
+##   headers ``--allow-host`` admits (``FASTMCP_HTTP_HOST_ORIGIN_PROTECTION``).
+## The bind host is pinned separately by ``origin_guard.http_bind_host``.
+_PINNED_HTTP_PATHS = {"sse": "/sse"}
+_DEFAULT_MCP_HTTP_PATH = "/mcp"
+
+
+def pinned_http_transport_kwargs(transport: str) -> dict[str, Any]:
+    """HTTP transport options the server never leaves to ``FASTMCP_*`` env vars."""
+    return {
+        "path": _PINNED_HTTP_PATHS.get(transport, _DEFAULT_MCP_HTTP_PATH),
+        "json_response": False,
+        "stateless_http": False,
+        "host_origin_protection": False,
+    }
+
+
 class GodotAIFastMCP(FastMCP):
     """FastMCP server with Godot AI's ASGI diagnostics for HTTP transports."""
 
@@ -150,8 +185,16 @@ class GodotAIFastMCP(FastMCP):
         return [tool for tool in tools if tool.name not in hidden]
 
     def http_app(self, *args: Any, **kwargs: Any):
-        app = super().http_app(*args, **kwargs)
         transport = kwargs.get("transport", "http")
+        ## #1316: anything the caller leaves unset would otherwise fall back to
+        ## a ``FASTMCP_*`` environment variable. Explicit caller values win.
+        pinned = pinned_http_transport_kwargs(transport)
+        if args:
+            pinned.pop("path")
+        for key, value in pinned.items():
+            if kwargs.get(key) is None:
+                kwargs[key] = value
+        app = super().http_app(*args, **kwargs)
         if transport in ("http", "streamable-http"):
             app = StaleMcpSessionDiagnosticMiddleware(app)
         app = BoundedHTTPMiddleware(app)
@@ -221,7 +264,7 @@ _NAMED_VERB_LINES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
 ## blank line before the tilemap/tileset pair (kept for byte-stability of
 ## the no-exclusion output).
 _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
-    ("scene", "  scene_manage     create, save_as, close, get_roots\n"),
+    ("scene", "  scene_manage     create, instantiate, save_as, close, get_roots\n"),
     (
         "node",
         "  node_manage      get_children, get_groups, delete, duplicate, rename,\n"
@@ -236,14 +279,15 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
     (
         "editor",
         "  editor_manage    state, selection_get/set, monitors_get, quit, logs_clear,\n"
-        "                   game_eval\n",
+        "                   game_eval, viewport_overlays_get\n",
     ),
     (None, "  session_manage   list\n"),
     ("testing", "  test_manage      results_get\n"),
     (
         "animation",
         "  animation_manage player_create, delete, validate, add_property_track,\n"
-        "                   add_method_track, set_autoplay, play, stop, list, get,\n"
+        "                   add_bezier_track, add_method_track, add_audio_track, set_autoplay,\n"
+        "                   play, stop, list, get,\n"
         "                   create_simple, preset_fade/slide/shake/pulse,\n"
         "                   library_add/remove/list, tree_create/get,\n"
         "                   tree_node_add/remove/set, tree_connect/disconnect,\n"
@@ -255,7 +299,7 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
         "                   apply_to_node, apply_preset, shader_create, shader_get,\n"
         "                   shader_validate, shader_patch, visual_shader_create_graph,\n"
         "                   visual_shader_get, visual_shader_node_catalog,\n"
-        "                   visual_shader_edit\n",
+        "                   visual_shader_edit, inspect_surfaces\n",
     ),
     (
         "audio",
@@ -271,7 +315,7 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
     (
         "camera",
         "  camera_manage    create, configure, set_limits_2d, set_damping_2d,\n"
-        "                   follow_2d, get, list, apply_preset\n",
+        "                   follow_2d, get, list, check_framing, apply_preset\n",
     ),
     ("signal", "  signal_manage    list, connect, disconnect\n"),
     (
@@ -282,8 +326,8 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
     (
         "game",
         "  game_manage      get_scene_tree, get_node_info, get_ui_elements,\n"
-        "                   input_key, input_mouse, input_gamepad, input_action,\n"
-        "                   input_state\n",
+        "                   input_key, type_text, input_mouse, input_gamepad,\n"
+        "                   input_action, input_state\n",
     ),
     ("profiler", "  profiler_manage  start, stop, status, get\n"),
     ("autoload", "  autoload_manage  list, add, remove\n"),
@@ -301,7 +345,8 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
     (
         "resource",
         "  resource_manage  search, load, inspect, assign, get_info, create, set_properties,\n"
-        "                   sprite_frames_create, curve_set_points, environment_create,\n"
+        "                   mesh_surface_formats, sprite_frames_create, multimesh_set_instances,\n"
+        "                   curve_set_points, environment_create,\n"
         "                   physics_shape_autofit, physics_shape_generate,\n"
         "                   gradient_texture_create,\n"
         "                   noise_texture_create\n",
@@ -328,7 +373,7 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
         "navigation",
         "  navigation_manage bake, path_get\n",
     ),
-    ("csg", "  csg_manage       csg_create, csg_set_operation\n"),
+    ("csg", "  csg_manage       csg_create, csg_set_operation, bake_mesh\n"),
     ("custom", "  custom_manage    list, invoke\n"),
 )
 
@@ -339,7 +384,7 @@ _INSTRUCTIONS_FOOTER = (
     "reads when the client surfaces them):\n"
     "  godot://sessions, godot://editor/state, godot://selection/current,\n"
     "  godot://logs/recent, godot://scene/current, godot://scene/hierarchy,\n"
-    "  godot://node/{path}/properties|children|groups,\n"
+    "  godot://node/{path}/properties|children|groups|material_surfaces,\n"
     "  godot://class/{class_name},\n"
     "  godot://script/{path}, godot://shader/{path}, godot://project/info,\n"
     "  godot://project/settings, godot://materials, godot://input_map,\n"
@@ -431,6 +476,191 @@ def _startup_record_data(
     }
 
 
+ACCEPT_FAILED_MESSAGE = "Accept failed on a socket"
+
+## Consecutive failed polls required before the listener probe requests a
+## shutdown; one slow poll under load must not kill a healthy server.
+PROBE_FAILURE_THRESHOLD = 3  # threshold rationale: docs/server-lifecycle.md listener probe
+
+
+def _uvicorn_shutting_down() -> Callable[[], bool]:
+    """Return a predicate that becomes True once uvicorn starts shutting down."""
+    server_ref: weakref.ReferenceType[uvicorn.Server] | None = None
+
+    def check() -> bool:
+        nonlocal server_ref
+        ## Uvicorn closes listeners and drains active requests before sending
+        ## ASGI lifespan.shutdown (and before FastMCP's outer lifespan exits),
+        ## so a lifespan-only flag fires too late to stop the probe during a
+        ## slow drain. Restrict inspection to real uvicorn.Server instances.
+        for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)):
+            if sig is None:
+                continue
+            handler = signal.getsignal(sig)
+            owner = getattr(handler, "__self__", None)
+            if isinstance(owner, uvicorn.Server):
+                server_ref = weakref.ref(owner)
+                if owner.should_exit or owner.force_exit:
+                    return True
+        if server_ref is not None:
+            owner = server_ref()
+            if owner is not None and (owner.should_exit or owner.force_exit):
+                return True
+        return False
+
+    return check
+
+
+def listener_probe_host(
+    allow_host_networks: Sequence[IPNetwork] | None = None,
+    *,
+    configured_host: str | None = None,
+) -> str:
+    """Return the local probe address matching the HTTP listener's family."""
+    if allow_host_networks:
+        if any(isinstance(net, ipaddress.IPv4Network) for net in allow_host_networks):
+            return "127.0.0.1"
+        return "::1"
+    ## #1316: the bind never follows ``fastmcp.settings.host`` (FASTMCP_HOST),
+    ## so neither does the probe.
+    host = (configured_host if configured_host is not None else DEFAULT_HTTP_BIND_HOST).strip()
+    if ":" in host:
+        return "::1"
+    return "127.0.0.1"
+
+
+def listener_exit_request(
+    *, is_shutting_down: Callable[[], bool] | None = None
+) -> Callable[[], None]:
+    """Build the shutdown request shared by both dead-listener triggers.
+
+    It signals this process at most once, because a second SIGINT makes
+    uvicorn skip its graceful close.
+
+    SIGINT rather than SIGTERM: uvicorn replays the signal it captured before
+    FastMCP's outer lifespan has exited (see :mod:`godot_ai._signals`). A
+    replayed SIGINT unwinds that lifespan, which removes the capability record;
+    a replayed SIGTERM on Windows would take the default disposition instead.
+
+    It signals the whole process, so only a caller that owns the process may
+    arm the triggers (``create_server(exit_on_listener_loss=True)``).
+    """
+    signaled = False
+    shutting_down = _uvicorn_shutting_down() if is_shutting_down is None else is_shutting_down
+
+    def request() -> None:
+        nonlocal signaled
+        if not signaled and not shutting_down():
+            signaled = True
+            signal.raise_signal(signal.SIGINT)
+
+    return request
+
+
+def exit_on_dead_listener(
+    loop: asyncio.AbstractEventLoop, shutdown: Callable[[], None]
+) -> Callable[[], None]:
+    """Shut down once the event loop has closed one of our listeners.
+
+    On Windows the proactor's accept loop closes the listening socket for good
+    when AcceptEx fails (WinError 64 after a client resets mid-handshake) and
+    only reports it through the loop exception handler. The process would keep
+    the WebSocket port while serving nothing on HTTP, so no bridge could adopt
+    it and no new server could start.
+
+    This is one of two triggers for the same exit; :func:`watch_http_listener`
+    is the other and does not depend on the report reaching this handler.
+
+    Returns a callable that puts the previous loop exception handler back.
+    """
+    previous = loop.get_exception_handler()
+
+    def handler(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+        if previous is not None:
+            previous(loop, context)
+        else:
+            loop.default_exception_handler(context)
+        if context.get("message") == ACCEPT_FAILED_MESSAGE:
+            logger.error("A listener closed after an accept failure; shutting down.")
+            shutdown()
+
+    def restore() -> None:
+        ## Leave a handler someone installed on top of ours in place.
+        if loop.get_exception_handler() is handler:
+            loop.set_exception_handler(previous)
+
+    loop.set_exception_handler(handler)
+    return restore
+
+
+async def watch_http_listener(
+    http_port: int,
+    *,
+    host: str = "127.0.0.1",
+    poll_seconds: float,
+    shutdown: Callable[[], None],
+    probe_timeout: float | None = None,
+    stop_when: Callable[[], bool] | None = None,
+) -> None:
+    """Exit once a local connect to the HTTP port stops succeeding.
+
+    Backstop for :func:`exit_on_dead_listener`: an own connect to the port is
+    the authoritative check for a half-dead backend (WS port still held, HTTP
+    listener gone), because it exercises the same accept queue real clients
+    use. The probe only guards after it has seen one success, so a slow boot
+    that has not opened the listener yet cannot trip the exit.
+
+    ``probe_timeout`` defaults to half a poll period: a connect that outlives
+    the next poll tick is as good as failed, and deriving it keeps the probe
+    strictly contained inside one poll interval at any poll cadence. The exit
+    needs :data:`PROBE_FAILURE_THRESHOLD` consecutive failed polls so one slow
+    poll under load cannot shut a healthy server down.
+
+    ``stop_when`` stops the probe once an ordinary server shutdown begins, so
+    closing listeners during graceful request draining cannot send a second
+    SIGINT that turns draining into ``force_exit``.
+    """
+    guarded = False
+    failures = 0
+    effective_timeout = poll_seconds / 2 if probe_timeout is None else probe_timeout
+    should_stop = _uvicorn_shutting_down() if stop_when is None else stop_when
+    while True:
+        await asyncio.sleep(poll_seconds)
+        if should_stop():
+            return
+        try:
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(host, http_port),
+                timeout=effective_timeout,
+            )
+        except (OSError, asyncio.TimeoutError):
+            if should_stop():
+                return
+            if not guarded:
+                continue
+            failures += 1
+            if failures < PROBE_FAILURE_THRESHOLD:
+                logger.warning(
+                    "HTTP listener probe failed (%d/%d consecutive); will exit at %d.",
+                    failures,
+                    PROBE_FAILURE_THRESHOLD,
+                    PROBE_FAILURE_THRESHOLD,
+                )
+                continue
+            logger.error("HTTP listener stopped accepting connections; shutting down.")
+            shutdown()
+            return
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except (ConnectionError, OSError):
+            pass
+        failures = 0
+        if not guarded:
+            logger.info("HTTP listener probe healthy; guarding the port now.")
+            guarded = True
+
+
 def create_server(
     ws_port: int = 9500,
     *,
@@ -440,6 +670,7 @@ def create_server(
     owner_pid: int | None = None,
     allow_host_networks: Sequence[IPNetwork] | None = None,
     ws_socket: socket.socket | None = None,
+    exit_on_listener_loss: bool = False,
 ) -> FastMCP:
     logging.basicConfig(level=logging.INFO, format="%(name)s | %(message)s")
     capabilities = validate_launch_capabilities(capabilities.http, capabilities.websocket)
@@ -501,6 +732,13 @@ def create_server(
 
         ws_task = asyncio.create_task(ws_server.start())
         logger.info("WebSocket server starting on port %d", ws_server.port)
+        lifespan_exiting = False
+        uvicorn_shutting_down = _uvicorn_shutting_down()
+
+        def shutting_down() -> bool:
+            return lifespan_exiting or uvicorn_shutting_down()
+
+        request_listener_exit = listener_exit_request(is_shutting_down=shutting_down)
         try:
             await ws_server.wait_until_ready()
             write_capabilities(
@@ -578,6 +816,22 @@ def create_server(
             )
             logger.info("Lease-aware idle reaper armed for attach-owned server")
 
+        ## A half-dead backend (HTTP listener closed by an accept failure, WS
+        ## port still held) blocks every later attach with PORT_OCCUPIED. The
+        ## probe arms only when the caller serves HTTP from a process it owns;
+        ## in-process, embedding and --reload hosts leave it off.
+        listener_probe_task: asyncio.Task | None = None
+        if exit_on_listener_loss:
+            listener_probe_task = asyncio.create_task(
+                watch_http_listener(
+                    http_port,
+                    host=listener_probe_host(allow_host_networks),
+                    poll_seconds=poll_seconds_from_env(),
+                    shutdown=request_listener_exit,
+                    stop_when=shutting_down,
+                )
+            )
+
         ## Defer initial telemetry off the lifespan start tick — mirrors
         ## unity-mcp's 1s stdio-handshake guard so the first POST never
         ## races the MCP protocol's own startup chatter. Scheduled via
@@ -601,7 +855,10 @@ def create_server(
         loop = asyncio.get_running_loop()
         startup_handle = loop.call_later(1.0, _emit_startup)
 
+        restore_loop_handler: Callable[[], None] | None = None
         try:
+            if exit_on_listener_loss:
+                restore_loop_handler = exit_on_dead_listener(loop, request_listener_exit)
             yield AppContext(
                 registry=registry,
                 ws_server=ws_server,
@@ -609,6 +866,7 @@ def create_server(
                 leases=leases,
             )
         finally:
+            lifespan_exiting = True
             startup_handle.cancel()
             if reaper_task is not None:
                 reaper_task.cancel()
@@ -622,6 +880,14 @@ def create_server(
                     await idle_task
                 except (asyncio.CancelledError, OSError):
                     pass
+            if listener_probe_task is not None:
+                listener_probe_task.cancel()
+                try:
+                    await listener_probe_task
+                except (asyncio.CancelledError, OSError):
+                    pass
+            if restore_loop_handler is not None:
+                restore_loop_handler()
             ws_task.cancel()
             try:
                 await ws_task

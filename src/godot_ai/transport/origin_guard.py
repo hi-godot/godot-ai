@@ -41,7 +41,8 @@ authoritative LAN gate — see :func:`peer_ip_allowed`. The ``Host`` header
 is client-controlled, so a peer outside the allowed range could otherwise
 pass the range check by spoofing ``Host: <an-allowed-ip>``; gating on the
 unforgeable peer address closes that. In the default loopback-only mode the
-peer gate is a pass-through and behavior is byte-for-byte unchanged.
+peer must itself be loopback (#1316), so a listener bound off loopback by
+anything other than ``--allow-host`` still refuses LAN peers.
 
 See umbrella #343, finding #1 (audit-v2).
 """
@@ -60,6 +61,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 LOOPBACK_HOSTNAMES: frozenset[str] = frozenset({"127.0.0.1", "localhost", "[::1]"})
+DEFAULT_HTTP_BIND_HOST = "127.0.0.1"
 LOOPBACK_ORIGIN_SCHEMES: frozenset[str] = frozenset({"http", "https", "ws", "wss"})
 
 FORBIDDEN_BODY = (
@@ -156,6 +158,17 @@ def bind_host_for_networks(
     return "::"  # noqa: S104 — allowlist is IPv6-only, no IPv4 to serve
 
 
+def http_bind_host(networks: Sequence[IPNetwork] | None) -> str:
+    """The HTTP listener's bind address: loopback unless ``--allow-host`` widens it.
+
+    Callers pass this to uvicorn explicitly instead of leaving the host to
+    ``fastmcp.settings.host``, which honours ``FASTMCP_HOST``: a value left in
+    the user's environment by another FastMCP project must not move the bind
+    off loopback (#1316). ``--allow-host`` is the only way to widen it.
+    """
+    return bind_host_for_networks(networks) or DEFAULT_HTTP_BIND_HOST
+
+
 def _host_ip_in_networks(host_header: str, networks: Sequence[IPNetwork] | None) -> bool:
     """Whether the Host header's IP literal falls inside one of ``networks``.
 
@@ -187,15 +200,14 @@ def peer_ip_allowed(peer_ip: str | None, allowed_networks: Sequence[IPNetwork] |
     the WebSocket server), which the client cannot forge, must itself be
     loopback or fall inside an allowed network.
 
-    With no allowlist (the default), the transport stays bound to loopback,
-    so the kernel already guarantees a loopback peer and this is a
-    pass-through that keeps the original behavior byte-for-byte — including
-    contexts (e.g. unit scopes) where the peer address isn't populated.
-    When an allowlist *is* set but the peer can't be determined, it fails
-    closed: better to refuse than to fall back to the spoofable header.
+    With no allowlist (the default), the peer must be loopback (127.0.0.0/8,
+    ``::1``, or IPv4-mapped loopback). The listener is bound to loopback in
+    that mode, but the gate does not trust the bind: a listener moved off
+    loopback by something other than ``--allow-host`` (``FASTMCP_HOST`` before
+    #1316, or an embedding host) still refuses LAN peers. A peer that can't
+    be determined fails closed in both modes: better to refuse than to fall
+    back to the spoofable header.
     """
-    if not allowed_networks:
-        return True
     if not peer_ip:
         return False
     ## Strip an IPv6 zone id (``fe80::1%eth0``) before parsing.
@@ -212,6 +224,8 @@ def peer_ip_allowed(peer_ip: str | None, allowed_networks: Sequence[IPNetwork] |
         ip = ip.ipv4_mapped
     if ip.is_loopback:
         return True
+    if not allowed_networks:
+        return False
     return any(ip in net for net in allowed_networks)
 
 
@@ -310,7 +324,7 @@ def evaluate_loopback(
     passes once both its peer address and Host IP are allowed.
 
     When ``allowed_networks`` is None (the loopback-only default), the peer
-    gate is a pass-through and behavior is byte-for-byte unchanged.
+    gate requires a loopback peer (#1316).
     """
     if len(hosts) > 1 or len(origins) > 1:
         return False
@@ -368,7 +382,7 @@ class LocalhostOnlyHTTPMiddleware:
 
         ## ASGI populates ``scope["client"]`` with the real ``(host, port)``
         ## peer — unforgeable, unlike the Host header. ``None`` in unusual
-        ## servers; the peer gate fails closed for it only when opted in.
+        ## servers; the peer gate fails closed for it (#1316).
         client = scope.get("client")
         peer_ip = client[0] if client else None
 
@@ -419,7 +433,7 @@ def make_websocket_request_guard():
         ## upgrade) — unforgeable, unlike the Host header. It's a
         ## ``(host, port[, flowinfo, scopeid])`` tuple, or None if the
         ## socket is already gone; the peer gate fails closed for None
-        ## only when opted in.
+        ## (#1316).
         remote = getattr(connection, "remote_address", None)
         peer_ip = remote[0] if remote else None
         if evaluate_loopback(hosts, origins, sec_fetch_sites, networks, peer_ip):

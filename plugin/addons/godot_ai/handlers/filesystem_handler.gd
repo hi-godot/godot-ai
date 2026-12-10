@@ -21,6 +21,8 @@ class ScanCompletion extends RefCounted:
 	var last_root_id := 0
 	var root_changes := 0
 	var required_root_changes := 1
+	## Deferred requests waiting on this scan, keyed by their ScriptWork id.
+	var waiters: Dictionary = {}
 
 
 ## Godot clears is_scanning() before full-scan script registration finishes.
@@ -40,7 +42,7 @@ func _init(connection: McpConnection = null) -> void:
 func read_file(params: Dictionary) -> Dictionary:
 	var path: String = params.get("path", "")
 
-	var path_err = McpPathValidator.path_error(path, "path")
+	var path_err = McpPathValidator.read_error(path, "path")
 	if path_err != null:
 		return path_err
 
@@ -106,6 +108,10 @@ func write_file(params: Dictionary) -> Dictionary:
 		data["committed"] = true
 		data["import_settled"] = existed_before
 		data["import_settle"] = "already_known" if existed_before else "not_waited"
+	## A script open in the Script Editor kept showing the old text (#1272).
+	## Scripts only: Godot's public API cannot name a clean text-file tab.
+	if not ScriptHandler.script_language(path).is_empty():
+		ScriptHandler.refresh_open_script_tab(data, path, content)
 	McpResourceIO.attach_cleanup_hint(data, existed_before, [path])
 
 	## Fresh `.gd` writes take create_script's import-settle deferral (#714,
@@ -220,11 +226,12 @@ func _set_import_config(params: Dictionary) -> Dictionary:
 func _read_import_config(path: Variant, for_write := false) -> Dictionary:
 	if not path is String:
 		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "path must be a string")
-	var path_error: Variant = McpPathValidator.path_error(path, "path", for_write)
+	# import_get returns the sidecar's options, so a read refuses links as well.
+	var path_error: Variant = McpPathValidator.path_error(path, "path", true) if for_write else McpPathValidator.read_error(path, "path")
 	if path_error != null:
 		return path_error
 	var sidecar: String = path + IMPORT_SIDECAR_SUFFIX
-	path_error = McpPathValidator.path_error(sidecar, "import sidecar", for_write)
+	path_error = McpPathValidator.path_error(sidecar, "import sidecar", true) if for_write else McpPathValidator.read_error(sidecar, "import sidecar")
 	if path_error != null:
 		return path_error
 	if not FileAccess.file_exists(path) or not FileAccess.file_exists(sidecar):
@@ -451,8 +458,8 @@ func scan_filesystem(params: Dictionary) -> Dictionary:
 	var request_id: String = params.get("_request_id", "")
 	# Async path: a scan can't be awaited on the calling frame without freezing
 	# the editor, so hand control back to the dispatcher (DEFERRED_RESPONSE) and
-	# push the real reply from a static coroutine once the scan settles — by
-	# which point new class_names are registered.
+	# push the real reply from a native-signal handoff once the scan settles —
+	# by which point new class_names are registered.
 	if _connection != null and not request_id.is_empty():
 		_finish_scan_deferred(_connection, request_id, efs)
 		return McpDispatcher.DEFERRED_RESPONSE
@@ -487,6 +494,8 @@ static func _get_or_start_scan(efs: EditorFileSystem) -> ScanCompletion:
 	var completion := ScanCompletion.new()
 	completion.last_root_id = efs.get_filesystem().get_instance_id()
 	_active_scan = completion
+	# Hold readiness from initiation: no frame may ever see this scan running.
+	McpConnection.note_scan_requested()
 	# Connect before scan(): non-threaded scans may finish inside that call.
 	# Observe the native boundary synchronously: an older deferred signal can
 	# arrive during a newer scan. Keep listening when another scan is active.
@@ -518,6 +527,7 @@ static func _on_scan_completed(_exist: bool, completion: ScanCompletion, work: i
 		efs.scan()
 		return
 	completion.accepted = true
+	McpConnection.note_scan_accepted()
 	efs.sources_changed.disconnect(_on_scan_completed.bind(completion, work, efs))
 	# The accepted scan is complete even if a later listener starts another.
 	# Leave this signal callback before releasing waiters or native-work ownership.
@@ -527,52 +537,78 @@ static func _on_scan_completed(_exist: bool, completion: ScanCompletion, work: i
 static func _finish_scan_completion(completion: ScanCompletion, work: int) -> void:
 	completion.completed = true
 	ScriptWork.finish(work)
+	for waiter: Dictionary in completion.waiters.values():
+		_settle_scan_waiter(waiter, true)
 
 
-## `static` is load-bearing for the same reason as ScriptHandler's deferred
-## finish: the coroutine must outlive the handler RefCounted, which can be freed
-## mid-await (e.g. an editor_reload_plugin fired during the scan). Parameterise
-## everything; reference no instance state.
+## A deferred reply is a native-signal handoff, not a suspended GDScript frame
+## (#1344). The scan a request waits for can register a changed copy of this
+## very script, for example right after a plugin update. Godot then cancels
+## every suspended coroutine in it, so a coroutine-held reply never arrived:
+## the dispatcher synthesised a 30 s DEFERRED_TIMEOUT and the request's
+## ScriptWork entry leaked, blocking later updates. Named callbacks and bound
+## arguments survive that reload, as in utils/plugin_reload.gd. Each waiter
+## replies once: from the scan's deferred completion, or from a real-time
+## timer that no project pause or time scale can hold back.
 static func _finish_scan_deferred(
 	connection: McpConnection,
 	request_id: String,
 	efs: EditorFileSystem,
 ) -> void:
-	var work := ScriptWork.begin("scan_filesystem")
-	await _settle_scan(connection, request_id, efs)
-	ScriptWork.finish(work)
-
-
-static func _settle_scan(
-	connection: McpConnection, request_id: String, efs: EditorFileSystem,
-) -> void:
-	if not is_instance_valid(connection):
+	if not is_instance_valid(connection) or efs == null:
 		return
 	var tree := connection.get_tree()
 	if tree == null:
 		return
-	var classes_before := ProjectSettings.get_global_class_list().size()
-	var was_already_scanning := _has_pending_scan() or efs.is_scanning()
-	var deadline_ms := Time.get_ticks_msec() + _SCAN_SETTLE_MAX_MSEC
+	var waiter := {
+		"connection": connection,
+		"request_id": request_id,
+		"work": ScriptWork.begin("scan_filesystem"),
+		"classes_before": ProjectSettings.get_global_class_list().size(),
+		"was_already_scanning": _has_pending_scan() or efs.is_scanning(),
+		"settled": false,
+	}
 	var completion := _get_or_start_scan(efs)
-	# Hand back a frame so _dispatch() registers this request as deferred before
-	# the coroutine can push a reply (mirrors McpResourceIO.finish_text_write_deferred).
-	await tree.process_frame
-	while not completion.completed and Time.get_ticks_msec() < deadline_ms:
-		if not is_instance_valid(connection):
-			return
-		await tree.process_frame
+	# Keyed by id, not by value: the waiter holds callables bound to itself.
+	completion.waiters[waiter.work] = waiter
+	waiter["waiters"] = completion.waiters
+	var timer := tree.create_timer(_SCAN_SETTLE_MAX_MSEC / 1000.0, true, false, true)
+	var on_timeout := _settle_scan_waiter.bind(waiter, false)
+	waiter["timer"] = timer
+	waiter["on_timeout"] = on_timeout
+	timer.timeout.connect(on_timeout, CONNECT_ONE_SHOT)
+	if completion.completed:
+		# Never reply inside the dispatching frame: the dispatcher registers
+		# this request as deferred only after the handler returns.
+		_settle_scan_waiter.call_deferred(waiter, true)
+
+
+static func _settle_scan_waiter(waiter: Dictionary, completed: bool) -> void:
+	if bool(waiter.get("settled", true)):
+		return
+	waiter.settled = true
+	var waiters: Dictionary = waiter.get("waiters", {})
+	waiters.erase(waiter.work)
+	var timer = waiter.get("timer")
+	var on_timeout: Callable = waiter.get("on_timeout", Callable())
+	if is_instance_valid(timer) and on_timeout.is_valid() and timer.timeout.is_connected(on_timeout):
+		timer.timeout.disconnect(on_timeout)
+	# Drop the self-references so the waiter can be freed.
+	waiter.erase("on_timeout")
+	waiter.erase("timer")
+	waiter.erase("waiters")
+	ScriptWork.finish(int(waiter.work))
+	var connection = waiter.get("connection")
 	if not is_instance_valid(connection):
 		return
-	var completed := completion.completed
 	var classes_after := ProjectSettings.get_global_class_list().size()
-	connection.send_deferred_response(request_id, {
+	connection.send_deferred_response(waiter.request_id, {
 		"data": {
 			"scan_completed": completed,
 			"scan_settle": "settled" if completed else "timeout",
-			"was_already_scanning": was_already_scanning,
+			"was_already_scanning": waiter.was_already_scanning,
 			"global_class_count": classes_after,
-			"global_classes_registered_delta": classes_after - classes_before,
+			"global_classes_registered_delta": classes_after - int(waiter.classes_before),
 			"undoable": false,
 			"reason": "Filesystem scan is an editor operation",
 		}

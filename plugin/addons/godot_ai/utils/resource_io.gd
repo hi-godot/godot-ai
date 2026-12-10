@@ -69,6 +69,9 @@ static func validate_home(params: Dictionary, require_property: bool = true) -> 
 ## Windows retains a recovery backup during replacement; this is not crash-atomic.
 ## Validation and staging failures leave the destination untouched; a cache-copy
 ## failure after replacement explicitly reports disk_committed=true.
+## `authorize_commit`, when supplied for a staged save, returns an error dict
+## or an empty dict immediately before publish. Use it to recheck a live source
+## or pending request after ResourceSaver has pumped editor frames.
 ##
 ## `pause_target` should be the handler's `McpConnection`. When supplied,
 ## `pause_processing` is flipped on around `ResourceSaver.save()` so the
@@ -92,6 +95,7 @@ static func save_to_disk(
 	pause_target: McpConnection = null,
 	refresh_cached: bool = false,
 	staged_replace: bool = false,
+	authorize_commit: Callable = Callable(),
 ) -> Dictionary:
 	var path_err = McpPathValidator.path_error(resource_path, "resource_path", true)
 	if path_err != null:
@@ -149,6 +153,19 @@ static func save_to_disk(
 		)
 	var replacement_fields := {}
 	if staged_replace:
+		if authorize_commit.is_valid():
+			var commit_result: Variant = authorize_commit.call()
+			var commit_error := _commit_refusal(commit_result, label, resource_path)
+			if not commit_error.is_empty():
+				var cleanup_err := DirAccess.remove_absolute(ProjectSettings.globalize_path(save_path))
+				var raw_details: Variant = commit_error.error.get("data", {})
+				var details: Dictionary = raw_details if raw_details is Dictionary else {}
+				details["disk_committed"] = false
+				if cleanup_err != OK:
+					details["staged_resource"] = save_path
+					commit_error.error["message"] += "; the staged file could not be removed: %s" % save_path
+				commit_error.error["data"] = details
+				return commit_error
 		replacement_fields = _replace_staged_file(save_path, resource_path, existed_before and OS.get_name() == "Windows", Callable(), overwrite)
 		if replacement_fields.has("error"):
 			return replacement_fields
@@ -184,6 +201,23 @@ static func save_to_disk(
 	data.merge(replacement_fields, true)
 	data.merge(extra_fields, true)
 	return {"data": data}
+
+
+## The error dict an `authorize_commit` result asks for, or {} to publish.
+## The contract is {} to allow or an `ErrorCodes.make` dict to refuse. Any
+## other shape (a non-Dictionary, or a non-empty Dictionary without an `error`
+## Dictionary) becomes an INTERNAL_ERROR, so the caller still removes the
+## stage file instead of failing at runtime and leaving it behind (#1319).
+static func _commit_refusal(result: Variant, label: String, resource_path: String) -> Dictionary:
+	if result is Dictionary:
+		if result.is_empty():
+			return {}
+		if result.get("error") is Dictionary:
+			return result
+	return ErrorCodes.make(
+		ErrorCodes.INTERNAL_ERROR,
+		"Commit authorization for %s at %s returned a malformed result (%s); the destination was not changed" % [label, resource_path, type_string(typeof(result))]
+	)
 
 
 ## Windows rename deletes an existing destination first. Move only into absent
