@@ -9,8 +9,9 @@ its port.
 When a foreign process owns either port, Godot AI does not kill or reuse it.
 The dock reports the conflict and suggests free replacements, for example:
 
-> Port 8642 is occupied by an incompatible server. Choose both ports below,
-> click Apply + Reload, then Configure your AI clients to use the new pair.
+> Port 8642 is in use by an incompatible server. Choose both ports below,
+> click Apply and Restart Server, then Configure your AI clients to use the new
+> pair.
 
 This guide covers that foreign-process case. If the dock identifies a stale
 Godot AI process that it can prove belongs to the same local account, use the
@@ -28,7 +29,8 @@ simpler when another tool owns the same pair.
 ## 2. Apply the ports in the dock
 
 1. In the conflict panel, choose distinct HTTP and WebSocket ports.
-2. Click **Apply + Reload**. The plugin saves the effective pair and reloads.
+2. Click **Apply and Restart Server**. The plugin saves the effective pair and
+   reloads, which restarts its server on the new ports.
 3. Reconfigure your clients as described below.
 
 For manual changes in **Editor → Editor Settings**, a migrated installation's

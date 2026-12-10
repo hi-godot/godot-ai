@@ -67,6 +67,27 @@ func test_toggle_disabled_when_godot_ai_disable_telemetry_set() -> void:
 	assert_true(disabled, "toggle must be disabled when GODOT_AI_DISABLE_TELEMETRY=true")
 
 
+func test_locked_toggle_says_why_in_plain_sight() -> void:
+	## A greyed switch whose reason lives only in a tooltip looks broken.
+	_clear_env_vars()
+	OS.set_environment(_ENV1, "true")
+	var pair := _make_dock_with_toggle()
+	var dock: McpDock = pair[0]
+	var toggle: CheckButton = pair[1]
+	var hint := Label.new()
+	dock._telemetry_hint = hint
+	dock._load_telemetry_setting()
+	var locked_text := hint.text
+	_clear_env_vars()
+	dock._load_telemetry_setting()
+	var free_text := hint.text
+	hint.free()
+	toggle.free()
+	dock.free()
+	assert_contains(locked_text, "environment variable")
+	assert_contains(free_text, "Turning it off applies right away")
+
+
 func test_toggle_disabled_when_disable_telemetry_set() -> void:
 	_clear_env_vars()
 	OS.set_environment(_ENV2, "1")

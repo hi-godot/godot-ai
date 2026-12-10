@@ -44,6 +44,8 @@ extends RefCounted
 ## slot and a `model_placeholder` suggestion instead of a baked-in id -
 ## third-party model ids retire, and only the account holder gets notified
 ## when one does.
+const Palette := preload("res://addons/godot_ai/dock_panels/dock_palette.gd")
+
 const PROVIDERS := {
 	"groq": {
 		"label": "Groq",
@@ -510,7 +512,7 @@ func _strip_think(text: String) -> String:
 	return out
 
 
-## Minimal vision call used by the "Test connection" button. Sends the same
+## Minimal vision call used by the "Test Connection" button. Sends the same
 ## image-bearing body shape as real routing (with the 2x2 placeholder PNG),
 ## so one click validates key + model existence + image capability - a
 ## text-only or retired model id fails loudly here instead of at screenshot
@@ -850,7 +852,7 @@ func build_section(parent: VBoxContainer) -> void:
 
 	var header := Label.new()
 	header.text = "Vision Routing"
-	header.add_theme_font_size_override("font_size", 18)
+	header.theme_type_variation = &"HeaderSmall"
 	box.add_child(header)
 
 	var provider_row := HBoxContainer.new()
@@ -916,7 +918,7 @@ func build_section(parent: VBoxContainer) -> void:
 
 	_tab_key_hint = Label.new()
 	_tab_key_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_tab_key_hint.add_theme_color_override("font_color", Color(0.55, 0.55, 0.55))
+	Palette.tint(_tab_key_hint, Palette.ROLE_MUTED)
 	box.add_child(_tab_key_hint)
 
 	_tab_model_label = Label.new()
@@ -933,18 +935,18 @@ func build_section(parent: VBoxContainer) -> void:
 
 	_tab_model_hint = Label.new()
 	_tab_model_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_tab_model_hint.add_theme_color_override("font_color", Color(0.55, 0.55, 0.55))
+	Palette.tint(_tab_model_hint, Palette.ROLE_MUTED)
 	box.add_child(_tab_model_hint)
 
 	var test_row := HBoxContainer.new()
 	var test_button := Button.new()
-	test_button.text = "Test connection"
+	test_button.text = "Test Connection"
 	test_button.pressed.connect(_on_test_connection)
 	_tab_test_button = test_button
 	test_row.add_child(test_button)
 	_tab_status = Label.new()
 	_tab_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_tab_status.add_theme_color_override("font_color", Color(0.55, 0.55, 0.55))
+	Palette.tint(_tab_status, Palette.ROLE_MUTED)
 	test_row.add_child(_tab_status)
 	box.add_child(test_row)
 
@@ -1018,7 +1020,9 @@ func _sync_provider_ui() -> void:
 	if _tab_model_label != null and is_instance_valid(_tab_model_label):
 		_tab_model_label.text = "Model id (required) - %s" % provider.get("label", provider_id)
 	if _tab_model_edit != null and is_instance_valid(_tab_model_edit):
-		_tab_model_edit.placeholder_text = str(provider.get("model_placeholder", ""))
+		## "e.g." so the greyed suggestion cannot be mistaken for a value
+		## that is already filled in.
+		_tab_model_edit.placeholder_text = "e.g. %s" % provider.get("model_placeholder", "")
 		_tab_model_edit.tooltip_text = "The vision model this provider should ping. Yours to maintain: when a model id retires, replace it here."
 	if _tab_model_hint != null and is_instance_valid(_tab_model_hint):
 		_tab_model_hint.text = (
@@ -1035,17 +1039,18 @@ func _on_test_connection() -> void:
 	var provider := _provider_with_model(provider_id)
 	var env_name := str(PROVIDERS.get(provider_id, PROVIDERS["groq"]).get("env", ""))
 	if str(provider.get("model", "")).is_empty():
-		_tab_status.text = "No model id set for %s - add one below." % provider.get("label", provider_id)
+		## "above": both fields sit over this status line.
+		_tab_status.text = "No model id set for %s - add one above." % provider.get("label", provider_id)
 		return
 	var api_key := _resolved_api_key(provider_id)
 	if api_key.is_empty():
-		_tab_status.text = "No key set - add one below or set %s." % env_name
+		_tab_status.text = "No key set - add one above or set %s." % env_name
 		return
 	var running: Thread = _threads.get("_test")
 	if running != null and running.is_started() and running.is_alive():
 		return
 	var previous_status := _tab_status.text
-	_tab_status.text = "Testing..."
+	_tab_status.text = "Testing…"
 	if _tab_test_button != null and is_instance_valid(_tab_test_button):
 		_tab_test_button.disabled = true
 	var key_source := "stored key"
@@ -1061,7 +1066,7 @@ func _on_test_connection() -> void:
 	var start_err := thread.start(_ping_worker.bind(provider, api_key))
 	if start_err != OK:
 		## A failed thread start must not leave the button disabled and the
-		## status stuck on "Testing..." forever.
+		## status stuck on "Testing…" forever.
 		_threads.erase("_test")
 		_ping_context.clear()
 		_tab_status.text = previous_status
