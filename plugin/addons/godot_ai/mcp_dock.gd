@@ -1980,8 +1980,15 @@ func _on_client_action_button_pressed(client_id: String, action: String) -> void
 ## most likely another Godot editor's server; `unreadable` marks a client
 ## whose current entry could not be inspected. Both start unticked (A3).
 func configure_plan(client_ids: Array) -> Array[Dictionary]:
-	var our_port := ClientConfigurator.http_port()
+	## The worker writes the port from this same captured context (the
+	## activation policy), which can differ from a just-edited EditorSetting.
 	var context := ClientConfigurator.capture_launch_context()
+	var our_port := int(context.get("http_port", ClientConfigurator.http_port()))
+	## Finding 5: while another server holds this editor's port, an entry
+	## that already names it reaches that server, not this editor.
+	var port_held_elsewhere := (
+		int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED)) == ServerStateScript.INCOMPATIBLE
+	)
 	var previews := {}
 	var foreign_ports := []
 	for raw_id in client_ids:
@@ -2009,6 +2016,7 @@ func configure_plan(client_ids: Array) -> Array[Dictionary]:
 		var elsewhere := false
 		var unknown_endpoint := false
 		var remote := false
+		var held_elsewhere := false
 		for raw_entry in preview.get("entries", []):
 			var entry: Dictionary = (raw_entry as Dictionary).duplicate()
 			var port := int(entry.get("port", 0))
@@ -2019,6 +2027,10 @@ func configure_plan(client_ids: Array) -> Array[Dictionary]:
 			entry["remote"] = not host.is_empty()
 			var foreign := host.is_empty() and port > 0 and port != our_port
 			entry["elsewhere"] = foreign and bool(in_use.get(port, false))
+			entry["held_elsewhere"] = (
+				port_held_elsewhere and host.is_empty() and port == our_port and not bool(entry["unknown"])
+			)
+			held_elsewhere = held_elsewhere or bool(entry["held_elsewhere"])
 			entries.append(entry)
 			unknown_endpoint = unknown_endpoint or bool(entry["unknown"])
 			remote = remote or bool(entry["remote"])
@@ -2040,6 +2052,8 @@ func configure_plan(client_ids: Array) -> Array[Dictionary]:
 			"unreadable": unreadable,
 			"unknown_endpoint": unknown_endpoint,
 			"remote": remote,
+			"held_elsewhere": held_elsewhere,
+			"our_port": our_port,
 			"entries": entries,
 		})
 	return plan
@@ -2057,7 +2071,7 @@ static func _plan_item_needs_review(item: Dictionary) -> bool:
 
 
 static func _plan_item_default_on(item: Dictionary) -> bool:
-	for key in ["elsewhere", "unreadable", "unknown_endpoint", "remote"]:
+	for key in ["elsewhere", "unreadable", "unknown_endpoint", "remote", "held_elsewhere"]:
 		if bool(item.get(key, false)):
 			return false
 	return true
@@ -2083,6 +2097,11 @@ static func configure_plan_line(item: Dictionary, our_port: int) -> String:
 			line += (
 				"\n    Now points at %s:%d on another machine. Configure would point it at this editor (port %d) instead."
 				% [host, port, our_port]
+			)
+		elif bool(entry.get("held_elsewhere", false)):
+			line += (
+				"\n    Already points at port %d, but another server holds that port right now, so it reaches that server, not this editor. Configure would rewrite the entry for this editor's version and settings."
+				% port
 			)
 		elif bool(entry.get("unknown", false)):
 			line += (
@@ -2142,7 +2161,7 @@ func _present_configure_confirm(plan: Array[Dictionary], refresh_after: bool) ->
 	for child in _configure_confirm_list.get_children():
 		_configure_confirm_list.remove_child(child)
 		child.queue_free()
-	var our_port := ClientConfigurator.http_port()
+	var our_port := int(plan[0].get("our_port", ClientConfigurator.http_port())) if not plan.is_empty() else ClientConfigurator.http_port()
 	var elsewhere_count := 0
 	for item in plan:
 		var check := CheckBox.new()

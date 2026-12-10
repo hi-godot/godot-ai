@@ -671,7 +671,7 @@ func test_configure_all_dispatches_while_incompatible_refresh_running() -> void:
 
 
 func _plan_fixture_dock(port_checks: Array = []) -> _ClientActionRecordingDock:
-	var our_port := McpClientConfigurator.http_port()
+	var our_port := int(McpClientConfigurator.capture_launch_context().get("http_port", 0))
 	var dock := _ClientActionRecordingDock.new()
 	var ports := {"claude_code": 47999, "cursor": our_port, "codex": 0, "gemini_cli": 47998}
 	dock.client_preview_lookup = func(id: String, _context: Dictionary) -> Dictionary:
@@ -799,7 +799,7 @@ func test_entries_on_another_machine_or_with_no_endpoint_need_review() -> void:
 	## CodeRabbit #1370: a LAN URL on this editor's port is another server;
 	## an entry that names no endpoint may still reach one. Neither is
 	## configured on one click or ticked by default.
-	var our_port := McpClientConfigurator.http_port()
+	var our_port := int(McpClientConfigurator.capture_launch_context().get("http_port", 0))
 	var dock := _preview_stub_dock({
 		"vscode": {"target": "t", "inspected": true, "entries": [
 			{"path": "v", "where": "v", "port": our_port, "host": "192.168.1.5", "known": true, "removes": false},
@@ -869,7 +869,7 @@ func test_configure_lists_and_guards_entries_it_removes_elsewhere() -> void:
 	## CodeRabbit #1370: Claude Code's Configure also removes godot-ai from
 	## its other scopes. Those entries are shown, and one on another live
 	## server keeps the client unticked even when the written scope is ours.
-	var our_port := McpClientConfigurator.http_port()
+	var our_port := int(McpClientConfigurator.capture_launch_context().get("http_port", 0))
 	var dock := _preview_stub_dock({"claude_code": {
 		"target": "user file",
 		"inspected": true,
@@ -1014,6 +1014,53 @@ func test_preview_reads_the_seed_a_new_private_config_copies() -> void:
 	assert_eq(entries.size(), 1)
 	assert_eq(int(entries[0].port), 47999)
 	assert_contains(str(entries[0].where), "copies it into")
+
+
+func test_plan_compares_with_the_port_configure_will_write() -> void:
+	## Review of #1370: the worker writes the captured activation policy's
+	## port, which can differ from a just-edited EditorSetting.
+	var saved: Dictionary = McpClientConfigurator._endpoint_policy_snapshot.duplicate(true)
+	var policy := McpClientConfigurator.capture_endpoint_policy()
+	var written_port := 47555
+	policy["http_port"] = written_port
+	McpClientConfigurator.capture_launch_context(policy)
+	var setting_port := McpClientConfigurator.http_port()
+	var dock := _preview_stub_dock({
+		"cursor": {"target": "t", "inspected": true, "entries": [
+			{"path": "c", "where": "c", "port": setting_port, "host": "", "known": true, "removes": false},
+		]},
+		"zed": {"target": "t", "inspected": true, "entries": [
+			{"path": "z", "where": "z", "port": written_port, "host": "", "known": true, "removes": false},
+		]},
+	})
+	var plan := dock.configure_plan(["cursor", "zed"])
+	dock.free()
+	McpClientConfigurator.capture_launch_context(saved)
+	assert_eq(int(plan[0].our_port), written_port)
+	if setting_port != written_port:
+		assert_true(plan[0].repoints, "the setting's port is not what Configure writes")
+	assert_false(plan[1].repoints, "the port Configure writes is this editor's")
+
+
+func test_same_port_entry_needs_review_while_another_server_holds_the_port() -> void:
+	## Review of #1370: blocked by another editor's server on this port, an
+	## entry naming the port reaches that server; rewriting it is not silent.
+	var our_port := int(McpClientConfigurator.capture_launch_context().get("http_port", 0))
+	var same := {"target": "t", "inspected": true, "entries": [
+		{"path": "c", "where": "c", "port": our_port, "host": "", "known": true, "removes": false},
+	]}
+	var dock := _preview_stub_dock({"cursor": same})
+	dock._client_rows["cursor"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
+	var ready_plan := dock.configure_plan(["cursor"])
+	assert_false(McpDockScript._plan_item_needs_review(ready_plan[0]), "ours while this editor holds the port")
+	dock.present_lifecycle_snapshot({"state": McpServerState.INCOMPATIBLE, "conflict_port": our_port})
+	var plan := dock.configure_plan(["cursor"])
+	assert_true(plan[0].held_elsewhere)
+	assert_contains(McpDockScript.configure_plan_line(plan[0], our_port), "another server holds that port")
+	dock._on_client_action_button_pressed("cursor", "configure")
+	var configured := dock.configured_ids.duplicate()
+	dock.free()
+	assert_eq(configured.size(), 0, "not rewritten on one click while blocked")
 
 
 func test_preview_lists_exactly_the_files_configure_then_writes() -> void:
