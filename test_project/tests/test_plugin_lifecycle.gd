@@ -475,6 +475,28 @@ func test_blocked_target_carries_owner_type_and_instance_to_the_status() -> void
 	assert_eq(manager.owned_server_instance_id(), "", "a blocked editor owns no server")
 
 
+func test_owned_identity_survives_a_transport_loss_but_not_the_grant() -> void:
+	## CodeRabbit #1370: an update that starts during a brief transport loss
+	## must still know which server this editor owns.
+	var manager := _manual_lifecycle()
+	manager.start_server()
+	manager._process_grant = Authority.OwnedProcessGrant.new(424242, "fixture-fingerprint", 1)
+	var episode := manager.episode_snapshot()
+	manager.complete_effect(episode.id, Lifecycle.PROBE, {
+		"outcome": "compatible",
+		"owned_disposition": "owned",
+		"version": VERSION,
+		"transport": Authority.TransportAuthority.new(8000, 9500, INSTANCE, HTTP, WS),
+	})
+	assert_eq(manager.owned_server_instance_id(), INSTANCE)
+	manager.transport_lost()
+	assert_eq(manager.owned_server_instance_id(), INSTANCE, "a lost transport keeps the owned identity")
+	manager._process_grant = Authority.OwnedProcessGrant.new(434343, "other-fingerprint", 1)
+	assert_eq(manager.owned_server_instance_id(), "", "a new grant has proven nothing yet")
+	manager._process_grant = null
+	assert_eq(manager.owned_server_instance_id(), "", "no grant, no owned server")
+
+
 func test_capability_pair_is_distinct_for_dev_and_managed_spawns() -> void:
 	var pair := Lifecycle.generate_capability_pair()
 	assert_eq(str(pair.http).length(), 64)
