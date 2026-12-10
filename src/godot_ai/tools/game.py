@@ -93,7 +93,9 @@ to this editor's debugger: one started with project_run, or one launched with
         render pass. "monitors": the Performance monitors (FPS, memory,
         objects, draw calls) the game sends about once a second.
         max_functions (16..512) is how many of each frame's slowest functions
-        the game reports. Calling it again restarts the capture.
+        the game reports. Calling it again restarts the capture. A capture
+        ends by itself (truncated=true) after 36000 frames or 3600 monitor
+        samples.
   - profiler_stop()
         Turn the game-side profilers off. Captured data stays readable.
   - profiler_status()
@@ -107,7 +109,7 @@ to this editor's debugger: one started with project_run, or one launched with
         monitor stats, and the frame-rate cap (capped=true when frames sat at
         it). Functions, servers and render passes cover the whole capture;
         last_frames=N limits the time stats and per-frame rows to the newest
-        N frames. per_frame=True adds per-frame timing rows, paged by
+        N frames of each stream. per_frame=True adds per-frame timing rows, paged by
         per_frame_offset/per_frame_limit (max 2000); follow
         per_frame_page.next_offset for the rest."""
 

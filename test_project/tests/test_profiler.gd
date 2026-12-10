@@ -142,8 +142,7 @@ func test_functions_sorted_and_named_from_signatures() -> void:
 	capture.add_servers_frame(ProfilerHandler.decode_servers_frame(SERVERS_FRAME))
 	capture.add_servers_frame(ProfilerHandler.decode_servers_frame(SERVERS_FRAME))
 	var signatures := {0: "res://a.gd::12::_process", 1: "res://b.gd::4::helper"}
-	var rows: Array = ProfilerHandler.summarize_functions(
-		capture.functions, signatures, capture.script_frames(), 10, "self")
+	var rows: Array = ProfilerHandler.summarize_functions(capture, signatures, 10, "self")
 	assert_eq(rows.size(), 2)
 	assert_eq(rows[0].function, "_process")
 	assert_eq(rows[0].script, "res://a.gd")
@@ -154,8 +153,7 @@ func test_functions_sorted_and_named_from_signatures() -> void:
 	assert_eq(rows[0].frames_seen, 2)
 	assert_eq(rows[0].self_ms_median, 2.0)
 	assert_eq(rows[0].total_ms_median, 3.0)
-	var top_one: Array = ProfilerHandler.summarize_functions(
-		capture.functions, signatures, capture.script_frames(), 1, "calls")
+	var top_one: Array = ProfilerHandler.summarize_functions(capture, signatures, 1, "calls")
 	assert_eq(top_one.size(), 1)
 	assert_eq(top_one[0].function, "_process")
 
@@ -170,9 +168,33 @@ func test_capture_sums_frames_instead_of_storing_them() -> void:
 	var fn: Array = capture.functions[0]
 	assert_eq(fn[0], 600, "calls are summed")
 	assert_eq(fn[3], 300, "frames_seen counts every frame")
-	assert_eq(fn[4].size(), ProfilerHandler.Capture.MEDIAN_SAMPLES,
+	assert_eq(capture.function_samples(fn, 0).size(), ProfilerHandler.Capture.MEDIAN_SAMPLES,
 		"median samples stay bounded however long the capture runs")
+	assert_eq(capture.samples.size(), 2 * 2 * ProfilerHandler.Capture.MEDIAN_SAMPLES,
+		"two functions, one fixed-size sample slot each")
 	assert_eq(snappedf(capture.servers["physics_3d/step"], 0.0001), 0.3)
+
+
+func test_median_samples_are_replaced_past_the_reservoir() -> void:
+	var capture = ProfilerHandler.Capture.new()
+	capture._rng.seed = 1234
+	var frames := 4 * ProfilerHandler.Capture.MEDIAN_SAMPLES
+	for i in frames:
+		var raw := SERVERS_FRAME.duplicate()
+		raw[14] = float(i + 1)  # function 0's self seconds: 1, 2, 3, ...
+		capture.add_servers_frame(ProfilerHandler.decode_servers_frame(raw))
+	var kept: PackedFloat64Array = capture.function_samples(capture.functions[0], 0)
+	assert_eq(kept.size(), ProfilerHandler.Capture.MEDIAN_SAMPLES)
+	var later := 0
+	for v in kept:
+		if v > ProfilerHandler.Capture.MEDIAN_SAMPLES:
+			later += 1
+	## A uniform sample of 1..1024 keeps about three quarters from past the first 256.
+	assert_true(later > ProfilerHandler.Capture.MEDIAN_SAMPLES / 2,
+		"later frames replace early samples (%d of %d from past the first fill)" % [later, kept.size()])
+	var median := ProfilerHandler._median(kept)
+	assert_true(median > frames * 0.35 and median < frames * 0.65,
+		"the sampled median tracks the true one (%.0f vs %d)" % [median, frames / 2])
 
 
 func test_monitor_samples_stop_at_the_cap() -> void:
@@ -433,12 +455,44 @@ func test_stop_after_reload_switches_off_profilers_left_running() -> void:
 	assert_false(data.was_capturing)
 	assert_true(data.untracked_profilers_stopped)
 	assert_eq(session.calls.slice(2), [["servers", false, []], ["visual", false, []]])
+	assert_false(reloaded.profiler_stop({}).data.untracked_profilers_stopped,
+		"a second stop finds nothing left running")
+	assert_eq(session.calls.size(), 4)
 	_handler.on_teardown()
+
+
+func test_idle_stop_leaves_the_editor_panels_profilers_alone() -> void:
+	## No capture of ours ever ran against this game: profilers that are on
+	## belong to the editor's own Profiler / Visual Profiler panels.
+	var session := _fake_session()
+	_handler._target_finder = func(): return {"session": session, "debugger": _fake_debugger()}
+	assert_false(_handler.profiler_stop({}).data.untracked_profilers_stopped)
+	assert_eq(session.calls, [])
+
+
+func test_reaching_the_frame_cap_ends_the_capture() -> void:
+	var session := _fake_session()
+	var debugger := _fake_debugger()
+	_handler._target_finder = func(): return {"session": session, "debugger": debugger}
+	_handler.profiler_start({"profilers": ["scripts"]})
+	var full := PackedFloat64Array()
+	full.resize(ProfilerHandler.Capture.MAX_FRAMES * ProfilerHandler.Capture.TIMING_STRIDE)
+	_handler._capture.timing = full
+	debugger.emit_signal("debug_data", "servers:profile_frame", SERVERS_FRAME)
+	var data: Dictionary = _handler.profiler_status({}).data
+	assert_false(data.capturing, "a full capture stops itself")
+	assert_true(data.truncated)
+	assert_eq(data.frames.scripts, ProfilerHandler.Capture.MAX_FRAMES)
+	assert_eq(session.calls, [["servers", true, [128, false]], ["servers", false, []]],
+		"the game's profiler is switched off at the cap")
+	assert_false(debugger.is_connected("debug_data", _handler._on_debug_data))
 
 
 func test_stop_leaves_an_inactive_session_alone() -> void:
 	var session := _fake_session()
 	session.active = false
-	_handler._target_finder = func(): return {"session": session, "debugger": _fake_debugger()}
+	var debugger := _fake_debugger()
+	debugger.set_meta(ProfilerHandler.PROFILERS_ON_META, true)
+	_handler._target_finder = func(): return {"session": session, "debugger": debugger}
 	assert_false(_handler.profiler_stop({}).data.untracked_profilers_stopped)
 	assert_eq(session.calls, [])

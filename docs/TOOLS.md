@@ -704,22 +704,28 @@ debugger only while a capture runs.
 
 Functions, server steps and render passes are summed as frames arrive and
 cover the whole capture. `last_frames=N` limits the time stats and per-frame
-rows to the newest N frames. `per_frame=true` adds one timing row per frame
+rows to the newest N frames of each stream (script and render), so when the
+two streams' frame numbers are offset, `per_frame` can return up to 2N rows.
+`per_frame=true` adds one timing row per frame
 number, ascending, a page at a time: `per_frame_offset` and `per_frame_limit`
 (default 500, at most 2000) pick the page, and `per_frame_page` reports
 `total` and `next_offset` (`null` on the last page). Render times carry the
 RenderingServer's profile frame number, which can trail the process frame, so a
 row may hold only script times or only render times. A frame that reports more
-script time than frame time is impossible and is dropped from every aggregate;
-`dropped_frames` counts them. A capture keeps at most 36000 frames per stream
-and 3600 monitor samples (`truncated=true` past that), and ends by itself with
-`game_exited=true` when the game closes.
+script time than its frame time multiplied by the CPU's thread count is
+impossible (worker threads can legitimately add up to more than one frame) and
+is dropped from every aggregate; `dropped_frames` counts them. A capture keeps
+at most 36000 frames per stream and 3600 monitor samples; reaching either cap
+ends the capture and switches the profilers off, with `truncated=true`. The
+capture also ends by itself with `game_exited=true` when the game closes.
 
 `profiler_stop` switches the game-side profilers off; the capture stays
-readable. With no capture of its own (for example after a plugin reload, which
-re-adopts the running game) it still switches them off, and reports
-`untracked_profilers_stopped=true`. Disabling or reloading the plugin
-switches off a running capture.
+readable. With no capture of its own it still switches off profilers that an
+earlier capture of the plugin left on (for example across a plugin reload,
+which re-adopts the running game), and reports
+`untracked_profilers_stopped=true`; profilers started from the editor's own
+panels are left alone. Disabling or reloading the plugin switches off a running
+capture.
 
 Typical use: `project_run`, `profiler_start`, wait or drive input for a few
 seconds, `profiler_stop`, then `profiler_get(top_n=20)`.

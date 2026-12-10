@@ -34,15 +34,20 @@ const MAX_PER_FRAME_LIMIT := 2000
 ## reported as capped: its frame time measures the cap, not the game's cost.
 const CAP_BAND_LOW := 0.9
 const CAP_BAND_HIGH := 1.1
+## Set on the game's ScriptEditorDebugger node while a capture of this plugin
+## has the game's profilers on. The node outlives a plugin reload.
+const PROFILERS_ON_META := &"_godot_ai_profilers_on"
 
 
 ## Everything one capture has recorded. Script functions, server steps and
 ## render passes are summed as frames arrive; only compact per-frame timing
-## rows are stored, so memory does not grow with max_functions and get() never
-## re-decodes the capture. About 2 MB at the frame caps.
+## rows are stored, so memory does not grow with the capture's frame count
+## beyond those rows and get() never re-decodes the capture. Every store is a
+## packed float array: about 4 MB at the caps, plus 4 KB of median samples per
+## distinct script function.
 class Capture extends RefCounted:
-	## Timing rows kept per stream (10 minutes at 60 fps). Past the cap the
-	## stream stops recording and the capture reports truncated=true.
+	## Timing rows kept per stream (10 minutes at 60 fps). Reaching a cap ends
+	## the capture (the handler switches the profilers off) with truncated=true.
 	const MAX_FRAMES := 36000
 	## Monitor samples arrive about once a second: one hour.
 	const MAX_MONITOR_FRAMES := 3600
@@ -55,13 +60,17 @@ class Capture extends RefCounted:
 
 	var timing := PackedFloat64Array()
 	var render := PackedFloat64Array()
-	## sig_id -> [calls, self_s, total_s, frames_seen, self_samples, total_samples]
+	## sig_id -> [calls, self_s, total_s, frames_seen, sample_slot]
 	var functions := {}
+	## Median samples: slot k holds MEDIAN_SAMPLES self times, then
+	## MEDIAN_SAMPLES total times, from index k * 2 * MEDIAN_SAMPLES.
+	var samples := PackedFloat64Array()
 	## "server/function" -> seconds summed over the script frames.
 	var servers := {}
 	## Visual Profiler path -> [cpu_ms_sum, gpu_ms_sum, leaf]
 	var areas := {}
-	## [custom_monitor_names, raw_values] per monitor sample.
+	## [custom_monitor_names, values: PackedFloat64Array] per monitor sample;
+	## a non-numeric value is stored as NAN and skipped.
 	var monitors: Array = []
 	var truncated := false
 	var _rng := RandomNumberGenerator.new()
@@ -90,13 +99,14 @@ class Capture extends RefCounted:
 		for fn in f.functions:
 			var t: Array = functions.get(fn[0], [])
 			if t.is_empty():
-				t = [0, 0.0, 0.0, 0, [], []]
+				t = [0, 0.0, 0.0, 0, functions.size()]
 				functions[fn[0]] = t
+				samples.resize(functions.size() * 2 * MEDIAN_SAMPLES)
 			t[0] += fn[1]
 			t[1] += fn[2]
 			t[2] += fn[3]
 			t[3] += 1
-			_sample(t[4], t[5], t[3], fn[2], fn[3])
+			_sample(t[4], t[3], fn[2], fn[3])
 
 	## `v` is decode_visual_frame()'s result.
 	func add_visual_frame(v: Dictionary) -> void:
@@ -119,18 +129,28 @@ class Capture extends RefCounted:
 		if monitors.size() >= MAX_MONITOR_FRAMES:
 			truncated = true
 			return
-		monitors.append([names, raw])
+		var values := PackedFloat64Array()
+		values.resize(raw.size())
+		for i in raw.size():
+			values[i] = float(raw[i]) if (raw[i] is int or raw[i] is float) else NAN
+		monitors.append([names, values])
 
-	## Keeps a uniform sample of every frame the function ran in.
-	func _sample(selfs: Array, totals: Array, seen: int, self_s: float, total_s: float) -> void:
-		if selfs.size() < MEDIAN_SAMPLES:
-			selfs.append(self_s)
-			totals.append(total_s)
-			return
-		var slot := _rng.randi_range(0, seen - 1)
-		if slot < MEDIAN_SAMPLES:
-			selfs[slot] = self_s
-			totals[slot] = total_s
+	## Reservoir sampling: keeps a uniform sample of every frame the function
+	## ran in. `seen` counts frames including this one.
+	func _sample(slot: int, seen: int, self_s: float, total_s: float) -> void:
+		var i := seen - 1
+		if i >= MEDIAN_SAMPLES:
+			i = _rng.randi_range(0, seen - 1)
+			if i >= MEDIAN_SAMPLES:
+				return
+		var base := slot * 2 * MEDIAN_SAMPLES
+		samples[base + i] = self_s
+		samples[base + MEDIAN_SAMPLES + i] = total_s
+
+	## The stored self (which=0) or total (which=1) samples of one function.
+	func function_samples(t: Array, which: int) -> PackedFloat64Array:
+		var base: int = int(t[4]) * 2 * MEDIAN_SAMPLES + which * MEDIAN_SAMPLES
+		return samples.slice(base, base + mini(int(t[3]), MEDIAN_SAMPLES))
 
 
 var _debugger_plugin: EditorDebuggerPlugin
@@ -252,8 +272,7 @@ func profiler_get(params: Dictionary) -> Dictionary:
 		ProjectSettings.get_setting("display/window/vsync/vsync_mode", DisplayServer.VSYNC_ENABLED),
 		DisplayServer.screen_get_refresh_rate(),
 		data.frame_times.frame_ms.get("p50", 0.0))
-	data["functions"] = summarize_functions(
-		_capture.functions, _signatures, _capture.script_frames(), top_n, sort_by)
+	data["functions"] = summarize_functions(_capture, _signatures, top_n, sort_by)
 	data["servers"] = summarize_servers(_capture.servers, _capture.script_frames())
 	data["visual"] = summarize_visual(render, _capture.areas, _capture.render_frames())
 	data["monitors"] = summarize_monitors(_capture.monitors, _custom_monitor_names)
@@ -311,12 +330,18 @@ func _on_debug_data(msg: String, data: Array) -> void:
 				## Names travel with the frame: the custom set can change mid-capture.
 				## The array is replaced on each announcement, never mutated.
 				_capture.add_monitor_frame(_custom_monitor_names, data)
+	## A stream at its cap ends the capture, so the game stops paying for
+	## profilers nobody records and the handler stops listening.
+	if _capture.truncated and _capturing:
+		_toggle(false)
+		_finish()
 
 
 ## Mirrors the panels' Start/Stop buttons (ScriptEditorDebugger::_profiler_activate):
 ## "servers" carries [max_functions, include_native]; "visual" takes no options.
 ## Performance monitors are always on in a debug game, so they need no toggle.
 func _toggle(enable: bool, servers_opts: Array = []) -> void:
+	_mark_profilers_on(_debugger, enable)
 	if _session == null or not is_instance_valid(_session) or not _session.is_active():
 		return
 	if "scripts" in _profilers:
@@ -335,11 +360,18 @@ func _request_monitor_names() -> void:
 
 ## stop() with no capture of this handler's own: a previous plugin instance
 ## (before a reload, which re-adopts the running game) may have left the
-## game-side profilers on. Switch them off so the game stops streaming.
+## game-side profilers on. Switch them off so the game stops streaming, but
+## only when a capture of ours left its mark on the game's debugger node,
+## which outlives the plugin: profilers the editor's own panels started are
+## left alone.
 func _stop_untracked_profilers() -> bool:
 	var target: Dictionary = _target_finder.call()
 	if target.is_empty():
 		return false
+	var debugger: Object = target.debugger
+	if debugger == null or not debugger.has_meta(PROFILERS_ON_META):
+		return false
+	_mark_profilers_on(debugger, false)
 	var session: Object = target.session
 	if session == null or not session.is_active():
 		return false
@@ -348,9 +380,20 @@ func _stop_untracked_profilers() -> bool:
 	return true
 
 
+## Marks the game's debugger node while a capture of ours has its profilers on.
+static func _mark_profilers_on(debugger: Object, on: bool) -> void:
+	if debugger == null or not is_instance_valid(debugger):
+		return
+	if on:
+		debugger.set_meta(PROFILERS_ON_META, true)
+	elif debugger.has_meta(PROFILERS_ON_META):
+		debugger.remove_meta(PROFILERS_ON_META)
+
+
 func _finish() -> void:
 	_capturing = false
 	_stopped_msec = Time.get_ticks_msec()
+	_mark_profilers_on(_debugger, false)
 	_disconnect()
 
 
@@ -609,31 +652,35 @@ static func frame_cap(max_fps: int, vsync_mode: int, refresh_rate: float, frame_
 
 ## Per-function totals over the capture. Averages divide by every script
 ## frame, so a function absent from a frame counts as zero there; the medians
-## are over (a uniform sample of) the frames the function ran in.
-static func summarize_functions(totals: Dictionary, signatures: Dictionary, frame_count: int,
+## are over (a uniform sample of) the frames the function ran in. Only the
+## top_n rows are described and get medians.
+static func summarize_functions(capture: Capture, signatures: Dictionary,
 		top_n: int, sort_by: String) -> Array:
+	var frame_count := capture.script_frames()
 	if frame_count == 0:
 		return []
+	var index: int = {"self": 1, "total": 2, "calls": 0}[sort_by]
+	var fns: Dictionary = capture.functions
+	var ids: Array = fns.keys()
+	ids.sort_custom(func(a, b): return fns[a][index] > fns[b][index])
 	var rows := []
-	for sig_id in totals:
-		var t: Array = totals[sig_id]
+	for sig_id in ids.slice(0, top_n):
+		var t: Array = capture.functions[sig_id]
 		var row := _describe_signature(str(signatures.get(sig_id, "")), int(sig_id))
 		row["calls"] = t[0]
 		row["self_ms"] = snappedf(t[1] * 1000.0, 0.0001)
 		row["total_ms"] = snappedf(t[2] * 1000.0, 0.0001)
 		row["self_ms_per_frame"] = snappedf(t[1] * 1000.0 / frame_count, 0.0001)
 		row["total_ms_per_frame"] = snappedf(t[2] * 1000.0 / frame_count, 0.0001)
-		row["self_ms_median"] = snappedf(_median(t[4]) * 1000.0, 0.0001)
-		row["total_ms_median"] = snappedf(_median(t[5]) * 1000.0, 0.0001)
+		row["self_ms_median"] = snappedf(_median(capture.function_samples(t, 0)) * 1000.0, 0.0001)
+		row["total_ms_median"] = snappedf(_median(capture.function_samples(t, 1)) * 1000.0, 0.0001)
 		row["calls_per_frame"] = snappedf(float(t[0]) / frame_count, 0.01)
 		row["frames_seen"] = t[3]
 		rows.append(row)
-	var key: String = {"self": "self_ms", "total": "total_ms", "calls": "calls"}[sort_by]
-	rows.sort_custom(func(a, b): return a[key] > b[key])
-	return rows.slice(0, top_n)
+	return rows
 
 
-static func _median(values: Array) -> float:
+static func _median(values: PackedFloat64Array) -> float:
 	if values.is_empty():
 		return 0.0
 	var sorted := values.duplicate()
@@ -701,7 +748,7 @@ static func summarize_monitors(frames: Array, latest_custom_names: Array = []) -
 	var series := {}
 	for frame in frames:
 		var custom: Array = frame[0]
-		var raw: Array = frame[1]
+		var raw: PackedFloat64Array = frame[1]
 		var extra := raw.size() - builtin.size()
 		if extra > 0 and custom.size() != extra:
 			if latest_custom_names.size() == extra:
@@ -712,11 +759,11 @@ static func summarize_monitors(frames: Array, latest_custom_names: Array = []) -
 					custom.append("custom_%d" % i)
 		var names: Array = builtin + custom
 		for i in mini(raw.size(), names.size()):
-			if names[i] == null or not (raw[i] is int or raw[i] is float):
+			if names[i] == null or is_nan(raw[i]):
 				continue
 			if not series.has(names[i]):
 				series[names[i]] = []
-			series[names[i]].append(float(raw[i]))
+			series[names[i]].append(raw[i])
 	var out := {}
 	for key in series:
 		var values: Array = series[key]
