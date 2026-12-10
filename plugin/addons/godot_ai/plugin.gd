@@ -136,6 +136,13 @@ var _post_update_refusal_logged := ""
 ## Untyped on purpose: a typed collection field is the hot-reload crash
 ## class (#245) the self-update smoke injects to prove the swap survives it.
 var _post_update_deferred := []
+## The post-update completion banner is on screen. It is withdrawn once no
+## client is left to configure and the server is ready, after a short minimum
+## so the reconnect advice can be read; until then it tracks Configure.
+var _post_update_banner_active := false
+var _post_update_banner_since_msec := 0
+var _post_update_banner_recheck_pending := false
+const POST_UPDATE_BANNER_MIN_MSEC := 20000
 var _last_logged_block := ""
 ## Bounded re-probes while that backend is still binding its port: a port
 ## that is bound but not yet answering status reads as merely occupied.
@@ -779,6 +786,59 @@ func _on_client_action_completed(
 ) -> void:
 	if _dock != null:
 		_dock.present_client_action_result(client_id, action, result, prewarm)
+	if action == "configure" and str(result.get("status", "")) == "ok":
+		_drop_post_update_deferred(client_id)
+
+
+## A client the update could not migrate is settled once the user's Configure
+## succeeds; the banner stops naming it (and its "client setup needed" line).
+func _drop_post_update_deferred(client_id: String) -> void:
+	var kept := []
+	for entry in _post_update_deferred:
+		if not (entry is Dictionary and str(entry.get("id", "")) == client_id):
+			kept.append(entry)
+	if kept.size() == _post_update_deferred.size():
+		return
+	_post_update_deferred = kept
+	if not _post_update_banner_active:
+		return
+	_present_post_update_complete()
+	_refresh_post_update_banner()
+
+
+func _recheck_post_update_banner() -> void:
+	_post_update_banner_recheck_pending = false
+	_refresh_post_update_banner()
+
+
+## Withdraw the completion banner once nothing is left for the user to do:
+## no deferred client, and the server is ready. A banner younger than the
+## minimum is re-checked when that minimum has passed.
+func _refresh_post_update_banner(snapshot: Dictionary = {}) -> void:
+	if not _post_update_banner_active or not _post_update_deferred.is_empty():
+		return
+	var blocked: bool = (
+		bool(snapshot.get("connection_blocked", true))
+		if not snapshot.is_empty()
+		else (_lifecycle == null or _lifecycle.is_connection_blocked())
+	)
+	if blocked:
+		return
+	var age := Time.get_ticks_msec() - _post_update_banner_since_msec
+	if age < POST_UPDATE_BANNER_MIN_MSEC:
+		if is_inside_tree() and not _post_update_banner_recheck_pending:
+			_post_update_banner_recheck_pending = true
+			get_tree().create_timer(
+				float(POST_UPDATE_BANNER_MIN_MSEC - age) / 1000.0
+			).timeout.connect(_recheck_post_update_banner, CONNECT_ONE_SHOT)
+		return
+	_post_update_banner_active = false
+	if _dock != null:
+		_dock.present_update_state({
+			"status_text": "",
+			"label_text": "",
+			"banner_visible": false,
+		})
 
 
 func _on_client_action_timed_out(client_id: String, action: String, detail: String) -> void:
@@ -932,6 +992,9 @@ func _on_dock_update_requested() -> void:
 
 
 func _on_update_check_completed(result: Dictionary) -> void:
+	## A newer release owns the banner from here; never withdraw its offer.
+	if not str(result.get("version", "")).is_empty():
+		_post_update_banner_active = false
 	if _dock != null:
 		_dock.present_update_check(result)
 
@@ -1081,6 +1144,9 @@ func _present_post_update_failure() -> void:
 
 func _present_post_update_complete() -> void:
 	_post_update_action = ""
+	if not _post_update_banner_active:
+		_post_update_banner_active = true
+		_post_update_banner_since_msec = Time.get_ticks_msec()
 	if _dock != null:
 		_dock.present_update_state({
 			"install_in_flight": false,
@@ -1503,6 +1569,7 @@ func _on_lifecycle_snapshot_changed(snapshot: Dictionary) -> void:
 		_connection.connect_blocked = true
 		_connection.connect_block_reason = str(snapshot.get("message", ""))
 	_replace_server_left_by_update(snapshot)
+	_refresh_post_update_banner(snapshot)
 	_log_lifecycle_block(snapshot)
 	if _client_jobs != null:
 		_client_jobs.set_client_health_blocked(
