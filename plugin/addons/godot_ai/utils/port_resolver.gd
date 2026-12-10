@@ -74,6 +74,31 @@ static func is_port_in_use(port: int) -> bool:
 	return is_port_in_use_via_scrape(port)
 
 
+## Like `ports_in_use`, but true only when a listener was actually seen. A
+## failed observation reads free here, so a caller that would hide a warning
+## for a busy port never hides it on a guess.
+static func ports_known_in_use(ports: Array) -> Dictionary:
+	var result := {}
+	var snapshot := {}
+	if OS.get_name() == "Windows":
+		snapshot = windows_listener_snapshot()
+	elif OS.get_name() == "Linux":
+		var linux := LinuxProc.listener_snapshot()
+		if linux.known:
+			snapshot = {"known": true, "listeners": linux.listeners}
+	for raw in ports:
+		var port := int(raw)
+		if result.has(port):
+			continue
+		if OS.get_name() == "Windows":
+			result[port] = windows_port_occupancy(port, snapshot) == PortOccupancy.OCCUPIED
+		elif bool(snapshot.get("known", false)):
+			result[port] = (snapshot["listeners"] as Dictionary).has(port)
+		else:
+			result[port] = is_port_in_use_via_scrape(port)
+	return result
+
+
 ## `{port: bool}` for several ports from one observation where the OS allows
 ## it: one listener snapshot on Windows and Linux, so a list of clients costs
 ## one subprocess rather than one per client. Unknown observations read busy.

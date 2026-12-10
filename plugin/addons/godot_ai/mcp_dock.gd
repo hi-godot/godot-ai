@@ -131,22 +131,15 @@ var _port_picker_requested := false
 ## Who holds the contested port, for the confirmation only. Never authority:
 ## replacement stays bound to the lifecycle's authenticated instance.
 var port_pid_lookup: Callable = Callable(PortResolver, "find_all_pids_on_port")
-## Configure previews (A3/A4): which clients change, where, and whether an
-## entry now points at another live server. Lookups are injectable for tests.
+## Configure acts at once on its row. Only an entry on another machine or one
+## that could not be read asks first, in one sentence. Lookups are injectable
+## for tests.
 var _configure_confirm: ConfirmationDialog
-var _configure_confirm_label: Label
-var _configure_confirm_list: VBoxContainer
-var _configure_confirm_scroll: ScrollContainer
-var _configure_confirm_checks := {}
-var _configure_confirm_refresh_after := false
-## What the open preview showed, per client, so Confirm can tell whether a
-## file changed while the dialog was up (another editor configuring the same
-## client) and ask again instead of writing over it.
-var _configure_confirm_shown := {}
-var _configure_confirm_note := ""
+var _configure_confirm_client := ""
 var client_preview_lookup: Callable = Callable(ClientConfigurator, "configure_preview")
-## One listener observation per preview, shared by every client in it.
-var endpoint_ports_in_use: Callable = Callable(PortResolver, "ports_in_use")
+## One listener observation per plan, shared by every client in it. The same
+## check as the status sweep, so a row's label and its action agree.
+var endpoint_ports_in_use: Callable = Callable(PortResolver, "ports_known_in_use")
 var _update_candidate_version := ""
 var _repair_toggle: CheckButton
 var _telemetry_toggle: CheckButton
@@ -180,6 +173,9 @@ var _client_rows: Dictionary = {}
 # during tab-away/tab-back churn. See #166 and #226.
 var _drift_banner: VBoxContainer
 var _drift_label: Label
+var _drift_btn: Button
+## Clients set up for another running editor: a neutral line, not a warning.
+var _elsewhere_label: Label
 ## Set when the user clicks "How to install uv"; consumed by the next
 ## application focus-in so the uv row is re-probed after the user has had a
 ## chance to install, not immediately. See _on_install_uv and _notification.
@@ -612,6 +608,15 @@ func _build_ui() -> void:
 	_client_empty_cta_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_client_empty_cta_btn.visible = false
 	_client_empty_cta_btn.pressed.connect(_on_open_clients_window)
+
+	_elsewhere_label = Label.new()
+	_elsewhere_label.add_theme_color_override("font_color", COLOR_MUTED)
+	_elsewhere_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_elsewhere_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_elsewhere_label.mouse_filter = Control.MOUSE_FILTER_PASS
+	_elsewhere_label.visible = false
+	## The gray line explains the button below it, so it sits above.
+	_body.add_child(_elsewhere_label)
 	_body.add_child(_client_empty_cta_btn)
 
 	# Drift banner — hidden until a sweep finds at least one mismatched client.
@@ -623,11 +628,11 @@ func _build_ui() -> void:
 	_drift_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_drift_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_drift_banner.add_child(_drift_label)
-	var drift_btn := Button.new()
-	drift_btn.text = "Reconfigure mismatched"
-	drift_btn.tooltip_text = "Re-run Configure on clients whose entry doesn't match this editor's server. Lists each client and file first; entries that point at another running server stay unticked."
-	drift_btn.pressed.connect(_on_reconfigure_mismatched)
-	_drift_banner.add_child(drift_btn)
+	_drift_btn = Button.new()
+	_drift_btn.text = "Reconfigure"
+	_drift_btn.tooltip_text = "Points these clients at this editor's server. A client on another machine, or one whose entry Godot AI can't read, asks first."
+	_drift_btn.pressed.connect(_on_reconfigure_mismatched)
+	_drift_banner.add_child(_drift_btn)
 	_body.add_child(_drift_banner)
 
 	_clients_window = Window.new()
@@ -729,7 +734,6 @@ func _build_client_row(client_id: String) -> void:
 	transport_tag.text = _client_transport_tag(client_id)
 	transport_tag.add_theme_color_override("font_color", COLOR_MUTED)
 	transport_tag.tooltip_text = "Configure writes a local `godot-ai attach` launch command for this client."
-	_apply_client_scope_caption(client_id, transport_tag)
 	## Long error messages from `_verify_post_state` (e.g. "reported remove ok
 	## but verification still reads configured…") used to push the Retry /
 	## Configure button off-screen — the row's Label wanted its full text
@@ -1179,21 +1183,6 @@ static func _server_ownership_tag(state: int, server_pid: int) -> String:
 	if state != ServerStateScript.READY:
 		return ""
 	return "plugin-managed backend" if server_pid > 0 else "externally adopted backend"
-
-
-## A4: a CLI client whose scope setting picks the file (Claude Code) shows
-## that scope on its row, and the tooltip names the file Configure writes.
-func _apply_client_scope_caption(client_id: String, tag: Label) -> void:
-	if tag == null:
-		return
-	var client := ClientRegistry.get_by_id(client_id)
-	if client == null or client.config_type != "cli" or not ClientConfigurator.CliStrategy.uses_scope_token(client):
-		return
-	tag.text = "%s · %s scope" % [_client_transport_tag(client_id), McpSettings.client_scope()]
-	tag.tooltip_text = (
-		"Configure runs %s. Change Editor Settings > godot_ai/mcp_client_scope to pick user, project or local scope."
-		% ClientConfigurator.configure_target_summary(client_id)
-	)
 
 
 static func _client_transport_tag(client_id: String) -> String:
@@ -1996,12 +1985,17 @@ func _on_client_action_button_pressed(client_id: String, action: String) -> void
 		client_action_cancel_requested.emit(client_id)
 		return
 	if action == "configure":
-		## A4: a client whose godot-ai entry points somewhere else is
-		## repointed only after the user sees where it points now.
+		## Configure acts at once, including moving a client from another
+		## editor: that is what Use With This Editor on its row is for. Only
+		## an entry on another machine or one that could not be read asks.
 		var plan := configure_plan([client_id])
-		if not plan.is_empty() and _plan_item_needs_review(plan[0]):
-			_present_configure_confirm(plan, false)
-			return
+		if not plan.is_empty():
+			var question := configure_question(plan[0])
+			if not question.is_empty():
+				_present_configure_confirm(client_id, question)
+				return
+		_on_configure_client(client_id)
+		return
 	_dispatch_client_action(client_id, action)
 
 
@@ -2009,7 +2003,7 @@ func _on_client_action_button_pressed(client_id: String, action: String) -> void
 ## existing godot-ai entry it rewrites or removes, with the port each names.
 ## `elsewhere` marks an entry on another port that something is listening on,
 ## most likely another Godot editor's server; `unreadable` marks a client
-## whose current entry could not be inspected. Both start unticked (A3).
+## whose current entry could not be inspected. Neither is moved unasked.
 func configure_plan(client_ids: Array) -> Array[Dictionary]:
 	## The worker writes the port from this same captured context (the
 	## activation policy), which can differ from a just-edited EditorSetting.
@@ -2090,17 +2084,8 @@ func configure_plan(client_ids: Array) -> Array[Dictionary]:
 	return plan
 
 
-## Single-row Configure asks only when it would move or delete something the
-## user may not expect.
-static func _plan_item_needs_review(item: Dictionary) -> bool:
-	if not _plan_item_default_on(item) or bool(item.get("repoints", false)):
-		return true
-	for entry in item.get("entries", []):
-		if bool(entry.get("removes", false)):
-			return true
-	return false
-
-
+## Entries Reconfigure on the banner moves without asking: nothing on another
+## machine, nothing unreadable, and nothing another running editor uses.
 static func _plan_item_default_on(item: Dictionary) -> bool:
 	for key in ["elsewhere", "unreadable", "unknown_endpoint", "remote", "held_elsewhere"]:
 		if bool(item.get(key, false)):
@@ -2108,160 +2093,52 @@ static func _plan_item_default_on(item: Dictionary) -> bool:
 	return true
 
 
-static func configure_plan_line(item: Dictionary, our_port: int) -> String:
-	var line := "%s → %s" % [str(item.get("name", "")), str(item.get("target", ""))]
+## The one-sentence question for an entry Configure should not replace
+## unasked, or {} when it can act at once.
+static func configure_question(item: Dictionary) -> Dictionary:
+	var client_name := str(item.get("name", ""))
 	if bool(item.get("unreadable", false)):
-		line += "\n    Its current godot-ai entry could not be read, so Configure may replace an entry another editor uses."
+		return {
+			"text": "Godot AI couldn't read %s's current godot-ai entry. Replace it with one for this editor?" % client_name,
+			"ok": "Replace",
+		}
 	for entry in item.get("entries", []):
-		var port := int(entry.get("port", 0))
-		var host := str(entry.get("host", ""))
-		var where := str(entry.get("where", entry.get("path", "")))
-		var on_other := " (port %d, where another server is running — probably another Godot editor)" % port
-		var named := (on_other if bool(entry.get("elsewhere", false)) else (" (port %d)" % port if port > 0 else ""))
 		if bool(entry.get("remote", false)):
-			named = " (%s:%d, another machine)" % [host, port]
-		elif bool(entry.get("unknown", false)):
-			named = " (it does not say which server it uses)"
-		if bool(entry.get("removes", false)):
-			line += "\n    Also removes the godot-ai entry in %s%s." % [where, named]
-		elif bool(entry.get("remote", false)):
-			line += (
-				"\n    Now points at %s:%d on another machine. Configure would point it at this editor (port %d) instead."
-				% [host, port, our_port]
-			)
-		elif bool(entry.get("held_elsewhere", false)):
-			line += (
-				"\n    Already points at port %d, but another server holds that port right now, so it reaches that server, not this editor. Configure would rewrite the entry for this editor's version and settings."
-				% port
-			)
-		elif bool(entry.get("unknown", false)):
-			line += (
-				"\n    Its current godot-ai entry does not say which server it uses. Configure would point it at port %d."
-				% our_port
-			)
-		elif bool(entry.get("elsewhere", false)):
-			line += (
-				"\n    Now points at port %d, where another server is running (probably another Godot editor). Configure would move it to port %d."
-				% [port, our_port]
-			)
-		elif port > 0 and port != our_port:
-			line += "\n    Now points at port %d; Configure moves it to port %d." % [port, our_port]
-	return line
+			return {
+				"text": "%s uses a Godot AI server on another machine (%s:%d). Point it at this editor instead?" % [
+					client_name, str(entry.get("host", "")), int(entry.get("port", 0))
+				],
+				"ok": "Use This Editor",
+			}
+	if bool(item.get("unknown_endpoint", false)):
+		return {
+			"text": "%s's current godot-ai entry doesn't say which server it uses. Replace it with one for this editor?" % client_name,
+			"ok": "Replace",
+		}
+	return {}
 
 
-func _ensure_configure_confirm() -> ConfirmationDialog:
-	if _configure_confirm != null:
-		return _configure_confirm
-	_configure_confirm = ConfirmationDialog.new()
-	_configure_confirm.title = "Configure AI clients"
-	_configure_confirm.min_size = Vector2i(560, 0)
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 6)
-	_configure_confirm_label = Label.new()
-	_configure_confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_configure_confirm_label.custom_minimum_size = Vector2(520, 0)
-	box.add_child(_configure_confirm_label)
-	## Review and Reconfigure… can list many clients; scroll past a few so
-	## the dialog's buttons stay on screen.
-	_configure_confirm_scroll = ScrollContainer.new()
-	_configure_confirm_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_configure_confirm_list = VBoxContainer.new()
-	_configure_confirm_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_configure_confirm_scroll.add_child(_configure_confirm_list)
-	box.add_child(_configure_confirm_scroll)
-	_configure_confirm.add_child(box)
-	_configure_confirm.confirmed.connect(_on_configure_confirmed)
-	add_child(_configure_confirm)
-	return _configure_confirm
+func _present_configure_confirm(client_id: String, question: Dictionary) -> void:
+	if _configure_confirm == null:
+		_configure_confirm = ConfirmationDialog.new()
+		_configure_confirm.dialog_autowrap = true
+		_configure_confirm.min_size = Vector2i(460, 0)
+		_configure_confirm.confirmed.connect(_on_configure_confirmed)
+		add_child(_configure_confirm)
+	_configure_confirm_client = client_id
+	_configure_confirm.title = "Configure %s" % ClientConfigurator.client_display_name(client_id)
+	_configure_confirm.dialog_text = str(question.get("text", ""))
+	_configure_confirm.ok_button_text = str(question.get("ok", "Configure"))
+	if is_inside_tree():
+		_configure_confirm.popup_centered()
 
 
-## Lists every client Configure would write and where; entries that point at
-## another live server start unticked. Outside the tree (headless tests)
-## there is no dialog, so the default selection is applied directly.
-func _present_configure_confirm(plan: Array[Dictionary], refresh_after: bool) -> void:
-	_configure_confirm_refresh_after = refresh_after
-	_configure_confirm_checks.clear()
-	_configure_confirm_shown.clear()
-	if not is_inside_tree():
-		for item in plan:
-			if _plan_item_default_on(item):
-				_on_configure_client(str(item.id))
-		_after_configure_confirm()
-		return
-	var dialog := _ensure_configure_confirm()
-	for child in _configure_confirm_list.get_children():
-		_configure_confirm_list.remove_child(child)
-		child.queue_free()
-	var our_port := int(plan[0].get("our_port", ClientConfigurator.http_port())) if not plan.is_empty() else ClientConfigurator.http_port()
-	var elsewhere_count := 0
-	for item in plan:
-		var check := CheckBox.new()
-		check.text = configure_plan_line(item, our_port)
-		check.button_pressed = _plan_item_default_on(item)
-		check.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		check.custom_minimum_size = Vector2(520, 0)
-		_configure_confirm_list.add_child(check)
-		_configure_confirm_checks[str(item.id)] = check
-		_configure_confirm_shown[str(item.id)] = _plan_item_signature(item)
-		if not _plan_item_default_on(item):
-			elsewhere_count += 1
-	var intro := "Configure writes a godot-ai entry for port %d (this editor) into:" % our_port
-	if elsewhere_count > 0:
-		intro += " Clients that point at another running server or another machine, or whose current entry could not be read, are unticked; tick them only if you want them to use this editor instead."
-	if not _configure_confirm_note.is_empty():
-		intro = _configure_confirm_note + "\n\n" + intro
-		_configure_confirm_note = ""
-	_configure_confirm_label.text = intro
-	var long_list := plan.size() > 5
-	_configure_confirm_scroll.vertical_scroll_mode = (
-		ScrollContainer.SCROLL_MODE_AUTO if long_list else ScrollContainer.SCROLL_MODE_DISABLED
-	)
-	_configure_confirm_scroll.custom_minimum_size = Vector2(
-		0, 360.0 * EditorInterface.get_editor_scale() if long_list else 0.0
-	)
-	dialog.ok_button_text = "Configure" if plan.size() == 1 else "Configure selected"
-	dialog.popup_centered()
-
-
+## An answer is spent once: a second confirm without a new question is a no-op.
 func _on_configure_confirmed() -> void:
-	if _configure_confirm != null:
-		_configure_confirm.hide()
-	var ticked: Array[String] = []
-	for id in _configure_confirm_checks:
-		var check: CheckBox = _configure_confirm_checks[id]
-		if is_instance_valid(check) and check.button_pressed:
-			ticked.append(String(id))
-	## Re-read just before writing: if what a ticked client's files hold
-	## changed while the dialog was open, the approval was for something else.
-	if not ticked.is_empty() and not _configure_confirm_shown.is_empty():
-		var fresh := configure_plan(ticked)
-		for item in fresh:
-			if _plan_item_signature(item) != str(_configure_confirm_shown.get(str(item.id), "")):
-				_configure_confirm_note = "A client's configuration changed while this list was open. Check it again before configuring."
-				_present_configure_confirm(fresh, _configure_confirm_refresh_after)
-				return
-	_configure_confirm_checks.clear()
-	_configure_confirm_shown.clear()
-	for id in ticked:
-		_on_configure_client(id)
-	_after_configure_confirm()
-
-
-## What the user approved for one client: where it writes and every entry it
-## touches, with the endpoint and listener state shown.
-static func _plan_item_signature(item: Dictionary) -> String:
-	return JSON.stringify({
-		"target": item.get("target", ""),
-		"unreadable": item.get("unreadable", false),
-		"entries": item.get("entries", []),
-	}, "", true)
-
-
-func _after_configure_confirm() -> void:
-	_refresh_clients_summary()
-	if _configure_confirm_refresh_after:
-		_configure_confirm_refresh_after = false
-		_refresh_all_client_statuses()
+	var client_id := _configure_confirm_client
+	_configure_confirm_client = ""
+	if not client_id.is_empty():
+		_on_configure_client(client_id)
 
 
 ## Emit a value intent; plugin.gd routes it to the plugin-lifetime job owner.
@@ -2289,7 +2166,13 @@ func present_client_action_result(
 	if result.get("status") in ["cancelled", "skipped", "unchanged"]:
 		var row: Dictionary = _client_rows.get(client_id, {})
 		if not row.is_empty():
-			_apply_row_status(client_id, row.get("status", Client.Status.NOT_CONFIGURED), str(result.get("message", "")) if result.get("status") == "skipped" else "")
+			_apply_row_status(
+				client_id,
+				row.get("status", Client.Status.NOT_CONFIGURED),
+				str(result.get("message", "")) if result.get("status") == "skipped" else "",
+				null,
+				int(row.get("elsewhere_port", 0)),
+			)
 		_refresh_clients_summary()
 		return
 	var success_status := Client.Status.NOT_CONFIGURED if action == "remove" else Client.Status.CONFIGURED
@@ -2403,6 +2286,8 @@ func _finalize_action_buttons(client_id: String) -> void:
 	var configure_btn := row["configure_btn"] as Button
 	configure_btn.disabled = false
 	match row.get("status", Client.Status.NOT_CONFIGURED):
+		Client.Status.CONFIGURED_MISMATCH when int(row.get("elsewhere_port", 0)) > 0:
+			configure_btn.text = "Use With This Editor"
 		Client.Status.CONFIGURED, Client.Status.CONFIGURED_MISMATCH:
 			configure_btn.text = "Reconfigure"
 		Client.Status.NOT_CONFIGURED:
@@ -3013,12 +2898,18 @@ func _refresh_clients_summary() -> void:
 		return
 	var configured := 0
 	var mismatched_ids: Array[String] = []
+	var elsewhere_ids: Array[String] = []
 	for client_id in _client_rows:
 		var status: Client.Status = _client_rows[client_id].get("status", Client.Status.NOT_CONFIGURED)
 		if status == Client.Status.CONFIGURED:
 			configured += 1
 		elif status == Client.Status.CONFIGURED_MISMATCH:
-			mismatched_ids.append(client_id)
+			## An entry for another running editor is not this editor's
+			## problem: it is listed apart and never offered for Reconfigure.
+			if int(_client_rows[client_id].get("elsewhere_port", 0)) > 0:
+				elsewhere_ids.append(client_id)
+			else:
+				mismatched_ids.append(client_id)
 	var text := "%d / %d configured" % [configured, _client_rows.size()]
 	if mismatched_ids.size() > 0:
 		text += " (%d stale)" % mismatched_ids.size()
@@ -3030,9 +2921,21 @@ func _refresh_clients_summary() -> void:
 			else " (client probe still running)"
 		)
 	_clients_summary_label.text = text
-	if _client_empty_cta_btn != null:
-		_client_empty_cta_btn.visible = configured == 0 and _client_status_refresh_has_completed()
 	_refresh_drift_banner(mismatched_ids)
+	_refresh_elsewhere_line(elsewhere_ids)
+	if _client_empty_cta_btn != null:
+		## Whenever nothing is set up for this editor and nothing needs
+		## attention. With clients set up for another editor, the gray line
+		## says so and the button opens the window where each one can be
+		## moved here; it never moves one by itself.
+		_client_empty_cta_btn.visible = (
+			configured == 0
+			and mismatched_ids.is_empty()
+			and _client_status_refresh_has_completed()
+		)
+		_client_empty_cta_btn.text = (
+			"Use a client with this editor ->" if not elsewhere_ids.is_empty() else "Configure an AI client ->"
+		)
 	_update_status()
 
 
@@ -3134,7 +3037,8 @@ func present_client_status_refresh_results(results: Dictionary) -> void:
 			String(client_id),
 			result.get("status", Client.Status.NOT_CONFIGURED),
 			_status_detail(result),
-			result.get("installed", false)
+			result.get("installed", false),
+			int(result.get("elsewhere_port", 0)),
 		)
 	_refresh_clients_summary()
 
@@ -3182,9 +3086,42 @@ func _refresh_drift_banner(mismatched_ids: Array[String]) -> void:
 	## Active server URL is already shown on the WS:/HTTP: line above the
 	## Clients section, so it doesn't need to repeat here. Lead with the
 	## client names — that's the only thing the user can act on.
+	## Clients another running editor uses are left out (the gray line
+	## counts them), so what is listed here is safe to reconfigure.
 	var verb := "needs" if mismatched_ids.size() == 1 else "need"
 	_drift_label.text = "%s %s to be reconfigured." % [", ".join(names), verb]
+	if _drift_btn != null:
+		_drift_btn.text = "Reconfigure" if mismatched_ids.size() == 1 else "Reconfigure %d clients" % mismatched_ids.size()
 	_drift_banner.visible = true
+
+
+func _refresh_elsewhere_line(elsewhere_ids: Array[String]) -> void:
+	if _elsewhere_label == null:
+		return
+	if elsewhere_ids.is_empty():
+		_elsewhere_label.visible = false
+		return
+	var ports: Array[int] = []
+	var names: Array[String] = []
+	for id in elsewhere_ids:
+		var port := int(_client_rows[id].get("elsewhere_port", 0))
+		if not ports.has(port):
+			ports.append(port)
+		names.append(ClientConfigurator.client_display_name(id))
+	ports.sort()
+	var port_texts := PackedStringArray()
+	for port in ports:
+		port_texts.append(str(port))
+	var who := names[0] if names.size() == 1 else "%d clients" % names.size()
+	_elsewhere_label.text = "%s %s set up for %s (port%s %s)." % [
+		who,
+		"is" if names.size() == 1 else "are",
+		"another running editor" if ports.size() == 1 else "other running editors",
+		"" if ports.size() == 1 else "s",
+		", ".join(port_texts),
+	]
+	_elsewhere_label.tooltip_text = ", ".join(names) + ". In Clients & Tools, Use With This Editor moves a client here."
+	_elsewhere_label.visible = true
 
 
 func _on_reconfigure_mismatched() -> void:
@@ -3201,9 +3138,20 @@ func _on_reconfigure_mismatched() -> void:
 	if ids.is_empty():
 		_refresh_all_client_statuses()
 		return
-	## A3: a mismatched entry may be correct for another running editor; the
-	## preview names each one and leaves those unticked.
-	_present_configure_confirm(configure_plan(ids), true)
+	## Safe entries move at once. Another running editor's client is not in
+	## this list; one on another machine or unreadable asks its question.
+	var question_for := ""
+	var question := {}
+	for item in configure_plan(ids):
+		if _plan_item_default_on(item):
+			_on_configure_client(str(item.id))
+		elif question.is_empty():
+			question = configure_question(item)
+			question_for = str(item.id)
+	_refresh_clients_summary()
+	_refresh_all_client_statuses()
+	if not question.is_empty():
+		_present_configure_confirm(question_for, question)
 
 
 func _apply_row_status(
@@ -3211,11 +3159,13 @@ func _apply_row_status(
 	status: Client.Status,
 	error_msg: String = "",
 	installed_override: Variant = null,
+	elsewhere_port: int = 0,
 ) -> void:
 	var row: Dictionary = _client_rows.get(client_id, {})
 	if row.is_empty():
 		return
 	row["status"] = status
+	row["elsewhere_port"] = elsewhere_port if status == Client.Status.CONFIGURED_MISMATCH else 0
 	var dot: ColorRect = row["dot"]
 	var configure_btn: Button = row["configure_btn"]
 	var remove_btn: Button = row["remove_btn"]
@@ -3241,6 +3191,12 @@ func _apply_row_status(
 			remove_btn.visible = false
 			var installed: bool = installed_override if installed_override != null else ClientConfigurator.is_installed(client_id)
 			name_label.text = base_name if installed else "%s  (not detected)" % base_name
+		Client.Status.CONFIGURED_MISMATCH when elsewhere_port > 0:
+			dot.color = COLOR_MUTED
+			dot.tooltip_text = "Set up for another running editor (port %d)" % elsewhere_port
+			configure_btn.text = "Use With This Editor"
+			remove_btn.visible = true
+			name_label.text = "%s — in use by another editor (port %d)" % [base_name, elsewhere_port]
 		Client.Status.CONFIGURED_MISMATCH:
 			## Amber matches the dock-level drift banner so a glance at the
 			## row + the banner read as the same condition.
@@ -3267,10 +3223,6 @@ func _refresh_client_config_file_buttons(client_id: String) -> void:
 	var row: Dictionary = _client_rows.get(client_id, {})
 	if row.is_empty():
 		return
-	## The scope setting can change while the window is open.
-	var tag: Variant = row.get("transport_tag")
-	if tag is Label and is_instance_valid(tag):
-		_apply_client_scope_caption(client_id, tag)
 	# Re-resolve on every refresh so the Open/Reveal buttons follow the entry
 	# when it lands in (or moves to) a higher-precedence merge tier (codex F3).
 	# F-3-4: switched from `effective_config_path` to the authoritative facade

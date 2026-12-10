@@ -16,6 +16,7 @@ const ClientRegistry := preload("res://addons/godot_ai/clients/_registry.gd")
 const JsonStrategy := preload("res://addons/godot_ai/clients/_json_strategy.gd")
 const TomlStrategy := preload("res://addons/godot_ai/clients/_toml_strategy.gd")
 const DshStrategy := preload("res://addons/godot_ai/clients/_dsh_strategy.gd")
+const PortResolver := preload("res://addons/godot_ai/utils/port_resolver.gd")
 const CliStrategy := preload("res://addons/godot_ai/clients/_cli_strategy.gd")
 const RefreshState := preload("res://addons/godot_ai/utils/mcp_client_refresh_state.gd")
 const MutationLock := preload("res://addons/godot_ai/utils/client_mutation_lock.gd")
@@ -165,6 +166,9 @@ func _queue_repairs(results: Dictionary) -> void:
 		if key.is_empty() or _repair_attempts.has(key) or result.get("status") != Client.Status.CONFIGURED_MISMATCH:
 			continue
 		if _repair_keys_in_flight.has(client_id):
+			continue
+		## Another open editor is using it: moving it is the user's call.
+		if result.has("elsewhere_port"):
 			continue
 		_repair_attempts[key] = true
 		_repair_keys_in_flight[client_id] = {"key": key, "generation": _repair_generation}
@@ -962,7 +966,49 @@ func _run_status_refresh(
 			"repair_attempt_key": ClientConfigurator.repair_attempt_key(client_id, context, resolved_launch),
 			"repair_generation": int(context.get("repair_generation", -1)),
 		}
+	_mark_entries_for_other_editors(results, context)
 	return {"results": results, "generation": generation}
+
+
+## A mismatched entry whose only endpoint is another local port with a live
+## listener is most likely right for another open editor. The status stays
+## CONFIGURED_MISMATCH, because repair and the post-update repin read it;
+## `elsewhere_port` only tells the Dock to show the entry as in use
+## elsewhere instead of warning about it. Runs on the status worker.
+static func _mark_entries_for_other_editors(results: Dictionary, context: Dictionary) -> void:
+	var our_port := int(context.get("http_port", ClientConfigurator.http_port()))
+	var candidates := {}
+	for client_id in results:
+		var row: Dictionary = results[client_id]
+		if int(row.get("status", -1)) != Client.Status.CONFIGURED_MISMATCH:
+			continue
+		if not str(row.get("error_msg", "")).is_empty():
+			continue
+		var port := _only_foreign_port(ClientConfigurator.configure_preview(String(client_id), context), our_port)
+		if port > 0:
+			candidates[client_id] = port
+	if candidates.is_empty():
+		return
+	var live := PortResolver.ports_known_in_use(candidates.values())
+	for client_id in candidates:
+		if bool(live.get(candidates[client_id], false)):
+			(results[client_id] as Dictionary)["elsewhere_port"] = int(candidates[client_id])
+
+
+## The one local port every entry of a readable preview names, other than
+## ours; 0 when any entry is remote, unknown, ours, or names another port.
+static func _only_foreign_port(preview: Dictionary, our_port: int) -> int:
+	if not bool(preview.get("inspected", false)):
+		return 0
+	var found := 0
+	for entry in preview.get("entries", []):
+		var port := int(entry.get("port", 0))
+		if not bool(entry.get("known", false)) or not str(entry.get("host", "")).is_empty():
+			return 0
+		if port <= 0 or port == our_port or (found != 0 and found != port):
+			return 0
+		found = port
+	return found
 
 
 func _poll_refresh() -> void:

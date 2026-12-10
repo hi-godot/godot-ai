@@ -658,24 +658,6 @@ func _preview_stub_dock(previews: Dictionary) -> _ClientActionRecordingDock:
 	return dock
 
 
-func test_configure_plan_flags_entries_on_another_live_server() -> void:
-	## A3: the preview knows which entries now point somewhere else and which
-	## of those another server is listening on.
-	var dock := _plan_fixture_dock()
-	var plan := dock.configure_plan(["claude_code", "cursor", "codex", "gemini_cli"])
-	dock.free()
-	assert_eq(plan.size(), 4)
-	assert_true(plan[0].elsewhere, "port 47999 is live: probably another editor")
-	assert_eq(plan[0].current_port, 47999)
-	assert_eq(plan[0].target, "file-for-claude_code", "each line names the file Configure writes")
-	assert_false(plan[1].repoints, "already on this editor's port")
-	assert_false(plan[2].repoints, "no existing entry is not a repoint")
-	assert_true(plan[3].repoints and not plan[3].elsewhere, "another port, nothing listening")
-	var line := McpDockScript.configure_plan_line(plan[0], 8100)
-	assert_contains(line, "Now points at port 47999, where another server is running")
-	assert_contains(line, "move it to port 8100")
-
-
 func test_configure_plan_checks_listeners_once_for_every_client() -> void:
 	## CodeRabbit #1370: one listener observation per preview, not one
 	## netstat per repointing row, and each port is asked about once.
@@ -692,35 +674,47 @@ func test_configure_plan_checks_listeners_once_for_every_client() -> void:
 	assert_eq(quiet.size(), 0, "nothing to repoint needs no listener query")
 
 
-func test_reconfigure_mismatched_leaves_another_editors_client_unticked() -> void:
+func test_configure_plan_flags_entries_on_another_live_server() -> void:
+	## A3: the plan knows which entries now point somewhere else and which
+	## of those another server is listening on.
+	var dock := _plan_fixture_dock()
+	var plan := dock.configure_plan(["claude_code", "cursor", "codex", "gemini_cli"])
+	dock.free()
+	assert_eq(plan.size(), 4)
+	assert_true(plan[0].elsewhere, "port 47999 is live: probably another editor")
+	assert_eq(plan[0].current_port, 47999)
+	assert_false(plan[1].repoints, "already on this editor's port")
+	assert_false(plan[2].repoints, "no existing entry is not a repoint")
+	assert_true(plan[3].repoints and not plan[3].elsewhere, "another port, nothing listening")
+
+
+func test_reconfigure_mismatched_leaves_another_editors_client_alone() -> void:
 	var dock := _plan_fixture_dock()
 	for id in ["claude_code", "gemini_cli"]:
 		dock._client_rows[id] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
 	dock._last_mismatched_ids = ["claude_code", "gemini_cli"] as Array[String]
 	dock._on_reconfigure_mismatched()
 	var configured := dock.configured_ids.duplicate()
+	var asked := dock._configure_confirm != null and not dock._configure_confirm_client.is_empty()
 	dock.free()
 	assert_eq(configured, ["gemini_cli"] as Array[String])
+	assert_false(asked, "another editor's client is left as it is, not asked about")
 
 
-func test_row_configure_of_another_editors_client_needs_the_preview() -> void:
-	## A4: per-row Configure on an entry another live server uses is not
-	## written on one click (headless: the preview's default is to skip it).
+func test_use_with_this_editor_moves_the_client_at_once() -> void:
+	## The row button moves a client from another running editor on one
+	## click; that is the button's whole point, so it does not ask.
 	var dock := _plan_fixture_dock()
 	dock._client_rows["claude_code"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
-	var emitted: Array = []
-	dock.client_action_requested.connect(func(id: String, action: String) -> void: emitted.append([id, action]))
 	dock._on_client_action_button_pressed("claude_code", "configure")
 	var configured := dock.configured_ids.duplicate()
 	dock.free()
-	assert_eq(emitted.size(), 0, "no write is requested without the user's tick")
-	assert_eq(configured.size(), 0)
+	assert_eq(configured, ["claude_code"] as Array[String])
 
 
-func test_an_entry_that_could_not_be_read_is_not_safe_to_repoint() -> void:
+func test_an_entry_that_could_not_be_read_asks_before_it_is_replaced() -> void:
 	## CodeRabbit #1370: "could not inspect" is not "no entry", and an earlier
-	## status read cannot vouch for a file this read failed on (another
-	## editor may have written it since). Every unreadable client is unticked.
+	## status read cannot vouch for a file this read failed on.
 	var unread := {"target": "t", "entries": [], "inspected": false}
 	var dock := _preview_stub_dock({"codex": unread, "grok": unread, "hermes": unread, "cursor": {
 		"target": "t", "entries": [], "inspected": true,
@@ -733,17 +727,23 @@ func test_an_entry_that_could_not_be_read_is_not_safe_to_repoint() -> void:
 	assert_true(plan[0].unreadable and plan[1].unreadable and plan[2].unreadable,
 		"the cached row status does not exempt a failed read")
 	assert_false(plan[3].unreadable, "a file that is simply missing was read")
-	assert_contains(McpDockScript.configure_plan_line(plan[0], 8000), "could not be read")
-	dock._present_configure_confirm(plan, false)
+	dock._on_client_action_button_pressed("codex", "configure")
+	assert_eq(dock.configured_ids.size(), 0, "nothing is replaced before the user answers")
+	assert_contains(dock._configure_confirm.dialog_text, "couldn't read")
+	assert_eq(dock._configure_confirm.ok_button_text, "Replace")
+	dock._configure_confirm.canceled.emit()
+	dock._on_client_action_button_pressed("cursor", "configure")
+	dock._on_client_action_button_pressed("codex", "configure")
+	dock._configure_confirm.confirmed.emit()
+	dock._configure_confirm.confirmed.emit()
 	var configured := dock.configured_ids.duplicate()
 	dock.free()
-	assert_eq(configured, ["cursor"] as Array[String])
+	assert_eq(configured, ["cursor", "codex"] as Array[String], "an answer is spent once")
 
 
-func test_entries_on_another_machine_or_with_no_endpoint_need_review() -> void:
+func test_entries_on_another_machine_or_with_no_endpoint_ask_first() -> void:
 	## CodeRabbit #1370: a LAN URL on this editor's port is another server;
-	## an entry that names no endpoint may still reach one. Neither is
-	## configured on one click or ticked by default.
+	## an entry that names no endpoint may still reach one.
 	var our_port := int(McpClientConfigurator.capture_launch_context().get("http_port", 0))
 	var dock := _preview_stub_dock({
 		"vscode": {"target": "t", "inspected": true, "entries": [
@@ -760,60 +760,21 @@ func test_entries_on_another_machine_or_with_no_endpoint_need_review() -> void:
 		dock._client_rows[id] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
 	var plan := dock.configure_plan(["vscode", "cursor", "zed"])
 	assert_true(plan[0].remote and plan[0].repoints, "same port, different machine")
-	assert_contains(McpDockScript.configure_plan_line(plan[0], our_port), "192.168.1.5:%d on another machine" % our_port)
+	assert_contains(str(McpDockScript.configure_question(plan[0]).text), "another machine (192.168.1.5:%d)" % our_port)
 	assert_true(plan[1].unknown_endpoint)
-	assert_contains(McpDockScript.configure_plan_line(plan[1], our_port), "does not say which server")
-	assert_false(McpDockScript._plan_item_needs_review(plan[2]), "already this editor's endpoint")
+	assert_contains(str(McpDockScript.configure_question(plan[1]).text), "doesn't say which server")
+	assert_true(McpDockScript.configure_question(plan[2]).is_empty(), "already this editor's endpoint")
 	dock._on_client_action_button_pressed("vscode", "configure")
 	dock._on_client_action_button_pressed("cursor", "configure")
-	dock._present_configure_confirm(plan, false)
+	dock._on_client_action_button_pressed("zed", "configure")
 	var configured := dock.configured_ids.duplicate()
 	dock.free()
 	assert_eq(configured, ["zed"] as Array[String])
 
 
-func test_confirm_asks_again_when_a_file_changed_while_the_preview_was_open() -> void:
-	## CodeRabbit #1370: the approval covers what the preview showed. If
-	## another editor rewrites a ticked client's entry while the dialog is
-	## open, Confirm shows the new state instead of writing over it.
-	var state := {"port": 47998}
-	var dock := _ClientActionRecordingDock.new()
-	dock.client_preview_lookup = func(_id: String, _context: Dictionary) -> Dictionary:
-		return {"target": "t", "inspected": true, "entries": [
-			{"path": "f", "where": "f", "port": int(state.port), "host": "", "known": true, "removes": false},
-		]}
-	dock.endpoint_ports_in_use = func(checked: Array) -> Dictionary:
-		var result := {}
-		for port in checked:
-			result[int(port)] = int(port) == 47999
-		return result
-	dock._client_rows["cursor"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
-	dock.hide()
-	var root := EditorInterface.get_base_control().get_tree().root
-	root.add_child(dock)
-	dock.set_process(false)
-	dock._present_configure_confirm(dock.configure_plan(["cursor"]), false)
-	assert_true((dock._configure_confirm_checks["cursor"] as CheckBox).button_pressed, "a stale port starts ticked")
-	state.port = 47999
-	dock._on_configure_confirmed()
-	assert_eq(dock.configured_ids.size(), 0, "nothing is written over the newer entry")
-	assert_true(dock._configure_confirm.visible, "the preview is shown again")
-	assert_contains(dock._configure_confirm_label.text, "changed while this list was open")
-	assert_false((dock._configure_confirm_checks["cursor"] as CheckBox).button_pressed,
-		"the new entry is served by another editor, so it is unticked")
-	(dock._configure_confirm_checks["cursor"] as CheckBox).button_pressed = true
-	dock._on_configure_confirmed()
-	var configured := dock.configured_ids.duplicate()
-	dock._configure_confirm.hide()
-	root.remove_child(dock)
-	dock.free()
-	assert_eq(configured, ["cursor"] as Array[String], "an unchanged approval goes through")
-
-
-func test_configure_lists_and_guards_entries_it_removes_elsewhere() -> void:
-	## CodeRabbit #1370: Claude Code's Configure also removes godot-ai from
-	## its other scopes. Those entries are shown, and one on another live
-	## server keeps the client unticked even when the written scope is ours.
+func test_configure_with_a_removal_elsewhere_acts_at_once() -> void:
+	## Claude Code's Configure also removes godot-ai from its other scopes.
+	## That happens on the click, without a preview.
 	var our_port := int(McpClientConfigurator.capture_launch_context().get("http_port", 0))
 	var dock := _preview_stub_dock({"claude_code": {
 		"target": "user file",
@@ -824,43 +785,45 @@ func test_configure_lists_and_guards_entries_it_removes_elsewhere() -> void:
 		],
 	}})
 	dock._client_rows["claude_code"] = {"status": McpClient.Status.CONFIGURED}
-	var plan := dock.configure_plan(["claude_code"])
-	assert_true(plan[0].elsewhere, "the removed project entry is served by another editor")
-	var line := McpDockScript.configure_plan_line(plan[0], our_port)
-	assert_contains(line, "Also removes the godot-ai entry in p/.mcp.json (project scope) (port 47999, where another server is running")
 	dock._on_client_action_button_pressed("claude_code", "configure")
 	var configured := dock.configured_ids.duplicate()
 	dock.free()
-	assert_eq(configured.size(), 0, "a removal the user has not seen is never one click")
+	assert_eq(configured, ["claude_code"] as Array[String])
 
 
-func test_in_tree_preview_leaves_live_and_unreadable_entries_unticked() -> void:
-	## CodeRabbit #1370 nitpick: exercise the real dialog, not the headless
-	## shortcut, so the checkboxes' default state is what is under test.
-	var dock := _plan_fixture_dock()
-	dock._client_rows["claude_code"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
-	dock._client_rows["gemini_cli"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
-	dock._client_rows["codex"] = {"status": McpClient.Status.NOT_CONFIGURED}
-	dock.hide()
-	var root := EditorInterface.get_base_control().get_tree().root
-	root.add_child(dock)
-	dock.set_process(false)
-	var plan := dock.configure_plan(["claude_code", "gemini_cli", "codex"])
-	plan.append({"id": "grok", "name": "Grok", "target": "t", "entries": [], "unreadable": true})
-	dock._present_configure_confirm(plan, false)
-	var checks: Dictionary = dock._configure_confirm_checks
-	assert_true(dock._configure_confirm.visible, "the preview is a real dialog in the tree")
-	assert_false((checks["claude_code"] as CheckBox).button_pressed, "another live server: unticked")
-	assert_false((checks["grok"] as CheckBox).button_pressed, "unreadable entry: unticked")
-	assert_true((checks["gemini_cli"] as CheckBox).button_pressed, "stale port nobody serves: ticked")
-	assert_true((checks["codex"] as CheckBox).button_pressed)
-	assert_contains(dock._configure_confirm_label.text, "unticked")
-	assert_eq(dock.configured_ids.size(), 0, "nothing is written before the user confirms")
-	dock._on_configure_confirmed()
-	var configured := dock.configured_ids.duplicate()
-	root.remove_child(dock)
-	dock.free()
-	assert_eq(configured, ["gemini_cli", "codex"] as Array[String])
+func test_another_editors_client_is_shown_apart_and_not_as_drift() -> void:
+	## A client set up for another running editor is not stale: the row says
+	## where it is used and offers Use With This Editor, the banner leaves it
+	## out, and a gray line counts it.
+	_dock._build_ui()
+	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED_MISMATCH, "", null, 47999)
+	_dock._apply_row_status("claude_desktop", McpClient.Status.CONFIGURED_MISMATCH)
+	_dock._refresh_clients_summary()
+	var row: Dictionary = _dock._client_rows["cursor"]
+	assert_eq((row["configure_btn"] as Button).text, "Use With This Editor")
+	assert_contains((row["name_label"] as Label).text, "in use by another editor (port 47999)")
+	assert_eq(_dock._last_mismatched_ids, ["claude_desktop"] as Array[String], "only the stale client is offered")
+	assert_true(_dock._elsewhere_label.visible)
+	assert_eq(_dock._elsewhere_label.text, "%s is set up for another running editor (port 47999)."
+		% McpClientConfigurator.client_display_name("cursor"))
+	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED)
+	_dock._refresh_clients_summary()
+	assert_eq(int(_dock._client_rows["cursor"].get("elsewhere_port", 0)), 0, "a fixed row forgets the port")
+	assert_false(_dock._elsewhere_label.visible)
+
+
+func test_only_a_single_foreign_local_port_marks_an_entry_as_another_editors() -> void:
+	var entry := func(port: int, host := "", known := true) -> Dictionary:
+		return {"port": port, "host": host, "known": known}
+	var read := func(entries: Array, inspected := true) -> int:
+		return ClientJobOwnerScript._only_foreign_port({"inspected": inspected, "entries": entries}, 8000)
+	assert_eq(read.call([entry.call(47999)]), 47999)
+	assert_eq(read.call([entry.call(47999), entry.call(47999)]), 47999, "two entries, one server")
+	assert_eq(read.call([entry.call(47999), entry.call(47998)]), 0, "two servers is not one editor")
+	assert_eq(read.call([entry.call(47999), entry.call(8000)]), 0, "one entry already reaches us")
+	assert_eq(read.call([entry.call(47999, "192.168.1.5")]), 0, "another machine")
+	assert_eq(read.call([entry.call(0, "", false)]), 0, "an entry that names no server")
+	assert_eq(read.call([entry.call(47999)], false), 0, "an unreadable file")
 
 
 func test_endpoint_names_host_default_port_and_unknowns() -> void:
@@ -1041,27 +1004,6 @@ func test_plan_compares_with_the_port_configure_will_write() -> void:
 	if setting_port != written_port:
 		assert_true(plan[0].repoints, "the setting's port is not what Configure writes")
 	assert_false(plan[1].repoints, "the port Configure writes is this editor's")
-
-
-func test_same_port_entry_needs_review_while_another_server_holds_the_port() -> void:
-	## Review of #1370: blocked by another editor's server on this port, an
-	## entry naming the port reaches that server; rewriting it is not silent.
-	var our_port := int(McpClientConfigurator.capture_launch_context().get("http_port", 0))
-	var same := {"target": "t", "inspected": true, "entries": [
-		{"path": "c", "where": "c", "port": our_port, "host": "", "known": true, "removes": false},
-	]}
-	var dock := _preview_stub_dock({"cursor": same})
-	dock._client_rows["cursor"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
-	var ready_plan := dock.configure_plan(["cursor"])
-	assert_false(McpDockScript._plan_item_needs_review(ready_plan[0]), "ours while this editor holds the port")
-	dock.present_lifecycle_snapshot({"state": McpServerState.INCOMPATIBLE, "conflict_port": our_port})
-	var plan := dock.configure_plan(["cursor"])
-	assert_true(plan[0].held_elsewhere)
-	assert_contains(McpDockScript.configure_plan_line(plan[0], our_port), "another server holds that port")
-	dock._on_client_action_button_pressed("cursor", "configure")
-	var configured := dock.configured_ids.duplicate()
-	dock.free()
-	assert_eq(configured.size(), 0, "not rewritten on one click while blocked")
 
 
 class _ReplaceRecordingDock extends McpDockScript:

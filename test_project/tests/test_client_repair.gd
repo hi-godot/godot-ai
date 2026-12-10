@@ -174,6 +174,31 @@ func test_cancelled_queued_repair_can_retry_after_reconnect() -> void:
 	jobs.free()
 
 
+func test_repair_leaves_a_client_another_running_editor_uses() -> void:
+	## Moving a client away from an editor that is using it is the user's
+	## call (Use With This Editor), never automatic. The skip must not use up
+	## the attempt: once that editor closes, repair may still fix it.
+	var jobs := Jobs.new()
+	jobs._accepting_work = true
+	jobs._repair_allowed = true
+	jobs._action_threads["occupied"] = null
+	var results := {_client.id: {
+		"status": McpClient.Status.CONFIGURED_MISMATCH,
+		"repair_attempt_key": "elsewhere-key",
+		"repair_generation": jobs._repair_generation,
+		"elsewhere_port": 8002,
+	}}
+	jobs._queue_repairs(results)
+	assert_true(jobs._pending_actions.is_empty(), "no repair is queued for a client another editor uses")
+	assert_false(jobs._repair_attempts.has("elsewhere-key"))
+	results[_client.id].erase("elsewhere_port")
+	jobs._queue_repairs(results)
+	assert_eq(jobs._pending_actions.size(), 1, "with that editor gone, the repair goes ahead")
+	jobs._action_threads.clear()
+	jobs.quiesce()
+	jobs.free()
+
+
 class PausedRepairOwner:
 	extends "res://addons/godot_ai/utils/client_job_owner.gd"
 	var release := Semaphore.new()

@@ -97,7 +97,7 @@ func run() -> void:
     dock._client_rows.fixture_a.configure_btn.pressed.emit()
     dock._client_rows.fixture_b.configure_btn.pressed.emit()
     check(dock._configure_confirm == null or not dock._configure_confirm.visible,
-        "a client with no entry elsewhere is configured without a preview")
+        "a client with no entry elsewhere is configured without asking")
     check(owner._action_threads.size() == 1, "two Configure clicks start exactly one worker")
     check(owner.snapshot().action_phases.get("fixture_b") == "queued", "second row is queued")
     var queued_button: Button = dock._client_rows.fixture_b.configure_btn
