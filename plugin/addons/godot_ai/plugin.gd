@@ -142,6 +142,9 @@ var _post_update_deferred := []
 var _post_update_banner_active := false
 var _post_update_banner_since_msec := 0
 var _post_update_banner_recheck_pending := false
+## `_fan_post_update_outcome` clears the outcome right after the banner is
+## first shown; later refreshes (a deferred client configured) reuse these.
+var _post_update_banner_versions := {}
 const POST_UPDATE_BANNER_MIN_MSEC := 20000
 var _last_logged_block := ""
 ## Bounded re-probes while that backend is still binding its port: a port
@@ -1147,6 +1150,11 @@ func _present_post_update_complete() -> void:
 	if not _post_update_banner_active:
 		_post_update_banner_active = true
 		_post_update_banner_since_msec = Time.get_ticks_msec()
+	if not _post_update_outcome.is_empty():
+		_post_update_banner_versions = {
+			"from_version": str(_post_update_outcome.get("from_version", "")),
+			"to_version": str(_post_update_outcome.get("to_version", "")),
+		}
 	if _dock != null:
 		_dock.present_update_state({
 			"install_in_flight": false,
@@ -1160,8 +1168,9 @@ func _present_post_update_complete() -> void:
 
 
 func _post_update_complete_label() -> String:
-	var to_version := str(_post_update_outcome.get("to_version", ""))
-	var from_version := str(_post_update_outcome.get("from_version", ""))
+	var versions := _post_update_outcome if not _post_update_outcome.is_empty() else _post_update_banner_versions
+	var to_version := str(versions.get("to_version", ""))
+	var from_version := str(versions.get("from_version", ""))
 	var text := (
 		"AI clients already using v%s can reconnect to v%s without restarting. Refresh older MCP connections and reload their configuration; relaunch the AI app if needed." % [from_version, to_version]
 		if McpServerVersionCheck.attached_bridges_follow(from_version, to_version)
