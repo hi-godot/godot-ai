@@ -27,7 +27,7 @@ def _parser() -> argparse.ArgumentParser:
         action="version",
         version=f"godot-ai attach {__version__}",
     )
-    parser.add_argument("--port", type=int, default=8000, help="Shared backend HTTP port")
+    parser.add_argument("--port", type=int, default=8642, help="Shared backend HTTP port")
     parser.add_argument("--ws-port", type=int, default=9500, help="Godot editor WebSocket port")
     parser.add_argument(
         "--exclude-domains",

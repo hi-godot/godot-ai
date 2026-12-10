@@ -2,7 +2,7 @@
 # Smoke-test the editor_quit tool in CI.
 # Calls editor_quit, then verifies the Godot session disconnects.
 #
-# Expects: Python server reachable at $MCP_SERVER_URL (default :8000, set in
+# Expects: Python server reachable at $MCP_SERVER_URL (default :8642, set in
 # _ci_env.sh), Godot editor with plugin connected.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

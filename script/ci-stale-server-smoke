@@ -36,7 +36,7 @@ from fastmcp.client.transports import StreamableHttpTransport
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROJECT = ROOT / "test_project"
-HTTP_PORT = int(os.environ.get("GODOT_AI_HTTP_PORT", "8000"))
+HTTP_PORT = int(os.environ.get("GODOT_AI_HTTP_PORT", "8642"))
 WS_PORT = int(os.environ.get("GODOT_AI_WS_PORT", "9500"))
 STALE_VERSION = "0.0.0-stale"
 OCCUPANT_READY_MARKER = "smoke occupant bound"
