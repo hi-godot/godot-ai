@@ -2,7 +2,8 @@
 extends "res://addons/godot_ai/handlers/command_handler.gd"
 
 ## Captures what the editor's Profiler, Visual Profiler and Monitors panels
-## show for the running game, and aggregates it into JSON.
+## show for the running game, and aggregates it into JSON. Exposed as the
+## game_manage profiler_* ops.
 ##
 ## Route: the game's built-in profilers are switched on through the public
 ## EditorDebuggerSession.toggle_profiler(), exactly as the panels' Start
@@ -13,7 +14,8 @@ extends "res://addons/godot_ai/handlers/command_handler.gd"
 ## _parse_message emits for every message before routing it (the signal
 ## Godot's own Debug Adapter uses). The node is found the same way
 ## McpDebuggerPlugin finds it for its `breaked` signal: by walking the editor
-## UI, since EditorDebuggerSession does not expose it.
+## UI, since EditorDebuggerSession does not expose it. The handler is
+## connected only while a capture runs.
 
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 
@@ -23,13 +25,113 @@ const VALID_SORT_KEYS: Array[String] = ["self", "total", "calls"]
 const MIN_FUNCTIONS := 16
 const MAX_FUNCTIONS := 512
 const DEFAULT_FUNCTIONS := 128
-## Frames kept per stream (10 minutes at 60 fps); later frames are dropped
-## and the capture reports truncated=true.
-const MAX_FRAMES := 36000
+## Reply bounds: the server refuses messages over its outbound size limit.
+const MAX_TOP_N := 200
+const MAX_AREAS := 200
+const DEFAULT_PER_FRAME_LIMIT := 500
+const MAX_PER_FRAME_LIMIT := 2000
 ## A frame whose median sits within this band of the frame-rate cap is
 ## reported as capped: its frame time measures the cap, not the game's cost.
 const CAP_BAND_LOW := 0.9
 const CAP_BAND_HIGH := 1.1
+
+
+## Everything one capture has recorded. Script functions, server steps and
+## render passes are summed as frames arrive; only compact per-frame timing
+## rows are stored, so memory does not grow with max_functions and get() never
+## re-decodes the capture. About 2 MB at the frame caps.
+class Capture extends RefCounted:
+	## Timing rows kept per stream (10 minutes at 60 fps). Past the cap the
+	## stream stops recording and the capture reports truncated=true.
+	const MAX_FRAMES := 36000
+	## Monitor samples arrive about once a second: one hour.
+	const MAX_MONITOR_FRAMES := 3600
+	## Per-function samples kept for the medians (reservoir sampling).
+	const MEDIAN_SAMPLES := 256
+	## [frame, frame_ms, process_ms, physics_ms, script_ms] per script frame.
+	const TIMING_STRIDE := 5
+	## [frame, cpu_ms, gpu_ms] per render frame.
+	const RENDER_STRIDE := 3
+
+	var timing := PackedFloat64Array()
+	var render := PackedFloat64Array()
+	## sig_id -> [calls, self_s, total_s, frames_seen, self_samples, total_samples]
+	var functions := {}
+	## "server/function" -> seconds summed over the script frames.
+	var servers := {}
+	## Visual Profiler path -> [cpu_ms_sum, gpu_ms_sum, leaf]
+	var areas := {}
+	## [custom_monitor_names, raw_values] per monitor sample.
+	var monitors: Array = []
+	var truncated := false
+	var _rng := RandomNumberGenerator.new()
+
+	func script_frames() -> int:
+		return int(timing.size() / float(TIMING_STRIDE))
+
+	func render_frames() -> int:
+		return int(render.size() / float(RENDER_STRIDE))
+
+	## `f` is decode_servers_frame()'s result.
+	func add_servers_frame(f: Dictionary) -> void:
+		if script_frames() >= MAX_FRAMES:
+			truncated = true
+			return
+		timing.append(float(f.frame))
+		timing.append(f.frame_time * 1000.0)
+		timing.append(f.process_time * 1000.0)
+		timing.append(f.physics_time * 1000.0)
+		timing.append(f.script_time * 1000.0)
+		for server in f.servers:
+			var funcs: Dictionary = f.servers[server]
+			for fn in funcs:
+				var key := "%s/%s" % [server, fn]
+				servers[key] = servers.get(key, 0.0) + funcs[fn]
+		for fn in f.functions:
+			var t: Array = functions.get(fn[0], [])
+			if t.is_empty():
+				t = [0, 0.0, 0.0, 0, [], []]
+				functions[fn[0]] = t
+			t[0] += fn[1]
+			t[1] += fn[2]
+			t[2] += fn[3]
+			t[3] += 1
+			_sample(t[4], t[5], t[3], fn[2], fn[3])
+
+	## `v` is decode_visual_frame()'s result.
+	func add_visual_frame(v: Dictionary) -> void:
+		if render_frames() >= MAX_FRAMES:
+			truncated = true
+			return
+		render.append(float(v.frame))
+		render.append(v.cpu_ms)
+		render.append(v.gpu_ms)
+		for path in v.areas:
+			var area: Array = v.areas[path]
+			var acc: Array = areas.get(path, [])
+			if acc.is_empty():
+				acc = [0.0, 0.0, area[2]]
+				areas[path] = acc
+			acc[0] += area[0]
+			acc[1] += area[1]
+
+	func add_monitor_frame(names: Array, raw: Array) -> void:
+		if monitors.size() >= MAX_MONITOR_FRAMES:
+			truncated = true
+			return
+		monitors.append([names, raw])
+
+	## Keeps a uniform sample of every frame the function ran in.
+	func _sample(selfs: Array, totals: Array, seen: int, self_s: float, total_s: float) -> void:
+		if selfs.size() < MEDIAN_SAMPLES:
+			selfs.append(self_s)
+			totals.append(total_s)
+			return
+		var slot := _rng.randi_range(0, seen - 1)
+		if slot < MEDIAN_SAMPLES:
+			selfs[slot] = self_s
+			totals[slot] = total_s
+
 
 var _debugger_plugin: EditorDebuggerPlugin
 ## Testing seam: returns {session, debugger} for the game to profile, or {}.
@@ -40,14 +142,11 @@ var _capturing := false
 var _profilers: Array[String] = []
 var _started_msec := 0
 var _stopped_msec := 0
-var _truncated := false
 var _game_exited := false
 var _dropped_frames := 0
 
+var _capture := Capture.new()
 var _signatures := {}
-var _script_frames: Array = []
-var _visual_frames: Array = []
-var _monitor_frames: Array = []
 var _custom_monitor_names: Array = []
 var _hardware := {}
 
@@ -92,25 +191,30 @@ func profiler_start(params: Dictionary) -> Dictionary:
 	_reset()
 	_session = target.session
 	_debugger = target.debugger
-	## Godot announces custom monitor names only when they change, usually
-	## before any capture; the debugger plugin listens for the whole session.
-	if _debugger_plugin != null and _debugger_plugin.has_method("custom_monitor_names_for"):
-		_custom_monitor_names = _debugger_plugin.call("custom_monitor_names_for", _debugger)
 	_debugger.connect("debug_data", _on_debug_data)
-	_session.stopped.connect(_on_session_stopped)
+	if _session.has_signal("stopped"):
+		_session.stopped.connect(_on_session_stopped)
 	_profilers = profilers
 	_capturing = true
 	_started_msec = Time.get_ticks_msec()
 	_toggle(true, [max_functions, include_native])
+	if "monitors" in _profilers:
+		_request_monitor_names()
 	return {"data": _status_data().merged({"restarted": restarted})}
 
 
 func profiler_stop(_params: Dictionary) -> Dictionary:
 	var was_capturing := _capturing
+	var untracked_stopped := false
 	if _capturing:
 		_toggle(false)
 		_finish()
-	return {"data": _status_data().merged({"was_capturing": was_capturing})}
+	else:
+		untracked_stopped = _stop_untracked_profilers()
+	return {"data": _status_data().merged({
+		"was_capturing": was_capturing,
+		"untracked_profilers_stopped": untracked_stopped,
+	})}
 
 
 func profiler_status(_params: Dictionary) -> Dictionary:
@@ -123,31 +227,55 @@ func profiler_get(params: Dictionary) -> Dictionary:
 	var sort_by := str(params.get("sort_by", "self"))
 	var last_frames := int(params.get("last_frames", 0))
 	var per_frame := bool(params.get("per_frame", false))
-	if top_n < 1:
-		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "top_n must be >= 1 (got %d)" % top_n)
+	var page_offset := int(params.get("per_frame_offset", 0))
+	var page_limit := int(params.get("per_frame_limit", DEFAULT_PER_FRAME_LIMIT))
+	if top_n < 1 or top_n > MAX_TOP_N:
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
+			"top_n must be 1..%d (got %d)" % [MAX_TOP_N, top_n])
 	if sort_by not in VALID_SORT_KEYS:
 		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
 			"Invalid sort_by '%s' — use one of %s" % [sort_by, VALID_SORT_KEYS])
 	if last_frames < 0:
 		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "last_frames must be >= 0")
+	if page_offset < 0:
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "per_frame_offset must be >= 0")
+	if page_limit < 1 or page_limit > MAX_PER_FRAME_LIMIT:
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
+			"per_frame_limit must be 1..%d (got %d)" % [MAX_PER_FRAME_LIMIT, page_limit])
 	_check_session()
-	var scripts := _tail(_script_frames, last_frames)
-	var visual := _tail(_visual_frames, last_frames)
+	var timing := tail_rows(_capture.timing, Capture.TIMING_STRIDE, last_frames)
+	var render := tail_rows(_capture.render, Capture.RENDER_STRIDE, last_frames)
 	var data := _status_data()
-	data["frame_times"] = summarize_frame_times(scripts)
+	data["frame_times"] = summarize_timing(timing)
 	data["frame_cap"] = frame_cap(
 		ProjectSettings.get_setting("application/run/max_fps", 0),
 		ProjectSettings.get_setting("display/window/vsync/vsync_mode", DisplayServer.VSYNC_ENABLED),
 		DisplayServer.screen_get_refresh_rate(),
 		data.frame_times.frame_ms.get("p50", 0.0))
-	data["functions"] = summarize_functions(scripts, _signatures, top_n, sort_by)
-	data["servers"] = summarize_servers(scripts)
-	data["visual"] = summarize_visual(visual)
-	data["monitors"] = summarize_monitors(_monitor_frames)
+	data["functions"] = summarize_functions(
+		_capture.functions, _signatures, _capture.script_frames(), top_n, sort_by)
+	data["servers"] = summarize_servers(_capture.servers, _capture.script_frames())
+	data["visual"] = summarize_visual(render, _capture.areas, _capture.render_frames())
+	data["monitors"] = summarize_monitors(_capture.monitors, _custom_monitor_names)
 	data["hardware"] = _hardware
 	if per_frame:
-		data["per_frame"] = per_frame_rows(scripts, visual)
+		var page := per_frame_page(timing, render, page_offset, page_limit)
+		data["per_frame"] = page.rows
+		page.erase("rows")
+		data["per_frame_page"] = page
 	return {"data": data}
+
+
+## Called by the dispatcher before it releases this handler: editor exit,
+## plugin disable and hot-update reload. Without it a capture would leave the
+## game's profilers streaming frames to an editor nobody is listening on.
+func on_teardown() -> void:
+	if _capturing:
+		_toggle(false)
+		_finish()
+	_disconnect()
+	_session = null
+	_capture = Capture.new()
 
 
 # --- capture -----------------------------------------------------------------
@@ -164,40 +292,60 @@ func _on_debug_data(msg: String, data: Array) -> void:
 				if is_impossible_servers_frame(data):
 					_dropped_frames += 1
 				else:
-					_push(_script_frames, data)
+					var f := decode_servers_frame(data)
+					if not f.is_empty():
+						_capture.add_servers_frame(f)
 		"visual:profile_frame":
 			if "visual" in _profilers:
-				_push(_visual_frames, data)
+				var v := decode_visual_frame(data)
+				if not v.is_empty():
+					_capture.add_visual_frame(v)
 		"visual:hardware_info":
 			if data.size() == 2:
 				_hardware = {"cpu": str(data[0]), "gpu": str(data[1])}
-		"performance:profile_names":
-			if data.size() == 2 and data[0] is Array:
+		"performance:profile_names", "mcp:monitor_names_response":
+			if data.size() >= 1 and data[0] is Array:
 				_custom_monitor_names = (data[0] as Array).map(func(n): return str(n))
 		"performance:profile_frame":
 			if "monitors" in _profilers:
 				## Names travel with the frame: the custom set can change mid-capture.
 				## The array is replaced on each announcement, never mutated.
-				_push(_monitor_frames, [_custom_monitor_names, data])
-
-
-func _push(buffer: Array, data: Array) -> void:
-	if buffer.size() >= MAX_FRAMES:
-		_truncated = true
-		return
-	buffer.append(data)
+				_capture.add_monitor_frame(_custom_monitor_names, data)
 
 
 ## Mirrors the panels' Start/Stop buttons (ScriptEditorDebugger::_profiler_activate):
 ## "servers" carries [max_functions, include_native]; "visual" takes no options.
 ## Performance monitors are always on in a debug game, so they need no toggle.
 func _toggle(enable: bool, servers_opts: Array = []) -> void:
-	if _session == null or not _session.is_active():
+	if _session == null or not is_instance_valid(_session) or not _session.is_active():
 		return
 	if "scripts" in _profilers:
 		_session.toggle_profiler("servers", enable, servers_opts if enable else [])
 	if "visual" in _profilers:
 		_session.toggle_profiler("visual", enable)
+
+
+## The engine announces custom monitor names only when the set changes, usually
+## once at boot, before any capture. The game helper re-sends them on request;
+## a game without the helper keeps placeholder names (custom_0, ...).
+func _request_monitor_names() -> void:
+	if _session != null and _session.has_method("send_message"):
+		_session.send_message("mcp:monitor_names", [])
+
+
+## stop() with no capture of this handler's own: a previous plugin instance
+## (before a reload, which re-adopts the running game) may have left the
+## game-side profilers on. Switch them off so the game stops streaming.
+func _stop_untracked_profilers() -> bool:
+	var target: Dictionary = _target_finder.call()
+	if target.is_empty():
+		return false
+	var session: Object = target.session
+	if session == null or not session.is_active():
+		return false
+	session.toggle_profiler("servers", false, [])
+	session.toggle_profiler("visual", false)
+	return true
 
 
 func _finish() -> void:
@@ -210,24 +358,23 @@ func _disconnect() -> void:
 	if _debugger != null and is_instance_valid(_debugger) and _debugger.is_connected("debug_data", _on_debug_data):
 		_debugger.disconnect("debug_data", _on_debug_data)
 	_debugger = null
-	if _session != null and is_instance_valid(_session) and _session.stopped.is_connected(_on_session_stopped):
+	if _session != null and is_instance_valid(_session) and _session.has_signal("stopped") \
+			and _session.stopped.is_connected(_on_session_stopped):
 		_session.stopped.disconnect(_on_session_stopped)
 
 
 func _reset() -> void:
+	_capture = Capture.new()
 	_signatures = {}
-	_script_frames = []
-	_visual_frames = []
-	_monitor_frames = []
+	_custom_monitor_names = []
 	_hardware = {}
-	_truncated = false
 	_game_exited = false
 	_dropped_frames = 0
 	_stopped_msec = 0
 
 
 ## The game exiting mid-capture closes the session: end the capture there and
-## keep the frames, so a later profiler_get still reads them. The session's
+## keep the data, so a later profiler_get still reads it. The session's
 ## `stopped` signal ends it on time; the poll covers a missed signal.
 func _check_session() -> void:
 	if _capturing and (_session == null or not is_instance_valid(_session) or not _session.is_active()):
@@ -247,12 +394,12 @@ func _status_data() -> Dictionary:
 		"profilers": _profilers,
 		"duration_s": snappedf(maxf(0.0, (end_msec - _started_msec) / 1000.0), 0.001) if _started_msec > 0 else 0.0,
 		"frames": {
-			"scripts": _script_frames.size(),
-			"visual": _visual_frames.size(),
-			"monitors": _monitor_frames.size(),
+			"scripts": _capture.script_frames(),
+			"visual": _capture.render_frames(),
+			"monitors": _capture.monitors.size(),
 		},
 		"dropped_frames": _dropped_frames,
-		"truncated": _truncated,
+		"truncated": _capture.truncated,
 		"game_exited": _game_exited,
 	}
 
@@ -264,17 +411,23 @@ func _not_running() -> Dictionary:
 		"Start the game with project_run, or launch it with --remote-debug to this editor while Debug > Keep Debug Server Open is on, then retry.")
 
 
-## Find the active game session and the ScriptEditorDebugger behind it. The
+## Find the game session and the ScriptEditorDebugger behind it: the game the
+## debugger plugin has bound (#1318), else the first active session. The
 ## session id is the debugger's tab index (EditorDebuggerNode::plugins_capture).
 func _find_game_debugger() -> Dictionary:
 	if _debugger_plugin == null:
 		return {}
-	var session_id := -1
 	var sessions := _debugger_plugin.get_sessions()
-	for i in sessions.size():
-		if sessions[i] != null and sessions[i].is_active():
-			session_id = i
-			break
+	var session_id := -1
+	if _debugger_plugin.has_method("bound_game_session_id"):
+		var bound := int(_debugger_plugin.call("bound_game_session_id"))
+		if bound >= 0 and bound < sessions.size() and sessions[bound] != null and sessions[bound].is_active():
+			session_id = bound
+	if session_id == -1:
+		for i in sessions.size():
+			if sessions[i] != null and sessions[i].is_active():
+				session_id = i
+				break
 	if session_id == -1:
 		return {}
 	var debuggers: Array[Node] = []
@@ -298,13 +451,14 @@ static func _collect_debuggers(node: Node, out: Array[Node]) -> void:
 		_collect_debuggers(child, out)
 
 
-static func _tail(frames: Array, count: int) -> Array:
-	if count <= 0 or count >= frames.size():
-		return frames
-	return frames.slice(frames.size() - count)
+## The newest `count` rows of a flat row buffer (all of it when count is 0).
+static func tail_rows(rows: PackedFloat64Array, stride: int, count: int) -> PackedFloat64Array:
+	if count <= 0 or count * stride >= rows.size():
+		return rows
+	return rows.slice(rows.size() - count * stride)
 
 
-# --- decoding + aggregation (static: pure functions of the raw messages) -----
+# --- decoding + aggregation (static: pure functions of the recorded data) ----
 
 ## Performance.Monitor names by index, as the engine orders the values in
 ## "performance:profile_frame" (RemoteDebugger::PerformanceProfiler::tick).
@@ -331,6 +485,7 @@ static func is_impossible_servers_frame(raw: Array, threads: int = OS.get_proces
 ## ServersDebugger::ServersProfilerFrame::serialize layout: six scalars,
 ## then a counted list of servers (name, 2*n [function, seconds]), then
 ## 5*m script functions [sig_id, calls, self_s, total_s, internal_s].
+## A truncated frame decodes to the part that is present.
 static func decode_servers_frame(raw: Array) -> Dictionary:
 	if raw.size() < 7:
 		return {}
@@ -353,6 +508,9 @@ static func decode_servers_frame(raw: Array) -> Dictionary:
 		var funcs := {}
 		## The engine appends repeats (one "step" per physics tick) unmerged.
 		for j in int(size / 2.0):
+			if idx + 2 > raw.size():
+				frame.servers[server] = funcs
+				return frame
 			funcs[str(raw[idx])] = funcs.get(str(raw[idx]), 0.0) + float(raw[idx + 1])
 			idx += 2
 		frame.servers[server] = funcs
@@ -415,19 +573,17 @@ static func _add_area(areas: Dictionary, path: String, cpu: float, gpu: float, l
 	areas[path] = entry
 
 
-static func summarize_frame_times(raw_frames: Array) -> Dictionary:
-	var series := {"frame_ms": [], "process_ms": [], "physics_ms": [], "script_ms": []}
-	for raw in raw_frames:
-		var f := decode_servers_frame(raw)
-		if f.is_empty():
-			continue
-		series.frame_ms.append(f.frame_time * 1000.0)
-		series.process_ms.append(f.process_time * 1000.0)
-		series.physics_ms.append(f.physics_time * 1000.0)
-		series.script_ms.append(f.script_time * 1000.0)
+## Stats over timing rows [frame, frame_ms, process_ms, physics_ms, script_ms].
+static func summarize_timing(timing: PackedFloat64Array) -> Dictionary:
+	var keys := ["frame_ms", "process_ms", "physics_ms", "script_ms"]
+	var series := [[], [], [], []]
+	var stride := Capture.TIMING_STRIDE
+	for at in range(0, timing.size() - stride + 1, stride):
+		for k in 4:
+			series[k].append(timing[at + 1 + k])
 	var out := {}
-	for key in series:
-		out[key] = stats(series[key])
+	for k in 4:
+		out[keys[k]] = stats(series[k])
 	return out
 
 
@@ -451,26 +607,11 @@ static func frame_cap(max_fps: int, vsync_mode: int, refresh_rate: float, frame_
 	}
 
 
-## Per-function totals over the window. Averages divide by every frame in
-## the window, so a function absent from a frame counts as zero there; the
-## medians are over the frames the function ran in.
-static func summarize_functions(raw_frames: Array, signatures: Dictionary, top_n: int, sort_by: String) -> Array:
-	var totals := {}
-	var frame_count := 0
-	for raw in raw_frames:
-		var f := decode_servers_frame(raw)
-		if f.is_empty():
-			continue
-		frame_count += 1
-		for fn in f.functions:
-			var t: Array = totals.get(fn[0], [0, 0.0, 0.0, 0, [], []])
-			t[0] += fn[1]
-			t[1] += fn[2]
-			t[2] += fn[3]
-			t[3] += 1
-			t[4].append(fn[2])
-			t[5].append(fn[3])
-			totals[fn[0]] = t
+## Per-function totals over the capture. Averages divide by every script
+## frame, so a function absent from a frame counts as zero there; the medians
+## are over (a uniform sample of) the frames the function ran in.
+static func summarize_functions(totals: Dictionary, signatures: Dictionary, frame_count: int,
+		top_n: int, sort_by: String) -> Array:
 	if frame_count == 0:
 		return []
 	var rows := []
@@ -493,6 +634,8 @@ static func summarize_functions(raw_frames: Array, signatures: Dictionary, top_n
 
 
 static func _median(values: Array) -> float:
+	if values.is_empty():
+		return 0.0
 	var sorted := values.duplicate()
 	sorted.sort()
 	return sorted[clampi(ceili(0.5 * sorted.size()) - 1, 0, sorted.size() - 1)]
@@ -512,62 +655,62 @@ static func _describe_signature(signature: String, sig_id: int) -> Dictionary:
 
 
 ## Average ms per frame for each server function (physics, navigation, ...).
-static func summarize_servers(raw_frames: Array) -> Dictionary:
-	var sums := {}
-	var frame_count := 0
-	for raw in raw_frames:
-		var f := decode_servers_frame(raw)
-		if f.is_empty():
-			continue
-		frame_count += 1
-		for server in f.servers:
-			var funcs: Dictionary = f.servers[server]
-			for fn in funcs:
-				var key := "%s/%s" % [server, fn]
-				sums[key] = sums.get(key, 0.0) + funcs[fn]
+static func summarize_servers(sums: Dictionary, frame_count: int) -> Dictionary:
 	var out := {}
+	if frame_count == 0:
+		return out
 	for key in sums:
 		out[key] = snappedf(sums[key] * 1000.0 / frame_count, 0.0001)
 	return out
 
 
-static func summarize_visual(raw_frames: Array) -> Dictionary:
+## Render CPU/GPU stats over the render rows [frame, cpu_ms, gpu_ms], and the
+## most expensive passes and categories averaged over the whole capture.
+static func summarize_visual(render: PackedFloat64Array, area_sums: Dictionary, frame_count: int) -> Dictionary:
 	var cpu := []
 	var gpu := []
-	var sums := {}
-	var frame_count := 0
-	for raw in raw_frames:
-		var v := decode_visual_frame(raw)
-		if v.is_empty():
-			continue
-		frame_count += 1
-		cpu.append(v.cpu_ms)
-		gpu.append(v.gpu_ms)
-		for path in v.areas:
-			var acc: Array = sums.get(path, [0.0, 0.0, v.areas[path][2]])
-			acc[0] += v.areas[path][0]
-			acc[1] += v.areas[path][1]
-			sums[path] = acc
+	var stride := Capture.RENDER_STRIDE
+	for at in range(0, render.size() - stride + 1, stride):
+		cpu.append(render[at + 1])
+		gpu.append(render[at + 2])
 	var areas := []
-	for path in sums:
-		areas.append({
-			"path": path,
-			"leaf": sums[path][2],
-			"cpu_ms": snappedf(sums[path][0] / frame_count, 0.0001),
-			"gpu_ms": snappedf(sums[path][1] / frame_count, 0.0001),
-		})
+	if frame_count > 0:
+		for path in area_sums:
+			var acc: Array = area_sums[path]
+			areas.append({
+				"path": path,
+				"leaf": acc[2],
+				"cpu_ms": snappedf(acc[0] / frame_count, 0.0001),
+				"gpu_ms": snappedf(acc[1] / frame_count, 0.0001),
+			})
 	areas.sort_custom(func(a, b): return a.gpu_ms + a.cpu_ms > b.gpu_ms + b.cpu_ms)
-	return {"cpu_ms": stats(cpu), "gpu_ms": stats(gpu), "areas": areas}
+	return {
+		"cpu_ms": stats(cpu),
+		"gpu_ms": stats(gpu),
+		"areas": areas.slice(0, MAX_AREAS),
+		"areas_total": areas.size(),
+	}
 
 
 ## Each frame is [custom_names, raw]: the built-in monitors, then the custom
-## ones in the order the game announced them.
-static func summarize_monitors(frames: Array) -> Dictionary:
+## ones in the order the game announced them. A frame recorded before its
+## names arrived takes the latest names when their count matches, otherwise
+## placeholders (custom_0, ...), so no value is silently dropped.
+static func summarize_monitors(frames: Array, latest_custom_names: Array = []) -> Dictionary:
 	var builtin := monitor_names()
 	var series := {}
 	for frame in frames:
-		var names: Array = builtin + frame[0]
+		var custom: Array = frame[0]
 		var raw: Array = frame[1]
+		var extra := raw.size() - builtin.size()
+		if extra > 0 and custom.size() != extra:
+			if latest_custom_names.size() == extra:
+				custom = latest_custom_names
+			else:
+				custom = []
+				for i in extra:
+					custom.append("custom_%d" % i)
+		var names: Array = builtin + custom
 		for i in mini(raw.size(), names.size()):
 			if names[i] == null or not (raw[i] is int or raw[i] is float):
 				continue
@@ -583,33 +726,45 @@ static func summarize_monitors(frames: Array) -> Dictionary:
 	return out
 
 
-## One row per frame number, ascending. Render times are keyed by the
-## RenderingServer's profile frame, which can trail the process frame, so a
-## frame number may carry only script times or only render times.
-static func per_frame_rows(script_frames: Array, visual_frames: Array) -> Array:
-	var rows_by_frame := {}
-	for raw in script_frames:
-		var f := decode_servers_frame(raw)
-		if f.is_empty():
-			continue
-		rows_by_frame[f.frame] = {
-			"frame": f.frame,
-			"frame_ms": snappedf(f.frame_time * 1000.0, 0.001),
-			"process_ms": snappedf(f.process_time * 1000.0, 0.001),
-			"physics_ms": snappedf(f.physics_time * 1000.0, 0.001),
-			"script_ms": snappedf(f.script_time * 1000.0, 0.001),
-		}
-	for raw in visual_frames:
-		var v := decode_visual_frame(raw)
-		if v.is_empty():
-			continue
-		var row: Dictionary = rows_by_frame.get(v.frame, {"frame": v.frame})
-		row["cpu_render_ms"] = snappedf(v.cpu_ms, 0.001)
-		row["gpu_render_ms"] = snappedf(v.gpu_ms, 0.001)
-		rows_by_frame[v.frame] = row
-	var frames := rows_by_frame.keys()
-	frames.sort()
-	return frames.map(func(n): return rows_by_frame[n])
+## One page of per-frame rows, one row per frame number, ascending. Both
+## streams arrive in frame order, so a merge walk finds the page without
+## building every row. Render times are keyed by the RenderingServer's profile
+## frame, which can trail the process frame, so a frame number may carry only
+## script times or only render times.
+static func per_frame_page(timing: PackedFloat64Array, render: PackedFloat64Array,
+		offset: int, limit: int) -> Dictionary:
+	var ts := Capture.TIMING_STRIDE
+	var rs := Capture.RENDER_STRIDE
+	var ti := 0
+	var ri := 0
+	var index := 0
+	var rows := []
+	while ti < timing.size() or ri < render.size():
+		var t_frame := int(timing[ti]) if ti < timing.size() else -1
+		var r_frame := int(render[ri]) if ri < render.size() else -1
+		var take_t := ti < timing.size() and (ri >= render.size() or t_frame <= r_frame)
+		var take_r := ri < render.size() and (ti >= timing.size() or r_frame <= t_frame)
+		var in_page := index >= offset and rows.size() < limit
+		if in_page:
+			var row := {"frame": t_frame if take_t else r_frame}
+			if take_t:
+				row["frame_ms"] = snappedf(timing[ti + 1], 0.001)
+				row["process_ms"] = snappedf(timing[ti + 2], 0.001)
+				row["physics_ms"] = snappedf(timing[ti + 3], 0.001)
+				row["script_ms"] = snappedf(timing[ti + 4], 0.001)
+			if take_r:
+				row["cpu_render_ms"] = snappedf(render[ri + 1], 0.001)
+				row["gpu_render_ms"] = snappedf(render[ri + 2], 0.001)
+			rows.append(row)
+		if take_t:
+			ti += ts
+		if take_r:
+			ri += rs
+		index += 1
+	var next: Variant = null
+	if offset + rows.size() < index:
+		next = offset + rows.size()
+	return {"rows": rows, "offset": offset, "limit": limit, "total": index, "next_offset": next}
 
 
 ## avg / min / max and nearest-rank percentiles.

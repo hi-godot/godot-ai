@@ -148,11 +148,11 @@ class TestSceneGetRootsTool:
 
 
 # ---------------------------------------------------------------------------
-# profiler_manage
+# game_manage profiler ops
 # ---------------------------------------------------------------------------
 
 
-class TestProfilerManageOps:
+class TestGameProfilerOps:
     async def test_profiler_get_round_trip(self, mcp_stack):
         client, plugin = mcp_stack
 
@@ -172,9 +172,9 @@ class TestProfilerManageOps:
 
         task = asyncio.create_task(respond())
         result = await client.call_tool(
-            "profiler_manage",
+            "game_manage",
             {
-                "op": "get",
+                "op": "profiler_get",
                 "params": {"top_n": 3, "sort_by": "calls", "last_frames": 60},
             },
         )
@@ -194,9 +194,9 @@ class TestProfilerManageOps:
 
         task = asyncio.create_task(respond())
         result = await client.call_tool(
-            "profiler_manage",
+            "game_manage",
             {
-                "op": "start",
+                "op": "profiler_start",
                 "params": {"profilers": ["scripts", "monitors"], "max_functions": 64},
             },
         )

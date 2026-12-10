@@ -234,7 +234,20 @@ func _on_debug_message(message: String, data: Array) -> bool:
 		"game_command":
 			_handle_game_command(data)
 			return true
+		"monitor_names":
+			_reply_monitor_names()
+			return true
 	return false
+
+
+## The engine announces custom Performance monitor names only when the set
+## changes ("performance:profile_names"), usually once at boot, so a profiler
+## capture started later would see unlabeled values. The editor asks here
+## when a capture starts.
+func _reply_monitor_names() -> void:
+	if EngineDebugger.is_active():
+		var names: Array = Performance.get_custom_monitor_names().map(func(n): return str(n))
+		EngineDebugger.send_message("mcp:monitor_names_response", [names])
 
 
 ## #859: answer from the debugger capture without awaiting a game frame. The
