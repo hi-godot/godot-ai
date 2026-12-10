@@ -74,6 +74,31 @@ static func is_port_in_use(port: int) -> bool:
 	return is_port_in_use_via_scrape(port)
 
 
+## `{port: bool}` for several ports from one observation where the OS allows
+## it: one listener snapshot on Windows and Linux, so a list of clients costs
+## one subprocess rather than one per client. Unknown observations read busy.
+static func ports_in_use(ports: Array) -> Dictionary:
+	var result := {}
+	var snapshot := {}
+	if OS.get_name() == "Windows":
+		snapshot = windows_listener_snapshot()
+	elif OS.get_name() == "Linux":
+		var linux := LinuxProc.listener_snapshot()
+		if linux.known:
+			snapshot = {"known": true, "listeners": linux.listeners}
+	for raw in ports:
+		var port := int(raw)
+		if result.has(port):
+			continue
+		if OS.get_name() == "Windows":
+			result[port] = windows_port_occupancy(port, snapshot) != PortOccupancy.FREE
+		elif bool(snapshot.get("known", false)):
+			result[port] = (snapshot["listeners"] as Dictionary).has(port)
+		else:
+			result[port] = is_port_in_use(port)
+	return result
+
+
 ## `trace` mirrors `find_all_pids_on_port`'s hook: one call per OS
 ## invocation with the counter name of the scraper that actually ran, so
 ## a wrapping caller's startup trace sees a genuine PowerShell fallback
