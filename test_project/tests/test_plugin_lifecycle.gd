@@ -683,6 +683,23 @@ func test_configuring_a_deferred_client_drops_it_from_the_post_update_banner() -
 	_free_post_update_banner_fixture(fixture)
 
 
+func test_post_update_banner_keeps_its_versions_after_the_outcome_is_fanned_out() -> void:
+	## CodeRabbit #1370: `_fan_post_update_outcome` clears the outcome right
+	## after the banner is first shown; a later Configure must not rebuild the
+	## text from that empty dictionary ("use v.").
+	var fixture := _post_update_banner_fixture(["claude_desktop", "cursor"])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	fixture.lifecycle.blocked = true
+	plugin._post_update_outcome = {}
+	plugin._on_client_action_completed("claude_desktop", "configure", {"status": "ok"}, {})
+	var text: String = dock._update_label.text
+	assert_true(text.begins_with("AI clients already using v4.3.1 can reconnect to v4.5.3"), text)
+	assert_false(text.contains("v."), text)
+	assert_true(text.contains("Cursor"), text)
+	_free_post_update_banner_fixture(fixture)
+
+
 func test_post_update_banner_withdraws_once_nothing_is_left_and_the_server_is_ready() -> void:
 	var fixture := _post_update_banner_fixture(["claude_desktop"])
 	var plugin = fixture.plugin
