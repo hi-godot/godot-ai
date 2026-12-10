@@ -271,7 +271,15 @@ func test_frame_cap_flags_a_capture_sitting_at_the_cap() -> void:
 	assert_eq(at_vsync.vsync_mode, "enabled")
 	assert_false(ProfilerHandler.frame_cap(0, DisplayServer.VSYNC_ENABLED, 144.0, 50.0).capped)
 	assert_false(ProfilerHandler.frame_cap(0, DisplayServer.VSYNC_DISABLED, 144.0, 6.9).capped)
-	assert_true(ProfilerHandler.frame_cap(60, DisplayServer.VSYNC_DISABLED, 144.0, 16.6).capped)
+	# Godot measures frame time before the max_fps delay, so a frame at the
+	# max_fps interval is the game's own cost, not the cap.
+	var at_max_fps: Dictionary = ProfilerHandler.frame_cap(60, DisplayServer.VSYNC_DISABLED, 144.0, 16.6)
+	assert_false(at_max_fps.capped)
+	assert_eq(at_max_fps.max_fps, 60)
+	assert_eq(at_max_fps.cap_ms, 0.0)
+	# With vsync on, the cap is the refresh interval whatever max_fps is.
+	var vsync_cap_ms: float = ProfilerHandler.frame_cap(30, DisplayServer.VSYNC_ENABLED, 144.0, 6.9).cap_ms
+	assert_true(absf(vsync_cap_ms - 6.944) < 0.001, "cap_ms should be the 144 Hz interval, got %s" % vsync_cap_ms)
 
 
 # --- handler -----------------------------------------------------------------------

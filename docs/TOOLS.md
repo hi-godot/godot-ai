@@ -674,7 +674,8 @@ script time), `"visual"` (CPU and GPU time per render pass) and `"monitors"`
 object, draw-call and primitive counts). `max_functions` (16..512, default 128)
 is how many of each frame's slowest script functions, by total time, the game
 reports, as in the editor's own setting; `include_native=true` also profiles
-native calls. Calling it again restarts the capture. The handler listens to the
+native calls. Calling it again restarts the capture; a few frames the game
+sent before the restart can still land in the new one. The handler listens to the
 debugger only while a capture runs.
 
 `profiler_get` aggregates the capture, during or after it:
@@ -683,9 +684,14 @@ debugger only while a capture runs.
   with `count`, `avg`, `min`, `p50`, `p90`, `p99` and `max`. `script_ms` is the
   sum of self time over each frame's reported functions only, so it reads low
   when a frame runs more distinct functions than `max_functions`.
-- `frame_cap`: the project's `max_fps`, vsync mode, the screen refresh rate and
-  the resulting `cap_ms`. `capped=true` means the median frame sat at the cap,
-  so frame time measures the cap rather than the game's cost.
+- `frame_cap`: the project's `max_fps` and vsync mode, the screen refresh rate
+  and `cap_ms`, the refresh interval when vsync is on (enabled or adaptive).
+  `capped=true` means the median frame sat at that interval, so frame time
+  measures the vsync wait rather than the game's cost. `max_fps` is reported
+  but never counts as capped: Godot adds its delay after timing the frame, so
+  frame time stays the game's own cost under it. These are the editor's view
+  (project settings and the editor's screen), so they can differ for a game
+  that changes them at runtime or runs on another display or machine.
 - `functions`: the `top_n` (1..200) script functions sorted by `sort_by`
   (`"self"`, `"total"` or `"calls"`), with script path and line, totals,
   per-frame averages (a frame the function did not run in counts as zero) and
@@ -705,7 +711,8 @@ debugger only while a capture runs.
 - `custom_monitors`: the game's custom monitors, kept apart from the built-in
   names (a custom ID may repeat one). They are labelled with the names the game
   helper reports at `profiler_start`; a game without the helper reports them as
-  `custom_0`, `custom_1`, ...
+  `custom_0`, `custom_1`, ... A game that adds or removes custom monitors while
+  `profiler_start` waits for those names can get labels from the other set.
 
 Functions, server steps and render passes are summed as frames arrive and
 cover the whole capture. `last_frames=N` limits the time stats and per-frame
@@ -714,7 +721,9 @@ two streams' frame numbers are offset, `per_frame` can return up to 2N rows.
 `per_frame=true` adds one timing row per frame
 number, ascending, a page at a time: `per_frame_offset` and `per_frame_limit`
 (default 500, at most 2000) pick the page, and `per_frame_page` reports
-`total` and `next_offset` (`null` on the last page). Render times carry the
+`total` and `next_offset` (`null` on the last page). Pages are stable once the
+capture is stopped; while it runs, new frames move a `last_frames` window
+between calls. Render times carry the
 RenderingServer's profile frame number, which can trail the process frame, so a
 row may hold only script times or only render times. A frame that reports more
 script time than its frame time multiplied by the CPU's thread count is

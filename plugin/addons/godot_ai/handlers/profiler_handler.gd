@@ -30,8 +30,8 @@ const MAX_TOP_N := 200
 const MAX_AREAS := 200
 const DEFAULT_PER_FRAME_LIMIT := 500
 const MAX_PER_FRAME_LIMIT := 2000
-## A frame whose median sits within this band of the frame-rate cap is
-## reported as capped: its frame time measures the cap, not the game's cost.
+## A capture whose median frame sits within this band of the vsync interval is
+## reported as capped: its frame time measures the wait, not the game's cost.
 const CAP_BAND_LOW := 0.9
 const CAP_BAND_HIGH := 1.1
 ## Set on the game's ScriptEditorDebugger node while a capture of this plugin
@@ -648,16 +648,17 @@ static func summarize_timing(timing: PackedFloat64Array) -> Dictionary:
 	return out
 
 
-## Whether frame time is measuring the frame-rate cap rather than the game.
-## The cap is the slower of application/run/max_fps and, with vsync on
-## (enabled or adaptive), the screen refresh rate the editor sees.
+## Whether frame time is measuring the vsync wait rather than the game. With
+## vsync on (enabled or adaptive) the frame waits for the screen inside the
+## timed part of the main loop, so frame time sits at the refresh interval.
+## max_fps is reported but not part of the cap: Godot adds its delay after
+## measuring frame time, so frame time stays the game's own cost under it.
+## The settings and refresh rate are the editor's view of the project.
 static func frame_cap(max_fps: int, vsync_mode: int, refresh_rate: float, frame_ms_p50: float) -> Dictionary:
 	var cap_ms := 0.0
-	if max_fps > 0:
-		cap_ms = 1000.0 / max_fps
 	var vsync_caps := vsync_mode == DisplayServer.VSYNC_ENABLED or vsync_mode == DisplayServer.VSYNC_ADAPTIVE
 	if vsync_caps and refresh_rate > 0.0:
-		cap_ms = maxf(cap_ms, 1000.0 / refresh_rate)
+		cap_ms = 1000.0 / refresh_rate
 	var capped := cap_ms > 0.0 and frame_ms_p50 >= cap_ms * CAP_BAND_LOW and frame_ms_p50 <= cap_ms * CAP_BAND_HIGH
 	return {
 		"max_fps": max_fps,
