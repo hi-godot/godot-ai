@@ -443,16 +443,6 @@ def test_cli_finder_cache_is_mutex_guarded() -> None:
     )
 
 
-def test_configure_all_uses_cached_status_not_dot_color() -> None:
-    """Configure-all must not make correctness decisions from stale UI colors."""
-
-    source = (PLUGIN_ROOT / "mcp_dock.gd").read_text(encoding="utf-8")
-    block = get_func_block(source, "func _on_configure_all_clients() -> void:")
-
-    assert 'get("status", Client.Status.NOT_CONFIGURED)' in block
-    assert "dot.color" not in block
-
-
 def _focus_in_block(source: str) -> str:
     marker = "NOTIFICATION_APPLICATION_FOCUS_IN"
     start = source.index(marker)

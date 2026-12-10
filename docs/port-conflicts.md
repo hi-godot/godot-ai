@@ -45,7 +45,7 @@ client launches the `godot-ai attach` stdio bridge, which obtains and rotates
 private local capabilities at runtime. The generated command still includes
 both port numbers, so a port change requires regeneration.
 
-In the dock, click **Configure** for each client (or **Configure all**). This
+In the dock, click **Configure** for each client. This
 rewrites the existing entry with the current exact package version, HTTP and
 WebSocket ports, excluded domains, and telemetry preference.
 
