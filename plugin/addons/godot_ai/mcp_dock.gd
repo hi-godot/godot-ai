@@ -137,9 +137,11 @@ var port_pid_lookup: Callable = Callable(PortResolver, "find_all_pids_on_port")
 var _configure_confirm: ConfirmationDialog
 var _configure_confirm_client := ""
 var client_preview_lookup: Callable = Callable(ClientConfigurator, "configure_preview")
-## One listener observation per plan, shared by every client in it. The same
-## check as the status sweep, so a row's label and its action agree.
-var endpoint_ports_in_use: Callable = Callable(PortResolver, "ports_known_in_use")
+## `{port: bool}` for the other local ports a plan's entries name. Unset, the
+## plan reads what the last status sweep observed on its worker thread
+## (`_ports_seen_live`), so a click never waits on a listener check and a
+## row's label and its action agree. Tests replace it.
+var endpoint_ports_in_use: Callable
 var _update_candidate_version := ""
 var _repair_toggle: CheckButton
 var _telemetry_toggle: CheckButton
@@ -2026,11 +2028,8 @@ func configure_plan(client_ids: Array) -> Array[Dictionary]:
 			var port := int(entry.get("port", 0))
 			if port > 0 and port != our_port and not foreign_ports.has(port):
 				foreign_ports.append(port)
-	var in_use: Dictionary = (
-		endpoint_ports_in_use.call(foreign_ports)
-		if endpoint_ports_in_use.is_valid() and not foreign_ports.is_empty()
-		else {}
-	)
+	var ports_lookup: Callable = endpoint_ports_in_use if endpoint_ports_in_use.is_valid() else _ports_seen_live
+	var in_use: Dictionary = ports_lookup.call(foreign_ports) if not foreign_ports.is_empty() else {}
 	var plan: Array[Dictionary] = []
 	for raw_id in client_ids:
 		var id := String(raw_id)
@@ -2086,6 +2085,21 @@ func configure_plan(client_ids: Array) -> Array[Dictionary]:
 
 ## Entries Reconfigure on the banner moves without asking: nothing on another
 ## machine, nothing unreadable, and nothing another running editor uses.
+## What the last status sweep saw listening on `ports`. A port it did not
+## check (the entry changed since) reads as in use: Reconfigure then leaves
+## that client for its row, and the next sweep settles it.
+func _ports_seen_live(ports: Array) -> Dictionary:
+	var seen := {}
+	for row in _client_rows.values():
+		var live: Dictionary = (row as Dictionary).get("live_ports", {})
+		for port in live:
+			seen[int(port)] = bool(live[port]) or bool(seen.get(int(port), false))
+	var result := {}
+	for raw in ports:
+		result[int(raw)] = bool(seen.get(int(raw), true))
+	return result
+
+
 static func _plan_item_default_on(item: Dictionary) -> bool:
 	for key in ["elsewhere", "unreadable", "unknown_endpoint", "remote", "held_elsewhere"]:
 		if bool(item.get(key, false)):
@@ -3040,6 +3054,8 @@ func present_client_status_refresh_results(results: Dictionary) -> void:
 			result.get("installed", false),
 			int(result.get("elsewhere_port", 0)),
 		)
+		if _client_rows.has(String(client_id)):
+			_client_rows[String(client_id)]["live_ports"] = result.get("live_ports", {})
 	_refresh_clients_summary()
 
 

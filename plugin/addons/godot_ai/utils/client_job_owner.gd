@@ -975,24 +975,54 @@ func _run_status_refresh(
 ## CONFIGURED_MISMATCH, because repair and the post-update repin read it;
 ## `elsewhere_port` only tells the Dock to show the entry as in use
 ## elsewhere instead of warning about it. Runs on the status worker.
+##
+## Each such row also carries `live_ports`, `{port: bool}` for every other
+## local port its entries name, so Configure and Reconfigure can tell another
+## editor's entry from a stale one without a listener check of their own on
+## the editor's main thread.
 static func _mark_entries_for_other_editors(results: Dictionary, context: Dictionary) -> void:
 	var our_port := int(context.get("http_port", ClientConfigurator.http_port()))
 	var candidates := {}
+	var row_ports := {}
+	var all_ports := []
 	for client_id in results:
 		var row: Dictionary = results[client_id]
 		if int(row.get("status", -1)) != Client.Status.CONFIGURED_MISMATCH:
 			continue
 		if not str(row.get("error_msg", "")).is_empty():
 			continue
-		var port := _only_foreign_port(ClientConfigurator.configure_preview(String(client_id), context), our_port)
+		var preview := ClientConfigurator.configure_preview(String(client_id), context)
+		var ports := _foreign_local_ports(preview, our_port)
+		if ports.is_empty():
+			continue
+		row_ports[client_id] = ports
+		for port in ports:
+			if not all_ports.has(port):
+				all_ports.append(port)
+		var port := _only_foreign_port(preview, our_port)
 		if port > 0:
 			candidates[client_id] = port
-	if candidates.is_empty():
+	if all_ports.is_empty():
 		return
-	var live := PortResolver.ports_known_in_use(candidates.values())
+	var live := PortResolver.ports_known_in_use(all_ports)
+	for client_id in row_ports:
+		var seen := {}
+		for port in row_ports[client_id]:
+			seen[port] = bool(live.get(port, false))
+		(results[client_id] as Dictionary)["live_ports"] = seen
 	for client_id in candidates:
 		if bool(live.get(candidates[client_id], false)):
 			(results[client_id] as Dictionary)["elsewhere_port"] = int(candidates[client_id])
+
+
+## Every local port other than ours that a readable preview's entries name.
+static func _foreign_local_ports(preview: Dictionary, our_port: int) -> Array:
+	var ports := []
+	for entry in preview.get("entries", []):
+		var port := int(entry.get("port", 0))
+		if port > 0 and port != our_port and str(entry.get("host", "")).is_empty() and not ports.has(port):
+			ports.append(port)
+	return ports
 
 
 ## The one local port every entry of a readable preview names, other than

@@ -688,6 +688,31 @@ func test_configure_plan_flags_entries_on_another_live_server() -> void:
 	assert_true(plan[3].repoints and not plan[3].elsewhere, "another port, nothing listening")
 
 
+func test_plan_reads_the_sweeps_listeners_instead_of_checking_again() -> void:
+	## CodeRabbit #1370: a click must not wait on netstat. The status sweep
+	## observes listeners on its worker; Configure and Reconfigure read that.
+	var dock := _plan_fixture_dock()
+	dock.endpoint_ports_in_use = Callable()
+	dock._client_rows["claude_code"] = {"live_ports": {47999: true}}
+	dock._client_rows["gemini_cli"] = {"live_ports": {47998: false}}
+	var plan := dock.configure_plan(["claude_code", "gemini_cli"])
+	dock._client_rows["gemini_cli"] = {}
+	var unseen := dock.configure_plan(["gemini_cli"])
+	dock.free()
+	assert_true(plan[0].elsewhere, "the sweep saw 47999 listening")
+	assert_false(plan[1].elsewhere, "the sweep saw nothing on 47998")
+	assert_true(unseen[0].elsewhere, "a port the sweep did not check is left alone until it does")
+
+
+func test_sweep_lists_every_other_local_port_an_entry_names() -> void:
+	var read := func(entries: Array) -> Array:
+		return ClientJobOwnerScript._foreign_local_ports({"inspected": true, "entries": entries}, 8000)
+	assert_eq(read.call([{"port": 47999}, {"port": 47998}, {"port": 47999}]), [47999, 47998])
+	assert_eq(read.call([{"port": 8000}]), [], "this editor's port is not another's")
+	assert_eq(read.call([{"port": 47999, "host": "192.168.1.5"}]), [], "another machine has no local listener")
+	assert_eq(read.call([{"port": 0}]), [], "an entry that names no port")
+
+
 func test_reconfigure_mismatched_leaves_another_editors_client_alone() -> void:
 	var dock := _plan_fixture_dock()
 	for id in ["claude_code", "gemini_cli"]:
