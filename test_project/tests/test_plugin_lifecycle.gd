@@ -454,6 +454,27 @@ func test_status_projection_keeps_instance_binding_and_drops_unknowns() -> void:
 	assert_false(projected.has("not_public"))
 
 
+func test_blocked_target_carries_owner_type_and_instance_to_the_status() -> void:
+	## The post-update rule and the Restart confirmation need to know whose
+	## server blocks the port; the status dict exposes it, the target keeps it.
+	var live := Lifecycle.project_status_payload({
+		"name": "godot-ai", "server_version": "4.0.2", "ws_port": 9500,
+		"instance_id": INSTANCE, "owner_type": "plugin",
+	})
+	assert_eq(live.owner_type, "plugin")
+	var blocked := Lifecycle._blocked_probe_result("incompatible", 8000, live, true)
+	assert_eq(blocked.target.owner_type, "plugin")
+	assert_eq(blocked.target.instance_id, INSTANCE)
+	var manager := _manual_lifecycle()
+	manager.start_server()
+	manager._block("incompatible", "fixture", blocked.target)
+	var status := manager.get_status_dict()
+	assert_eq(status.conflict_instance_id, INSTANCE)
+	assert_eq(status.conflict_owner_type, "plugin")
+	assert_eq(status.conflict_version, "4.0.2")
+	assert_eq(manager.owned_server_instance_id(), "", "a blocked editor owns no server")
+
+
 func test_capability_pair_is_distinct_for_dev_and_managed_spawns() -> void:
 	var pair := Lifecycle.generate_capability_pair()
 	assert_eq(str(pair.http).length(), 64)
@@ -461,10 +482,10 @@ func test_capability_pair_is_distinct_for_dev_and_managed_spawns() -> void:
 	assert_ne(pair.http, pair.websocket)
 
 
-func test_post_update_replaces_only_older_servers_of_our_major() -> void:
-	## The arm existed for exactly the version the update replaced; a client
-	## pinned further back leaves an even older server, which is just as much
-	## ours to replace. A newer server or another major never is.
+func test_post_update_replaces_only_older_attach_backends_of_our_major() -> void:
+	## A backend an attach bridge spawned into the restart window, at the
+	## version the update replaced or older within our major, is ours to
+	## replace. A newer server, another major, or an unnamed one never is.
 	var plugin := Plugin.new()
 	var lifecycle := FakeLifecycleActions.new()
 	plugin._lifecycle = lifecycle
@@ -473,6 +494,7 @@ func test_post_update_replaces_only_older_servers_of_our_major() -> void:
 	var blocked := {
 		"connection_blocked": true, "can_recover_incompatible": true,
 		"episode_state": "BLOCKED", "conflict_port": 8000,
+		"conflict_owner_type": "attach", "conflict_instance_id": "b".repeat(32),
 	}
 	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "4.0.2"}))
 	assert_eq(lifecycle.recover_calls, 1, "the version the update replaced")
@@ -487,6 +509,68 @@ func test_post_update_replaces_only_older_servers_of_our_major() -> void:
 	assert_eq(lifecycle.recover_calls, 3, "bounded by the replacement limit")
 	plugin._lifecycle = null
 	plugin.free()
+
+
+func test_post_update_never_replaces_another_editors_server() -> void:
+	## The audit's case: this editor updates while another editor's older
+	## server of our major holds the port. Only the exact server this editor
+	## owned before the update may go without a click; any other editor's
+	## (owner_type "plugin"), a hand-started one, or one that does not say
+	## stays until the user chooses Restart Server.
+	var plugin := Plugin.new()
+	var lifecycle := FakeLifecycleActions.new()
+	plugin._lifecycle = lifecycle
+	plugin._post_update_replaced_version = "4.0.2"
+	plugin._post_update_owned_instance_id = "a".repeat(32)
+	plugin._post_update_replacements_left = 3
+	var blocked := {
+		"connection_blocked": true, "can_recover_incompatible": true,
+		"episode_state": "BLOCKED", "conflict_port": 8000, "conflict_version": "4.0.2",
+	}
+	for other in [
+		{"conflict_owner_type": "plugin", "conflict_instance_id": "c".repeat(32)},
+		{"conflict_owner_type": "external", "conflict_instance_id": "c".repeat(32)},
+		{"conflict_owner_type": "", "conflict_instance_id": "c".repeat(32)},
+		{"conflict_owner_type": "plugin", "conflict_instance_id": ""},
+		{"conflict_owner_type": "plugin", "conflict_version": "4.0.0", "conflict_instance_id": "d".repeat(32)},
+	]:
+		plugin._replace_server_left_by_update(blocked.merged(other, true))
+	assert_eq(lifecycle.recover_calls, 0, "another editor's or an unidentified server is never replaced")
+	assert_eq(plugin._post_update_replacements_left, 3, "a refusal spends no replacement")
+	plugin._replace_server_left_by_update(blocked.merged(
+		{"conflict_owner_type": "plugin", "conflict_instance_id": "a".repeat(32)}, true
+	))
+	assert_eq(lifecycle.recover_calls, 1, "the exact server this editor owned before the update")
+	plugin._lifecycle = null
+	plugin.free()
+
+
+func test_post_update_without_a_recorded_instance_replaces_no_editor_server() -> void:
+	## An update started by an older plugin carries no owned instance id; an
+	## empty id must never match a server that does not report one.
+	var plugin := Plugin.new()
+	var lifecycle := FakeLifecycleActions.new()
+	plugin._lifecycle = lifecycle
+	plugin._post_update_replaced_version = "4.0.2"
+	plugin._post_update_replacements_left = 3
+	plugin._replace_server_left_by_update({
+		"connection_blocked": true, "can_recover_incompatible": true,
+		"episode_state": "BLOCKED", "conflict_port": 8000, "conflict_version": "4.0.2",
+		"conflict_owner_type": "plugin", "conflict_instance_id": "",
+	})
+	assert_eq(lifecycle.recover_calls, 0)
+	plugin._lifecycle = null
+	plugin.free()
+
+
+func test_post_update_reads_the_owned_instance_from_the_update_outcome() -> void:
+	var source := FileAccess.get_file_as_string("res://addons/godot_ai/plugin.gd")
+	assert_true(source.contains(
+		'_post_update_owned_instance_id = str(_post_update_outcome.get("owned_server_instance_id", ""))'
+	))
+	assert_true(source.contains('"owned_server_instance_id": _pre_update_owned_instance_id,'))
+	var runner := FileAccess.get_file_as_string("res://addons/godot_ai/utils/update_activation_runner.gd")
+	assert_true(runner.contains('_package.record["owned_server_instance_id"] = record["owned_server_instance_id"]'))
 
 
 func _assert_post_update_retry_presentation(reason: String, pending_proof: String, scheduled: bool, amber: bool) -> void:

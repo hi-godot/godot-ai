@@ -2010,6 +2010,9 @@ static func project_status_payload(parsed: Dictionary) -> Dictionary:
 		"ws_port": int(parsed.get("ws_port", 0)),
 		"instance_id": str(parsed.get("instance_id", "")),
 		"package_path": str(parsed.get("package_path", "")),
+		## Self-reported launcher ("plugin", "attach", "external"). Advisory
+		## only: it may narrow what the plugin does on its own, never widen it.
+		"owner_type": str(parsed.get("owner_type", "")),
 	}
 	var leases: Variant = parsed.get("active_lease_count")
 	if leases is int or leases is float:
@@ -2073,7 +2076,13 @@ static func _blocked_probe_result(
 		"outcome": "blocked",
 		"reason": reason,
 		"message": message,
-		"target": {"instance_id": instance_id, "version": version, "port": port, "replaceable": replaceable},
+		"target": {
+			"instance_id": instance_id,
+			"version": version,
+			"port": port,
+			"replaceable": replaceable,
+			"owner_type": str(live.get("owner_type", "")),
+		},
 	}
 
 
@@ -2419,6 +2428,10 @@ func get_status_dict() -> Dictionary:
 		"can_recover_incompatible": can_recover_incompatible_server(),
 		"conflict_port": int(_episode.get("blocked_target", {}).get("port", 0)),
 		"conflict_version": str(_episode.get("blocked_target", {}).get("version", "")),
+		## Identity of the blocking server, for confirmation wording and for
+		## the post-update exact-instance rule. Never authority on its own.
+		"conflict_instance_id": str(_episode.get("blocked_target", {}).get("instance_id", "")),
+		"conflict_owner_type": str(_episode.get("blocked_target", {}).get("owner_type", "")),
 		## Wording-only hint from the untrusted pre-v4 peek; never authority.
 		"blocked_hint": str(_episode.get("blocked_target", {}).get("hint", "")),
 		"keep_alive": bool(_plan.get("keep_alive", false)),
@@ -2438,6 +2451,15 @@ func get_server_pid() -> int:
 
 func is_connection_blocked() -> bool:
 	return str(_episode.get("state")) != READY
+
+
+## Instance id of the server this editor launched and still owns, or "" when
+## it owns none (adopted, blocked, or stopped). Recorded before an update so
+## the reloaded plugin can tell its own leftover server from another editor's.
+func owned_server_instance_id() -> String:
+	if not has_managed_server() or _transport == null:
+		return ""
+	return str(_transport.server_instance_id())
 
 
 func has_managed_server() -> bool:

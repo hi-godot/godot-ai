@@ -60,6 +60,10 @@ func start(package: Dictionary) -> bool:
 	_package = {"stage_root": STAGE_ROOT, "record": {}}
 	for key: String in ["from_version", "to_version", "manifest_sha256", "expected_tree_sha256", "editor_nonce", "replace_owned_mismatches"]:
 		_package.record[key] = record[key]
+	# Optional: the instance id of the server this editor owned before the
+	# update, so the reloaded plugin replaces only that exact server.
+	if record.get("owned_server_instance_id") is String:
+		_package.record["owned_server_instance_id"] = record["owned_server_instance_id"]
 	_installer = ResourceLoader.load(INSTALLER_PATH, "", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as Script
 	_verifier = ResourceLoader.load(VERIFIER_PATH, "", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as Script
 	if _installer == null or _verifier == null:
