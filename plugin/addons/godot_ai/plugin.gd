@@ -125,6 +125,12 @@ var _post_update_outcome: Dictionary = {}
 ## update may spawn a backend of that version into the restart window; the
 ## restarted editor replaces it once instead of asking the user to.
 var _post_update_replaced_version := ""
+## Instance id of the server this editor owned when it started the update
+## (from the update marker). The only editor-launched server the reloaded
+## plugin may replace without the user's click.
+var _post_update_owned_instance_id := ""
+var _pre_update_owned_instance_id := ""
+var _post_update_refusal_logged := ""
 ## Clients the post-update migration left unchanged (`{id, reason}`), named
 ## in the dock's completion banner so the user knows to click Configure.
 ## Untyped on purpose: a typed collection field is the hot-reload crash
@@ -1041,6 +1047,7 @@ func _finish_post_update() -> void:
 	if not get_tree().root.has_meta("godot_ai_retained_update_scripts"):
 		UpdateInstaller.prune_backups(str(_post_update_outcome.get("from_version", "")))
 	_post_update_replaced_version = str(_post_update_outcome.get("from_version", ""))
+	_post_update_owned_instance_id = str(_post_update_outcome.get("owned_server_instance_id", ""))
 	_post_update_reprobes_left = POST_UPDATE_REPROBE_LIMIT
 	_post_update_stale_reprobes_left = POST_UPDATE_STALE_REPROBE_LIMIT
 	_post_update_replacements_left = POST_UPDATE_REPLACEMENT_LIMIT
@@ -1520,10 +1527,11 @@ func _log_lifecycle_block(snapshot: Dictionary) -> void:
 	print("MCP | %s: %s" % ["server handoff retry pending" if retry_pending else "server start blocked", message])
 
 
-## Once, right after an update: a godot-ai server at the version we just
-## replaced is on our port (typically spawned by an attach bridge that lost
-## server A during the restart). Replace it instead of asking the user to.
-## Any other conflict keeps the dock's explicit Restart Server authority.
+## Once, right after an update: a godot-ai server left on our port by the
+## update itself (this editor's own pre-update server, or a backend an attach
+## bridge spawned when it lost that server) is replaced instead of asking the
+## user to. `_update_may_replace` decides; any other conflict, including
+## another editor's server, keeps the dock's explicit Restart Server authority.
 func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 	if _post_update_replaced_version.is_empty():
 		return
@@ -1562,7 +1570,14 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 			get_tree().create_timer(1.0).timeout.connect(_reprobe_after_update.bind(episode_id), CONNECT_ONE_SHOT)
 		return
 	var version := str(snapshot.get("conflict_version", ""))
-	if not _update_may_replace(version):
+	if not _update_may_replace(snapshot):
+		var refusal := "%s:%s" % [version, str(snapshot.get("conflict_instance_id", ""))]
+		if refusal != _post_update_refusal_logged:
+			_post_update_refusal_logged = refusal
+			print(
+				"MCP | the v%s server on port %d was not started by this editor; leaving it running (use Restart Server or another port)"
+				% [version, int(snapshot.get("conflict_port", 0))]
+			)
 		return
 	if _post_update_replacements_left <= 0:
 		return
@@ -1578,12 +1593,24 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 		)
 
 
-## The server the update superseded, or any older server of our major
-## version an attach bridge left on the port (a client pinned further back).
-## Never a newer one: that is another editor's server, and adoption or the
-## dock's explicit Restart Server decides there.
-func _update_may_replace(conflict_version: String) -> bool:
+## Only two servers are ours to replace without a click:
+## - the exact server this editor owned when it started the update (its
+##   instance id is in the update marker), whatever its owner_type says;
+## - a backend an AI client's attach bridge spawned into the restart window
+##   (owner_type "attach"), at the version the update superseded or an older
+##   one of our major (a client pinned further back).
+## Another editor's server (owner_type "plugin" with another instance id), a
+## hand-started one ("external"), one that does not say, and any newer server
+## stay put: the dock's Restart Server, with its confirmation, decides there.
+## owner_type is self-reported, so it only ever narrows this rule.
+func _update_may_replace(snapshot: Dictionary) -> bool:
+	var conflict_version := str(snapshot.get("conflict_version", ""))
 	if conflict_version.is_empty():
+		return false
+	var instance_id := str(snapshot.get("conflict_instance_id", ""))
+	if not _post_update_owned_instance_id.is_empty() and instance_id == _post_update_owned_instance_id:
+		return true
+	if str(snapshot.get("conflict_owner_type", "")) != "attach":
 		return false
 	if conflict_version == _post_update_replaced_version:
 		return true
@@ -1776,6 +1803,11 @@ func install_downloaded_update(package: Dictionary) -> void:
 			UpdateInstaller.discard_stage()
 			_fail_update("Update cancelled safely", "client workers refused update quiescence")
 			return
+	## Remember which server this editor owns before quiescing stops or
+	## detaches it; the reloaded plugin replaces only that exact instance.
+	_pre_update_owned_instance_id = (
+		_lifecycle.owned_server_instance_id() if _lifecycle != null else ""
+	)
 	var script_quiesced := prepare_for_update_reload()
 	if not bool(script_quiesced.get("ok", false)):
 		UpdateInstaller.discard_stage()
@@ -1790,6 +1822,7 @@ func install_downloaded_update(package: Dictionary) -> void:
 	})
 	var to_version := str(manifest.get("version", ""))
 	var record := {
+		"owned_server_instance_id": _pre_update_owned_instance_id,
 		"from_version": ClientConfigurator.get_plugin_version(),
 		"to_version": to_version,
 		"manifest_sha256": ReleaseVerifier.sha256_bytes(manifest_bytes),
