@@ -61,7 +61,7 @@ Cursor, VS Code, Antigravity, Gemini CLI, and Hermes Agent, and shows a
 
 - Use the dock-generated command: it pins the matching version, ports, and
   tool domains. v4 clients connect through `godot-ai attach` over stdio; a bare
-  `http://127.0.0.1:8000/mcp` entry cannot authenticate.
+  `http://127.0.0.1:8642/mcp` entry cannot authenticate.
 - Updates repin owned client entries automatically. The default scope is
   global, so this also redirects other projects still on an older version;
   update them too. Reconfigure after changing ports, telemetry preferences, or
@@ -145,7 +145,7 @@ it at your own risk.
 ```text
 MCP client
   → godot-ai attach (stdio)
-  → Python server (authenticated HTTP, port 8000)
+  → Python server (authenticated HTTP, port 8642)
   → Godot editor plugin (authenticated WebSocket, port 9500)
 ```
 

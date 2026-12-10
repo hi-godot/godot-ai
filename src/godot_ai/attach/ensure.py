@@ -43,7 +43,7 @@ from godot_ai.transport.capability import (
     windows_repair_hint,
 )
 
-DEFAULT_HTTP_PORT = 8000
+DEFAULT_HTTP_PORT = 8642
 DEFAULT_WS_PORT = 9500
 DEFAULT_HEALTH_TIMEOUT_SECONDS = 30.0
 DEFAULT_LOCK_TIMEOUT_MARGIN_SECONDS = 15.0

@@ -965,6 +965,19 @@ func test_http_port_reads_configured_value() -> void:
 	_clear_port_settings()
 
 
+func test_an_existing_install_keeps_its_saved_8000() -> void:
+	## New installs default to 8642. Godot saves every registered setting, so
+	## an install from before the change has 8000 saved and keeps it: its
+	## clients keep working without being touched.
+	assert_eq(McpClientConfigurator.DEFAULT_HTTP_PORT, 8642)
+	_clear_port_settings()
+	var es := EditorInterface.get_editor_settings()
+	assert_true(es != null, "EditorSettings unavailable")
+	es.set_setting(McpSettings.SETTING_HTTP_PORT, 8000)
+	assert_eq(McpClientConfigurator.http_port(), 8000)
+	_clear_port_settings()
+
+
 func test_http_port_rejects_out_of_range() -> void:
 	## Privileged ports and anything above 65535 must fall back to the default,
 	## not be returned verbatim — the Python server would refuse to bind and

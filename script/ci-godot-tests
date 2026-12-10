@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run Godot handler tests via MCP in CI.
 # Usage: ci-godot-tests [python-command]
-# Expects: Python server reachable at $MCP_SERVER_URL (default :8000, set in
+# Expects: Python server reachable at $MCP_SERVER_URL (default :8642, set in
 # _ci_env.sh), Godot editor launched with plugin.
 # This script waits for the plugin to connect before running tests.
 set -euo pipefail

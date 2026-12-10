@@ -34,11 +34,15 @@ const UvResolution := preload("res://addons/godot_ai/utils/uv_resolution_policy.
 const SERVER_NAME := "godot-ai"
 
 ## Fallback ports. Live port selection goes through `http_port()` / `ws_port()`,
-## which read overrides from EditorSettings first. Users on Windows whose 8000
-## is grabbed by Hyper-V / WSL2 / Docker can pick a different port in
-## Editor Settings > Plugins > godot_ai without touching code. See #146 for
-## the Windows-reservation diagnostics this is the escape hatch for.
-const DEFAULT_HTTP_PORT := 8000
+## which read overrides from EditorSettings first. Users whose port is taken
+## (another server, or a Windows Hyper-V / WSL2 / Docker reservation, #146)
+## can pick a different one in the Settings tab without touching code.
+## 8642 is unassigned in the IANA registry and no common tool defaults to it;
+## probing upward from it never reaches the WebSocket port. It replaced 8000,
+## which Python's http.server, Django, uvicorn and others also use. Godot
+## saves every registered setting, so an existing install keeps the port in
+## its EditorSettings and its clients keep working; only new installs get 8642.
+const DEFAULT_HTTP_PORT := 8642
 const DEFAULT_WS_PORT := 9500
 const STARTUP_TRACE_ENV := "GODOT_AI_STARTUP_TRACE"
 const MIN_PORT := 1024

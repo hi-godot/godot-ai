@@ -1,13 +1,15 @@
-# Port 8000 is in use by another process
+# The HTTP port is in use by another process
 
-Godot AI's local Python backend listens on HTTP port `8000`; its authenticated
-editor WebSocket listens on `9500`. Port `8000` is also a common default for
-Django, `python -m http.server`, and other development servers.
+Godot AI's local Python backend listens on HTTP port `8642` by default; its
+authenticated editor WebSocket listens on `9500`. Earlier versions used
+`8000`, which Django, `python -m http.server` and many other development
+servers also use by default. An install set up with an earlier version keeps
+its port.
 
 When a foreign process owns either port, Godot AI does not kill or reuse it.
 The dock reports the conflict and suggests free replacements, for example:
 
-> Port 8000 is occupied by an incompatible server. Choose both ports below,
+> Port 8642 is occupied by an incompatible server. Choose both ports below,
 > click Apply + Reload, then Configure your AI clients to use the new pair.
 
 This guide covers that foreign-process case. If the dock identifies a stale
@@ -67,7 +69,7 @@ all** again. Editing legacy keys alone does not change an existing v4 pair.
 
 ## Windows: a packaged AI client hides the record
 
-**Symptom.** On Windows the dock reports `Port 8000 held by another process`
+**Symptom.** On Windows the dock reports `Port 8642 held by another process`
 although the occupant is the Godot AI server your AI client started. The
 editor makes no WebSocket connection attempt, and moving the port does not
 help, because the next server the client starts is hidden the same way.
@@ -87,7 +89,7 @@ because the record holds a secret.
 **What the dock shows.** When the port is held, no readable record exists,
 and an entry named `http-<port>.json` exists under
 `%LOCALAPPDATA%\Packages\*\LocalCache\Local\godot-ai\capabilities`, the
-heading reads `Port 8000 held (packaged client?)`. The panel names the package
+heading reads `Port 8642 held (packaged client?)`. The panel names the package
 folder and the steps below. This is an existence check only: the plugin never
 opens that file, never uses its contents, and never follows a link while
 looking for it. The check runs only when the probe blocks on an occupied port.
@@ -97,14 +99,14 @@ it examines at most the first 4096 folders under `Packages`, and a port held by
 a Godot AI 3.x server shows the pre-v4 message instead. Conversely, a matching
 copy is a clue, not proof: a stale copy can remain while an unrelated process
 holds the port. Check the occupant before applying the fix: in PowerShell,
-`Get-NetTCPConnection -LocalPort 8000 -State Listen` lists only the listener
-on local port 8000, and its `OwningProcess` is the PID to look up in Task
+`Get-NetTCPConnection -LocalPort 8642 -State Listen` lists only the listener
+on local port 8642, and its `OwningProcess` is the PID to look up in Task
 Manager.
 
 **Fix.**
 
 1. Quit the packaged AI client, then wait until nothing listens on the port
-   the dock names (for port 8000, `Get-NetTCPConnection -LocalPort 8000 -State
+   the dock names (for port 8642, `Get-NetTCPConnection -LocalPort 8642 -State
    Listen` reports that no matching connection exists). Its server can outlive the client briefly
    while its idle grace period runs out.
 2. Make sure `%LOCALAPPDATA%\godot-ai` exists. Starting Godot normally once

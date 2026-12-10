@@ -202,7 +202,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="MCP transport (default: stdio)",
     )
     parser.add_argument(
-        "--port", type=int, default=8000, help="HTTP port for sse/streamable-http (default: 8000)"
+        "--port", type=int, default=8642, help="HTTP port for sse/streamable-http (default: 8642)"
     )
     parser.add_argument(
         "--ws-port", type=int, default=9500, help="WebSocket port for Godot plugin (default: 9500)"

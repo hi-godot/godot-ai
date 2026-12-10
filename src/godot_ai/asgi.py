@@ -257,7 +257,7 @@ def _get_dev_ws_port() -> int:
 
 
 def _get_dev_http_port() -> int:
-    raw = os.environ.get(DEV_HTTP_PORT_ENV, "8000")
+    raw = os.environ.get(DEV_HTTP_PORT_ENV, "8642")
     try:
         return int(raw)
     except ValueError as exc:

@@ -663,7 +663,7 @@ def create_server(
     ws_port: int = 9500,
     *,
     capabilities: LaunchCapabilities,
-    http_port: int = 8000,
+    http_port: int = 8642,
     exclude_domains: Iterable[str] | None = None,
     owner_pid: int | None = None,
     allow_host_networks: Sequence[IPNetwork] | None = None,
