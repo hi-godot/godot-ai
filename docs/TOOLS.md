@@ -723,9 +723,13 @@ number, ascending, a page at a time: `per_frame_offset` and `per_frame_limit`
 (default 500, at most 2000) pick the page, and `per_frame_page` reports
 `total` and `next_offset` (`null` on the last page). Pages are stable once the
 capture is stopped; while it runs, new frames move a `last_frames` window
-between calls. Render times carry the
-RenderingServer's profile frame number, which can trail the process frame, so a
-row may hold only script times or only render times. A frame that reports more
+between calls. Script times carry the process frame number and render times
+the RenderingServer's profile frame number, which advances only when a frame
+is drawn. They are separate counters, so a row may hold only script times or
+only render times. The counters drift apart whenever the game skips
+a draw (low-processor mode, a hidden window), so a row's script and render
+times share a number but not necessarily a frame; compare them across rows,
+not within one. Capture-wide stats are unaffected. A frame that reports more
 script time than its frame time multiplied by the CPU's thread count is
 impossible (worker threads can legitimately add up to more than one frame) and
 is dropped from every aggregate; `dropped_frames` counts them. A capture keeps
