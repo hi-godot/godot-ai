@@ -635,6 +635,7 @@ func test_configure_all_dispatches_while_incompatible() -> void:
 		"message": "Port 8000 is occupied by godot-ai server v1.2.10; plugin expects v2.2.0.",
 	}
 	var dock := _ClientActionRecordingDock.new()
+	dock.client_endpoint_lookup = func(_id: String) -> int: return 0
 	dock.present_lifecycle_snapshot(blocked)
 	dock._client_rows["claude_code"] = {"status": McpClient.Status.NOT_CONFIGURED}
 	dock._client_rows["cursor"] = {"status": McpClient.Status.CONFIGURED}
@@ -656,6 +657,7 @@ func test_configure_all_dispatches_while_incompatible_refresh_running() -> void:
 		"message": "Port 8000 is occupied by godot-ai server v1.2.10; plugin expects v2.2.0.",
 	}
 	var dock := _ClientActionRecordingDock.new()
+	dock.client_endpoint_lookup = func(_id: String) -> int: return 0
 	dock.present_lifecycle_snapshot(blocked)
 	dock.present_client_work_snapshot({"refresh_state": McpClientRefreshState.RUNNING})
 	dock._client_rows["claude_code"] = {"status": McpClient.Status.NOT_CONFIGURED}
@@ -666,6 +668,90 @@ func test_configure_all_dispatches_while_incompatible_refresh_running() -> void:
 
 	assert_eq(configured, ["claude_code"] as Array[String],
 		"Configure all must dispatch while INCOMPATIBLE even if a refresh is RUNNING")
+
+
+func _plan_fixture_dock() -> _ClientActionRecordingDock:
+	var our_port := McpClientConfigurator.http_port()
+	var dock := _ClientActionRecordingDock.new()
+	var ports := {"claude_code": 47999, "cursor": our_port, "codex": 0, "gemini_cli": 47998}
+	dock.client_endpoint_lookup = func(id: String) -> int: return int(ports.get(id, 0))
+	dock.endpoint_port_in_use = func(port: int) -> bool: return port == 47999
+	dock.client_target_lookup = func(id: String) -> String: return "file-for-" + id
+	return dock
+
+
+func test_configure_plan_flags_entries_on_another_live_server() -> void:
+	## A3: the preview knows which entries now point somewhere else and which
+	## of those another server is listening on.
+	var dock := _plan_fixture_dock()
+	var plan := dock.configure_plan(["claude_code", "cursor", "codex", "gemini_cli"])
+	dock.free()
+	assert_eq(plan.size(), 4)
+	assert_true(plan[0].elsewhere, "port 47999 is live: probably another editor")
+	assert_eq(plan[0].current_port, 47999)
+	assert_eq(plan[0].target, "file-for-claude_code", "each line names the file Configure writes")
+	assert_false(plan[1].repoints, "already on this editor's port")
+	assert_false(plan[2].repoints, "unknown current port is not a repoint")
+	assert_true(plan[3].repoints and not plan[3].elsewhere, "another port, nothing listening")
+	var line := McpDockScript.configure_plan_line(plan[0], 8100)
+	assert_contains(line, "Now points at port 47999, where another server is running")
+	assert_contains(line, "move it to port 8100")
+
+
+func test_configure_all_never_silently_repoints_a_client_of_another_editor() -> void:
+	var dock := _plan_fixture_dock()
+	for id in ["claude_code", "codex", "gemini_cli"]:
+		dock._client_rows[id] = {"status": McpClient.Status.NOT_CONFIGURED}
+	dock._on_configure_all_clients()
+	var configured := dock.configured_ids.duplicate()
+	dock.free()
+	assert_false(configured.has("claude_code"), "an entry served by another live server stays as it is")
+	assert_true(configured.has("codex"))
+	assert_true(configured.has("gemini_cli"), "a stale port nobody serves is repointed")
+
+
+func test_reconfigure_mismatched_leaves_another_editors_client_unticked() -> void:
+	var dock := _plan_fixture_dock()
+	for id in ["claude_code", "gemini_cli"]:
+		dock._client_rows[id] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
+	dock._last_mismatched_ids = ["claude_code", "gemini_cli"] as Array[String]
+	dock._on_reconfigure_mismatched()
+	var configured := dock.configured_ids.duplicate()
+	dock.free()
+	assert_eq(configured, ["gemini_cli"] as Array[String])
+
+
+func test_row_configure_of_another_editors_client_needs_the_preview() -> void:
+	## A4: per-row Configure on an entry another live server uses is not
+	## written on one click (headless: the preview's default is to skip it).
+	var dock := _plan_fixture_dock()
+	dock._client_rows["claude_code"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
+	var emitted: Array = []
+	dock.client_action_requested.connect(func(id: String, action: String) -> void: emitted.append([id, action]))
+	dock._on_client_action_button_pressed("claude_code", "configure")
+	var configured := dock.configured_ids.duplicate()
+	dock.free()
+	assert_eq(emitted.size(), 0, "no write is requested without the user's tick")
+	assert_eq(configured.size(), 0)
+
+
+func test_entry_port_is_read_from_attach_args_and_urls() -> void:
+	var port := McpClientConfigurator.port_from_launch_values(PackedStringArray([
+		"uvx", "godot-ai==4.5.3", "attach", "--ws-port", "9501", "--port", "8002",
+	]))
+	assert_eq(port, 8002, "--ws-port never counts as the HTTP port")
+	assert_eq(McpClientConfigurator.port_from_launch_values(PackedStringArray(["--port=8100"])), 8100)
+	assert_eq(McpClientConfigurator.port_from_launch_values(PackedStringArray(["http://127.0.0.1:8000/mcp"])), 8000)
+	assert_eq(McpClientConfigurator.port_from_launch_values(PackedStringArray(["http://[::1]:8001/mcp"])), 8001)
+	assert_eq(McpClientConfigurator.port_from_launch_values(PackedStringArray(["uvx", "godot-ai"])), 0)
+
+
+func test_claude_code_target_states_its_scope() -> void:
+	var summary := McpClientConfigurator.configure_target_summary("claude_code")
+	assert_contains(summary, "mcp add --scope %s" % McpSettings.client_scope())
+	if McpSettings.client_scope() == "user":
+		assert_contains(summary, ".claude.json")
+		assert_contains(summary, "every project")
 
 
 func test_post_update_repin_is_one_restricted_owned_worker() -> void:
@@ -1314,19 +1400,77 @@ func test_server_version_label_shows_restart_for_recoverable_incompatible_server
 	_cleanup_server_row()
 
 
-func test_restart_dispatches_incompatible_state_to_recovery() -> void:
+func test_restart_on_unowned_server_asks_before_replacing() -> void:
+	## A1: Restart Server on a server this editor did not start never
+	## dispatches on one click. It names the occupant and defaults to the
+	## choice that leaves that server running.
 	var recorder := _IntentRecorder.new()
+	var original_lookup: Callable = _dock.port_pid_lookup
 	_dock.lifecycle_action_requested.connect(recorder.on_lifecycle_action)
-	_dock.present_lifecycle_snapshot({"state": McpServerState.INCOMPATIBLE})
+	_dock.port_pid_lookup = func(_port: int) -> Array: return [4242]
+	_dock.present_lifecycle_snapshot({
+		"state": McpServerState.INCOMPATIBLE,
+		"can_recover_incompatible": true,
+		"conflict_port": 8000,
+		"conflict_version": "4.4.2",
+		"conflict_owner_type": "plugin",
+		"conflict_instance_id": "0123456789abcdef0123456789abcdef",
+	})
 
 	_dock._on_restart_stale_server()
-	var recover_calls := recorder.recover_calls
-	var restart_calls := recorder.force_restart_calls
+	assert_eq(recorder.recover_calls, 0, "no replacement before the user confirms")
+	assert_eq(recorder.force_restart_calls, 0)
+	var dialog: ConfirmationDialog = _dock._replace_confirm
+	assert_true(dialog != null, "a confirmation is prepared")
+	assert_eq(dialog.get_ok_button().text, "Use a different port", "the safe choice is the default")
+	assert_contains(dialog.dialog_text, "Port 8000 is held by godot-ai v4.4.2 (PID 4242)")
+	assert_contains(dialog.dialog_text, "This editor did not start it")
+	assert_contains(dialog.dialog_text, "another editor may be using it")
+	assert_contains(dialog.dialog_text, "0123456789ab")
 
-	assert_eq(recover_calls, 1)
-	assert_eq(restart_calls, 0)
+	dialog.canceled.emit()
+	assert_eq(recorder.recover_calls, 0, "Cancel replaces nothing")
+	dialog.custom_action.emit(&"replace")
+	assert_eq(recorder.recover_calls, 1, "only the explicit replace choice dispatches recovery")
+	assert_eq(recorder.force_restart_calls, 0)
+
 	_dock.lifecycle_action_requested.disconnect(recorder.on_lifecycle_action)
+	_dock._server_restart_in_progress = false
+	_dock.port_pid_lookup = original_lookup
 	_dock.present_lifecycle_snapshot({})
+
+
+func test_use_a_different_port_keeps_the_server_and_reveals_the_picker() -> void:
+	var recorder := _IntentRecorder.new()
+	var original_lookup: Callable = _dock.port_pid_lookup
+	_dock.lifecycle_action_requested.connect(recorder.on_lifecycle_action)
+	_dock.port_pid_lookup = func(_port: int) -> Array: return []
+	_dock.present_lifecycle_snapshot({
+		"state": McpServerState.INCOMPATIBLE,
+		"can_recover_incompatible": true,
+		"conflict_port": 8000,
+		"conflict_version": "4.4.2",
+	})
+	_dock._on_restart_stale_server()
+	_dock._replace_confirm.confirmed.emit()
+	assert_eq(recorder.recover_calls, 0, "the default choice never replaces")
+	assert_true(_dock._port_picker_requested, "the port picker is offered instead")
+	_dock.lifecycle_action_requested.disconnect(recorder.on_lifecycle_action)
+	_dock._port_picker_requested = false
+	_dock.port_pid_lookup = original_lookup
+	_dock.present_lifecycle_snapshot({})
+
+
+func test_replace_confirmation_warns_only_about_a_newer_occupant() -> void:
+	var newer := McpDockScript.replace_confirm_text(
+		{"conflict_version": "4.6.0", "conflict_owner_type": "external"}, "4.5.3", 8000, [11, 12]
+	)
+	assert_contains(newer, "newer than this plugin (v4.5.3)")
+	assert_contains(newer, "(PIDs 11, 12)")
+	assert_contains(newer, "started outside Godot")
+	var older := McpDockScript.replace_confirm_text({"conflict_version": "4.4.2"}, "4.5.3", 8000)
+	assert_false(older.contains("newer than this plugin"))
+	assert_contains(older, "Port 8000 is held by godot-ai v4.4.2. This editor did not start it.")
 
 
 func test_restart_dispatches_non_incompatible_state_to_force_restart() -> void:

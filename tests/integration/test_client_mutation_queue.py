@@ -95,6 +95,9 @@ func run() -> void:
     owner.activate()
     dock.present_client_work_snapshot(owner.snapshot())
     dock._on_configure_all_clients()
+    check(dock._configure_confirm != null and dock._configure_confirm.visible,
+        "Configure all previews the clients and files it will change")
+    dock._on_configure_confirmed()
     check(owner._action_threads.size() == 1, "Configure all starts exactly one worker")
     check(owner.snapshot().action_phases.get("fixture_b") == "queued", "second row is queued")
     var queued_button: Button = dock._client_rows.fixture_b.configure_btn
@@ -102,6 +105,7 @@ func run() -> void:
         "queued operation exposes an enabled Cancel button")
     check(dock._client_rows.fixture_b.remove_btn.disabled, "opposite queued action stays disabled")
     dock._on_configure_all_clients()
+    dock._on_configure_confirmed()
     check(owner.snapshot().action_phases.get("fixture_b") == "queued",
         "Configure all again does not interpret queued entries as Cancel clicks")
     queued_button.pressed.emit()

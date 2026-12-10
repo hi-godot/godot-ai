@@ -121,6 +121,24 @@ var _tools_dirty_warning: Label
 var _tools_close_confirm: ConfirmationDialog
 ## Update saves the project and relaunches the editor; the user says so first.
 var _update_confirm: ConfirmationDialog
+## Restart Server on a server this editor did not start asks first (A1). The
+## default answer keeps that server running and offers this editor new ports.
+var _replace_confirm: ConfirmationDialog
+var _port_picker_requested := false
+## Who holds the contested port, for the confirmation only. Never authority:
+## replacement stays bound to the lifecycle's authenticated instance.
+var port_pid_lookup: Callable = Callable(PortResolver, "find_all_pids_on_port")
+## Configure previews (A3/A4): which clients change, where, and whether an
+## entry now points at another live server. Lookups are injectable for tests.
+var _configure_confirm: ConfirmationDialog
+var _configure_confirm_label: Label
+var _configure_confirm_list: VBoxContainer
+var _configure_confirm_scroll: ScrollContainer
+var _configure_confirm_checks := {}
+var _configure_confirm_refresh_after := false
+var client_endpoint_lookup: Callable = Callable(ClientConfigurator, "entry_endpoint_port")
+var endpoint_port_in_use: Callable = Callable(PortResolver, "is_port_in_use")
+var client_target_lookup: Callable = Callable(ClientConfigurator, "configure_target_summary")
 var _update_candidate_version := ""
 var _repair_toggle: CheckButton
 var _telemetry_toggle: CheckButton
@@ -444,7 +462,7 @@ func _build_ui() -> void:
 
 	_crash_restart_btn = Button.new()
 	_crash_restart_btn.text = "Restart Server"
-	_crash_restart_btn.tooltip_text = "Stop the old server on this port and start the bundled godot-ai server"
+	_crash_restart_btn.tooltip_text = "Replace the godot-ai server on this port with this plugin's server. Asks first, and offers a different port instead."
 	_crash_restart_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_crash_restart_btn.add_theme_color_override("font_color", Color.WHITE)
 	_crash_restart_btn.add_theme_color_override("font_hover_color", Color.WHITE)
@@ -599,7 +617,7 @@ func _build_ui() -> void:
 	_drift_banner.add_child(_drift_label)
 	var drift_btn := Button.new()
 	drift_btn.text = "Reconfigure mismatched"
-	drift_btn.tooltip_text = "Re-run Configure on every client whose stored URL doesn't match the current server URL."
+	drift_btn.tooltip_text = "Re-run Configure on clients whose entry doesn't match this editor's server. Lists each client and file first; entries that point at another running server stay unticked."
 	drift_btn.pressed.connect(_on_reconfigure_mismatched)
 	_drift_banner.add_child(drift_btn)
 	_body.add_child(_drift_banner)
@@ -631,7 +649,7 @@ func _build_ui() -> void:
 
 	_client_configure_all_btn = Button.new()
 	_client_configure_all_btn.text = "Configure all"
-	_client_configure_all_btn.tooltip_text = "Configure every client that isn't already pointing at this server"
+	_client_configure_all_btn.tooltip_text = "Configure every client that isn't already pointing at this server. Lists each client and file first."
 	_client_configure_all_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
 	_client_configure_all_btn.pressed.connect(_on_configure_all_clients)
 	clients_tab.add_child(_client_configure_all_btn)
@@ -710,6 +728,7 @@ func _build_client_row(client_id: String) -> void:
 	transport_tag.text = _client_transport_tag(client_id)
 	transport_tag.add_theme_color_override("font_color", COLOR_MUTED)
 	transport_tag.tooltip_text = "Configure writes a local `godot-ai attach` launch command for this client."
+	_apply_client_scope_caption(client_id, transport_tag)
 	## Long error messages from `_verify_post_state` (e.g. "reported remove ok
 	## but verification still reads configured…") used to push the Retry /
 	## Configure button off-screen — the row's Label wanted its full text
@@ -784,6 +803,7 @@ func _build_client_row(client_id: String) -> void:
 		"open_config_btn": open_config_btn,
 		"reveal_btn": reveal_btn,
 		"config_path": config_path,
+		"transport_tag": transport_tag,
 		"manual_panel": manual_panel,
 		"manual_text": manual_text,
 	}
@@ -965,6 +985,7 @@ func _update_status() -> void:
 func _update_crash_panel(server_status: Dictionary) -> void:
 	var state: int = int(server_status.get("state", ServerStateScript.UNINITIALIZED))
 	if not ServerStateScript.is_terminal_diagnosis(state):
+		_port_picker_requested = false
 		if _crash_panel.visible:
 			_crash_panel.visible = false
 			_last_server_status = {}
@@ -1005,7 +1026,8 @@ func _update_crash_panel(server_status: Dictionary) -> void:
 	var port_picker_visible := (
 		state == ServerStateScript.PORT_EXCLUDED or state == ServerStateScript.FOREIGN_PORT
 		or (state == ServerStateScript.INCOMPATIBLE
-			and not bool(server_status.get("can_recover_incompatible", false)))
+			and (_port_picker_requested
+				or not bool(server_status.get("can_recover_incompatible", false))))
 	)
 	_port_picker_panel.visible = port_picker_visible
 	if port_picker_visible:
@@ -1156,6 +1178,21 @@ static func _server_ownership_tag(state: int, server_pid: int) -> String:
 	if state != ServerStateScript.READY:
 		return ""
 	return "plugin-managed backend" if server_pid > 0 else "externally adopted backend"
+
+
+## A4: a CLI client whose scope setting picks the file (Claude Code) shows
+## that scope on its row, and the tooltip names the file Configure writes.
+func _apply_client_scope_caption(client_id: String, tag: Label) -> void:
+	if tag == null:
+		return
+	var client := ClientRegistry.get_by_id(client_id)
+	if client == null or client.config_type != "cli" or not ClientConfigurator.CliStrategy.uses_scope_token(client):
+		return
+	tag.text = "%s · %s scope" % [_client_transport_tag(client_id), McpSettings.client_scope()]
+	tag.tooltip_text = (
+		"Configure runs %s. Change Editor Settings > godot_ai/mcp_client_scope to pick user, project or local scope."
+		% ClientConfigurator.configure_target_summary(client_id)
+	)
 
 
 static func _client_transport_tag(client_id: String) -> String:
@@ -1419,6 +1456,17 @@ func _update_restart_button(visible: bool) -> void:
 func _on_restart_stale_server() -> void:
 	if _server_restart_in_progress:
 		return
+	## A server this editor did not start (adopted, another editor's, an AI
+	## client's, a hand-started one) is never replaced on one click.
+	if int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED)) == ServerStateScript.INCOMPATIBLE:
+		_present_replace_confirm()
+		return
+	_begin_stale_server_restart()
+
+
+func _begin_stale_server_restart() -> void:
+	if _server_restart_in_progress:
+		return
 	_server_restart_in_progress = true
 	_refresh_server_version_label()
 	if not is_inside_tree():
@@ -1427,6 +1475,104 @@ func _on_restart_stale_server() -> void:
 		_refresh_server_version_label()
 		return
 	call_deferred("_restart_stale_server_after_feedback")
+
+
+func _ensure_replace_confirm() -> ConfirmationDialog:
+	if _replace_confirm != null:
+		return _replace_confirm
+	_replace_confirm = ConfirmationDialog.new()
+	_replace_confirm.title = "Replace a server this editor did not start?"
+	## The safe choice is the default (OK / Enter); replacing is the
+	## deliberate extra button.
+	_replace_confirm.ok_button_text = "Use a different port"
+	_replace_confirm.cancel_button_text = "Cancel"
+	_replace_confirm.add_button("Stop it and replace", false, "replace")
+	_replace_confirm.dialog_autowrap = true
+	_replace_confirm.min_size = Vector2i(460, 0)
+	_replace_confirm.confirmed.connect(_on_replace_use_other_port)
+	_replace_confirm.custom_action.connect(_on_replace_confirm_action)
+	add_child(_replace_confirm)
+	return _replace_confirm
+
+
+func _present_replace_confirm() -> void:
+	var dialog := _ensure_replace_confirm()
+	var port := int(_lifecycle_snapshot.get("conflict_port", 0))
+	if port <= 0:
+		port = ClientConfigurator.http_port()
+	var pids: Array = []
+	if port_pid_lookup.is_valid():
+		var found: Variant = port_pid_lookup.call(port)
+		if found is Array:
+			pids = found
+	dialog.dialog_text = replace_confirm_text(
+		_lifecycle_snapshot, ClientConfigurator.get_plugin_version(), port, pids
+	)
+	if is_inside_tree():
+		dialog.popup_centered()
+		dialog.get_ok_button().grab_focus.call_deferred()
+
+
+## Names the occupant and what replacing it costs. Everything here comes from
+## the occupant's own status (self-reported) or the OS port table: wording
+## only, never authority.
+static func replace_confirm_text(snapshot: Dictionary, plugin_version: String, port: int, pids: Array = []) -> String:
+	var version := str(snapshot.get("conflict_version", snapshot.get("actual_version", "")))
+	var occupant := "godot-ai v%s" % version if not version.is_empty() else "a godot-ai server"
+	var pid_text := ""
+	if pids.size() == 1:
+		pid_text = " (PID %d)" % int(pids[0])
+	elif pids.size() > 1:
+		var listed: Array[String] = []
+		for pid in pids:
+			listed.append(str(int(pid)))
+		pid_text = " (PIDs %s)" % ", ".join(listed)
+	var text := "Port %d is held by %s%s. This editor did not start it." % [port, occupant, pid_text]
+	match str(snapshot.get("conflict_owner_type", "")):
+		"plugin":
+			text += " It reports that a Godot editor launched it, so another editor may be using it."
+		"attach":
+			text += " It reports that an AI client's bridge launched it."
+		"external":
+			text += " It reports that it was started outside Godot (by hand or by a script)."
+	var instance_id := str(snapshot.get("conflict_instance_id", ""))
+	if not instance_id.is_empty():
+		text += "\nInstance: %s" % instance_id.left(12)
+	var occupant_tuple := McpServerVersionCheck.version_tuple(version)
+	var plugin_tuple := McpServerVersionCheck.version_tuple(plugin_version)
+	if (
+		not occupant_tuple.is_empty() and not plugin_tuple.is_empty()
+		and McpServerVersionCheck.compare(occupant_tuple, plugin_tuple) > 0
+	):
+		text += (
+			"\n\nWarning: that server is newer than this plugin (v%s). Replacing it" % plugin_version
+			+ " downgrades every editor and AI client that uses it."
+		)
+	text += (
+		"\n\nStop it and replace: ends that server and starts godot-ai v%s here." % plugin_version
+		+ " Any editor or AI client using it disconnects."
+		+ "\nUse a different port: leaves it running and picks free ports for this"
+		+ " editor. Reconfigure your AI clients afterwards."
+	)
+	return text
+
+
+func _on_replace_confirm_action(action: StringName) -> void:
+	if action != &"replace":
+		return
+	if _replace_confirm != null:
+		_replace_confirm.hide()
+	_begin_stale_server_restart()
+
+
+func _on_replace_use_other_port() -> void:
+	_port_picker_requested = true
+	if _port_picker_panel == null:
+		return
+	_port_picker_panel.visible = true
+	_port_picker_panel.seed_suggested_ports(int(_lifecycle_snapshot.get("conflict_port", 0)))
+	if _crash_panel != null:
+		_crash_panel.visible = true
 
 
 func _restart_stale_server_after_feedback() -> void:
@@ -1813,7 +1959,139 @@ func _on_client_action_button_pressed(client_id: String, action: String) -> void
 	if _client_work_snapshot.get("action_phases", {}).get(client_id, "") == "queued":
 		client_action_cancel_requested.emit(client_id)
 		return
+	if action == "configure":
+		## A4: a client whose godot-ai entry points somewhere else is
+		## repointed only after the user sees where it points now.
+		var plan := configure_plan([client_id])
+		if not plan.is_empty() and int(plan[0].get("current_port", 0)) > 0 and bool(plan[0].get("repoints", false)):
+			_present_configure_confirm(plan, false)
+			return
 	_dispatch_client_action(client_id, action)
+
+
+## One entry per client Configure would touch: where it writes and, when it
+## can tell, the port the existing godot-ai entry uses now. `elsewhere` marks
+## an entry on another port that something is listening on, most likely
+## another Godot editor's server; bulk Configure leaves those unticked (A3).
+func configure_plan(client_ids: Array) -> Array[Dictionary]:
+	var our_port := ClientConfigurator.http_port()
+	var plan: Array[Dictionary] = []
+	for raw_id in client_ids:
+		var id := String(raw_id)
+		var current := 0
+		if client_endpoint_lookup.is_valid():
+			current = int(client_endpoint_lookup.call(id))
+		var repoints := current > 0 and current != our_port
+		var elsewhere := repoints and endpoint_port_in_use.is_valid() and bool(endpoint_port_in_use.call(current))
+		plan.append({
+			"id": id,
+			"name": ClientConfigurator.client_display_name(id),
+			"target": str(client_target_lookup.call(id)) if client_target_lookup.is_valid() else "",
+			"current_port": current,
+			"repoints": repoints,
+			"elsewhere": elsewhere,
+		})
+	return plan
+
+
+static func configure_plan_line(item: Dictionary, our_port: int) -> String:
+	var line := "%s → %s" % [str(item.get("name", "")), str(item.get("target", ""))]
+	var current := int(item.get("current_port", 0))
+	if bool(item.get("elsewhere", false)):
+		line += (
+			"\n    Now points at port %d, where another server is running (probably another Godot editor). Configure would move it to port %d."
+			% [current, our_port]
+		)
+	elif bool(item.get("repoints", false)):
+		line += "\n    Now points at port %d; Configure moves it to port %d." % [current, our_port]
+	return line
+
+
+func _ensure_configure_confirm() -> ConfirmationDialog:
+	if _configure_confirm != null:
+		return _configure_confirm
+	_configure_confirm = ConfirmationDialog.new()
+	_configure_confirm.title = "Configure AI clients"
+	_configure_confirm.min_size = Vector2i(560, 0)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	_configure_confirm_label = Label.new()
+	_configure_confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_configure_confirm_label.custom_minimum_size = Vector2(520, 0)
+	box.add_child(_configure_confirm_label)
+	## Configure all can list every supported client; scroll past a few so
+	## the dialog's buttons stay on screen.
+	_configure_confirm_scroll = ScrollContainer.new()
+	_configure_confirm_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_configure_confirm_list = VBoxContainer.new()
+	_configure_confirm_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_configure_confirm_scroll.add_child(_configure_confirm_list)
+	box.add_child(_configure_confirm_scroll)
+	_configure_confirm.add_child(box)
+	_configure_confirm.confirmed.connect(_on_configure_confirmed)
+	add_child(_configure_confirm)
+	return _configure_confirm
+
+
+## Lists every client Configure would write and where; entries that point at
+## another live server start unticked. Outside the tree (headless tests)
+## there is no dialog, so the default selection is applied directly.
+func _present_configure_confirm(plan: Array[Dictionary], refresh_after: bool) -> void:
+	_configure_confirm_refresh_after = refresh_after
+	_configure_confirm_checks.clear()
+	if not is_inside_tree():
+		for item in plan:
+			if not bool(item.get("elsewhere", false)):
+				_on_configure_client(str(item.id))
+		_after_configure_confirm()
+		return
+	var dialog := _ensure_configure_confirm()
+	for child in _configure_confirm_list.get_children():
+		_configure_confirm_list.remove_child(child)
+		child.queue_free()
+	var our_port := ClientConfigurator.http_port()
+	var elsewhere_count := 0
+	for item in plan:
+		var check := CheckBox.new()
+		check.text = configure_plan_line(item, our_port)
+		check.button_pressed = not bool(item.get("elsewhere", false))
+		check.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		check.custom_minimum_size = Vector2(520, 0)
+		_configure_confirm_list.add_child(check)
+		_configure_confirm_checks[str(item.id)] = check
+		if bool(item.get("elsewhere", false)):
+			elsewhere_count += 1
+	var intro := "Configure writes a godot-ai entry for port %d (this editor) into:" % our_port
+	if elsewhere_count > 0:
+		intro += " Clients that point at another running server are unticked; tick them only if you want them to use this editor instead."
+	_configure_confirm_label.text = intro
+	var long_list := plan.size() > 5
+	_configure_confirm_scroll.vertical_scroll_mode = (
+		ScrollContainer.SCROLL_MODE_AUTO if long_list else ScrollContainer.SCROLL_MODE_DISABLED
+	)
+	_configure_confirm_scroll.custom_minimum_size = Vector2(
+		0, 360.0 * EditorInterface.get_editor_scale() if long_list else 0.0
+	)
+	dialog.ok_button_text = "Configure" if plan.size() == 1 else "Configure selected"
+	dialog.popup_centered()
+
+
+func _on_configure_confirmed() -> void:
+	if _configure_confirm != null:
+		_configure_confirm.hide()
+	for id in _configure_confirm_checks:
+		var check: CheckBox = _configure_confirm_checks[id]
+		if is_instance_valid(check) and check.button_pressed:
+			_on_configure_client(String(id))
+	_configure_confirm_checks.clear()
+	_after_configure_confirm()
+
+
+func _after_configure_confirm() -> void:
+	_refresh_clients_summary()
+	if _configure_confirm_refresh_after:
+		_configure_confirm_refresh_after = false
+		_refresh_all_client_statuses()
 
 
 ## Emit a value intent; plugin.gd routes it to the plugin-lifetime job owner.
@@ -1983,12 +2261,20 @@ func _on_configure_all_clients() -> void:
 		and not _server_blocks_client_health()
 	):
 		return
+	var ids: Array[String] = []
 	for client_id in _client_rows:
 		var status: Client.Status = _client_rows[client_id].get("status", Client.Status.NOT_CONFIGURED)
 		if status == Client.Status.CONFIGURED:
 			continue
-		_on_configure_client(String(client_id))
-	_refresh_clients_summary()
+		## A queued row's button means Cancel; Configure all never cancels.
+		if _client_work_snapshot.get("action_phases", {}).get(client_id, "") == "queued":
+			continue
+		ids.append(String(client_id))
+	if ids.is_empty():
+		_refresh_clients_summary()
+		return
+	## A3: show which clients and files change before writing any of them.
+	_present_configure_confirm(configure_plan(ids), false)
 
 
 func _on_open_clients_window() -> void:
@@ -2767,10 +3053,16 @@ func _on_reconfigure_mismatched() -> void:
 	## trailing `_refresh_all_client_statuses()` re-sweeps anyway, so any
 	## entries the user manually fixed between sweep and click get re-counted
 	## as CONFIGURED there.
+	var ids: Array[String] = []
 	for client_id in _last_mismatched_ids:
 		if _client_rows.has(client_id):
-			_on_configure_client(client_id)
-	_refresh_all_client_statuses()
+			ids.append(client_id)
+	if ids.is_empty():
+		_refresh_all_client_statuses()
+		return
+	## A3: a mismatched entry may be correct for another running editor; the
+	## preview names each one and leaves those unticked.
+	_present_configure_confirm(configure_plan(ids), true)
 
 
 func _apply_row_status(
@@ -2834,6 +3126,10 @@ func _refresh_client_config_file_buttons(client_id: String) -> void:
 	var row: Dictionary = _client_rows.get(client_id, {})
 	if row.is_empty():
 		return
+	## The scope setting can change while the window is open.
+	var tag: Variant = row.get("transport_tag")
+	if tag is Label and is_instance_valid(tag):
+		_apply_client_scope_caption(client_id, tag)
 	# Re-resolve on every refresh so the Open/Reveal buttons follow the entry
 	# when it lands in (or moves to) a higher-precedence merge tier (codex F3).
 	# F-3-4: switched from `effective_config_path` to the authoritative facade

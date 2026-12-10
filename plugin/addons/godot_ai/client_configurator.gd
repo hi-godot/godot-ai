@@ -1418,6 +1418,82 @@ static func manual_command(id: String) -> String:
 	return cmd
 
 
+## Best-effort HTTP port the client's existing godot-ai entry points at, or 0
+## when unknown (no entry, not a JSON file, or a scope this read cannot see).
+## Read-only and wording-only: the dock uses it to warn before Configure
+## repoints a client that another editor's server may be serving (A3/A4).
+static func entry_endpoint_port(id: String) -> int:
+	var client := ClientRegistry.get_by_id(id)
+	if client == null:
+		return 0
+	if client.config_type == "cli":
+		if not client.has_json_fallback() or _scope_diverges_from_json_fallback(client):
+			return 0
+	elif client.config_type != "json":
+		return 0
+	var path := effective_authoritative_path(id)
+	if path.is_empty():
+		return 0
+	var read: Dictionary = JsonStrategy._read_file_text(path, true)
+	if not bool(read.get("ok", false)) or not (read.get("data") is Dictionary):
+		return 0
+	for key_path in [client.server_key_path, client.server_key_path_legacy]:
+		if key_path.is_empty():
+			continue
+		var servers: Variant = JsonStrategy._walk_path(read.data, key_path)
+		if servers is Dictionary and (servers as Dictionary).get(SERVER_NAME) is Dictionary:
+			return port_from_launch_values(Client.entry_launch_values(servers[SERVER_NAME]))
+	return 0
+
+
+## The HTTP port named by an attach launch (`--port N` / `--port=N`) or a URL
+## entry (`http://host:N/...`); 0 when none is named. `--ws-port` never counts.
+static func port_from_launch_values(values: PackedStringArray) -> int:
+	for index in values.size():
+		var value := values[index].strip_edges()
+		if value == "--port" and index + 1 < values.size():
+			var next := values[index + 1].strip_edges()
+			if next.is_valid_int():
+				return int(next)
+		elif value.begins_with("--port="):
+			var tail := value.trim_prefix("--port=")
+			if tail.is_valid_int():
+				return int(tail)
+		elif value.contains("://"):
+			var found := RegEx.create_from_string("://[^/:\\[]+:(\\d+)").search(value)
+			if found == null:
+				found = RegEx.create_from_string("://\\[[^\\]]+\\]:(\\d+)").search(value)
+			if found != null:
+				return int(found.get_string(1))
+	return 0
+
+
+## Where Configure writes this client's entry, in words for a confirmation.
+## Claude Code's CLI scope decides the file, so it is spelled out (A4).
+static func configure_target_summary(id: String) -> String:
+	var client := ClientRegistry.get_by_id(id)
+	if client == null:
+		return ""
+	if client.config_type == "cli" and CliStrategy.uses_scope_token(client):
+		var scope := McpSettings.client_scope()
+		var cli := String(client.cli_names[0]) if not client.cli_names.is_empty() else "the CLI"
+		match scope:
+			"project":
+				return "`%s mcp add --scope project`: .mcp.json in the folder Godot was started from (this project only)" % cli
+			"local":
+				return "`%s mcp add --scope local`: %s, this project only" % [cli, config_path(id)]
+			_:
+				return "`%s mcp add --scope user`: %s (every project you open in %s)" % [
+					cli, config_path(id), client.display_name,
+				]
+	var path := effective_authoritative_path(id)
+	if path.is_empty():
+		path = config_path(id)
+	if client.config_type == "cli":
+		return "the %s CLI" % client.display_name if path.is_empty() else path
+	return path
+
+
 static func config_path(id: String) -> String:
 	var client := ClientRegistry.get_by_id(id)
 	return client.resolved_config_path() if client != null else ""
