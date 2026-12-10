@@ -25,7 +25,7 @@ func suite_setup(_ctx: Dictionary) -> void:
 	## the developer has selected, and restore their value in teardown.
 	##
 	## Presence is tracked separately from value, following test_allow_hosts.gd
-	## and test_dock.gd's `_restore_mcp_logging_setting`: writing the default
+	## and test_dock.gd's Developer mode test: writing the default
 	## back into a key that was absent would leave the suite having *created*
 	## an EditorSetting. `plugin.gd._enter_tree` calls
 	## `ClientConfigurator.ensure_settings_registered()`, so in a live editor

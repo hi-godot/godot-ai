@@ -771,7 +771,6 @@ func _build_ui() -> void:
 	# --- Log section (dev-only) ---
 	_log_viewer = LogViewerScript.new()
 	_log_viewer.setup()
-	_log_viewer.logging_enabled_changed.connect(_on_log_logging_enabled_changed)
 	_body.add_child(_log_viewer)
 
 	# Apply initial dev-mode visibility
@@ -1347,8 +1346,7 @@ static func _port_conflict_docs_url() -> String:
 	return "%s/%s/%s" % [REPO_BLOB_BASE, git_ref, PORT_CONFLICT_DOCS_PATH]
 
 
-## Signal handler for the extracted LogViewer — the panel owns its own
-## display visibility, the dock owns logging routing. Routes to BOTH the
+## Called when Developer mode changes; the dock owns logging routing. Routes to BOTH the
 ## dispatcher (gates [recv]/[send] recording) and the log buffer's console
 ## echo — the connection logs [event]/[defer] lines directly to the buffer,
 ## bypassing the dispatcher, so gating only `mcp_logging` left the console
@@ -1513,6 +1511,8 @@ func _on_dev_mode_toggled(enabled: bool) -> void:
 	var es := EditorInterface.get_editor_settings()
 	if es != null:
 		es.set_setting(DEV_MODE_SETTING, enabled)
+	## Developer mode also turns MCP request logging on or off.
+	_on_log_logging_enabled_changed(enabled)
 	_apply_dev_mode_visibility()
 	_refresh_setup_status()
 

@@ -3062,12 +3062,6 @@ class _PortApplySpy:
 		captured.append([new_http_port, new_ws_port])
 
 
-class _LogToggleSpy:
-	var captured: Array[bool] = []
-	func on_toggle(enabled: bool) -> void:
-		captured.append(enabled)
-
-
 class _SettingsApplySpy:
 	var captured: Array[Dictionary] = []
 	func on_apply(changes: Dictionary, reload: bool) -> void:
@@ -3266,30 +3260,33 @@ func test_dock_emits_copied_endpoint_setting_intents_without_persisting() -> voi
 	dock.free()
 
 
-func test_log_viewer_emits_logging_enabled_changed_on_toggle() -> void:
-	## The root routes this intent to the dispatcher and log-buffer echo gate.
-	## If LogViewer stops emitting, MCP
-	## request/response logging silently stays whatever it was — easy to
-	## regress, hard to spot.
-	## Instantiate in isolation to keep the test focused on the panel's
-	## emit contract (and consistent with the port-picker tests above).
-	var prev_setting := _save_mcp_logging_setting()
-	var panel := LogViewerScript.new()
-	panel.setup()
-	var spy := _LogToggleSpy.new()
-	panel.logging_enabled_changed.connect(spy.on_toggle)
-	panel._on_log_toggled(false)
-	panel._on_log_toggled(true)
-	assert_eq(spy.captured, [false, true] as Array[bool],
-		"toggle must emit each state change exactly once, in order")
-	panel.free()
-	_restore_mcp_logging_setting(prev_setting)
+func test_developer_mode_switches_mcp_logging() -> void:
+	## The MCP log has no switch of its own: Developer mode shows it and
+	## turns request logging (and its console echo) on or off.
+	_dock._build_ui()
+	var seen: Array = []
+	var record := func(enabled: bool) -> void: seen.append(enabled)
+	_dock.mcp_logging_changed.connect(record)
+	var es := EditorInterface.get_editor_settings()
+	var had := es.has_setting(McpDockScript.DEV_MODE_SETTING)
+	var prev: Variant = es.get_setting(McpDockScript.DEV_MODE_SETTING) if had else null
+	_dock._on_dev_mode_toggled(true)
+	var on_logging := McpSettings.mcp_logging_enabled()
+	_dock._on_dev_mode_toggled(false)
+	var off_logging := McpSettings.mcp_logging_enabled()
+	_dock.mcp_logging_changed.disconnect(record)
+	if had:
+		es.set_setting(McpDockScript.DEV_MODE_SETTING, prev)
+	else:
+		es.erase(McpDockScript.DEV_MODE_SETTING)
+	assert_eq(seen, [true, false])
+	assert_true(on_logging and not off_logging, "logging follows Developer mode")
 
 
-func test_root_routes_dock_log_toggle_to_dispatcher_and_buffer() -> void:
+func test_root_routes_dock_log_toggle_to_dispatcher_only() -> void:
 	## #626: the root must route the Dock intent to `dispatcher.mcp_logging`,
-	## which gates [recv]/[send] lines — connection-level [event]/[defer]
-	## lines log straight to the buffer and otherwise keep echoing to the console.
+	## which gates [recv]/[send] lines. Lifecycle and connection lines keep
+	## echoing: self-update and support logs read "MCP | plugin loaded".
 	var dock := McpDockScript.new()
 	var buffer := McpLogBuffer.new()
 	var plugin := GodotAiPlugin.new()
@@ -3297,7 +3294,7 @@ func test_root_routes_dock_log_toggle_to_dispatcher_and_buffer() -> void:
 	plugin._dispatcher = McpDispatcher.new(buffer)
 	dock.mcp_logging_changed.connect(plugin._on_dock_mcp_logging_changed)
 	dock._on_log_logging_enabled_changed(false)
-	assert_eq(buffer.enabled, false, "toggle off must mute buffer console echo")
+	assert_eq(buffer.enabled, true, "lifecycle lines keep reaching the Output panel")
 	assert_eq(plugin._dispatcher.mcp_logging, false,
 		"toggle off must also gate dispatcher [recv]/[send] logging")
 	var prev_echo: bool = McpLogBuffer.console_echo
@@ -3307,7 +3304,7 @@ func test_root_routes_dock_log_toggle_to_dispatcher_and_buffer() -> void:
 	assert_eq(buffer.total_logged(), 1,
 		"ring must keep recording while console echo is muted")
 	dock._on_log_logging_enabled_changed(true)
-	assert_eq(buffer.enabled, true, "toggle on must restore buffer console echo")
+	assert_eq(buffer.enabled, true)
 	assert_eq(plugin._dispatcher.mcp_logging, true,
 		"toggle on must restore dispatcher [recv]/[send] logging")
 	dock.free()
@@ -3419,23 +3416,6 @@ func test_configure_phase_is_ignored_for_an_unknown_row() -> void:
 	})
 	assert_true(true, "phase handling must tolerate a missing row")
 	dock.free()
-
-
-## Save/restore helpers so tests that drive the (now persisted) log toggle
-## don't clobber the user's actual EditorSetting.
-func _save_mcp_logging_setting() -> Dictionary:
-	var es := EditorInterface.get_editor_settings()
-	if es.has_setting(McpSettings.SETTING_MCP_LOGGING):
-		return {"had": true, "value": es.get_setting(McpSettings.SETTING_MCP_LOGGING)}
-	return {"had": false}
-
-
-func _restore_mcp_logging_setting(prev: Dictionary) -> void:
-	var es := EditorInterface.get_editor_settings()
-	if prev.get("had", false):
-		es.set_setting(McpSettings.SETTING_MCP_LOGGING, prev.get("value"))
-	else:
-		es.erase(McpSettings.SETTING_MCP_LOGGING)
 
 
 func test_log_viewer_snapshot_recovers_from_buffer_clear() -> void:

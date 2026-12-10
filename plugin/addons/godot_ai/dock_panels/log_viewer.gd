@@ -2,20 +2,16 @@
 extends VBoxContainer
 
 ## Dock subpanel — renders the MCP request/response log buffer. Owns its own
-## UI subtree, the line-count cursor, and the display-visibility toggle. It
+## UI subtree and the line-count cursor; Developer mode shows it. It
 ## receives copied `{sequence, reset, lines}` values; neither this view nor its
 ## parent Dock retains the root-owned log buffer.
 ##
 ## Extracted from mcp_dock.gd as part of audit-v2 #360 — see the comment at
 ## the top of mcp_dock.gd for the broader extraction story.
 
-signal logging_enabled_changed(enabled: bool)
-
 const Dock := preload("res://addons/godot_ai/mcp_dock.gd")
-const Settings := preload("res://addons/godot_ai/utils/settings.gd")
 
 var _log_display: RichTextLabel
-var _log_toggle: CheckButton
 ## Last `McpLogBuffer.total_logged()` value painted into the display. Tracking
 ## the buffer's monotonic sequence (rather than its bounded `total_count()`)
 ## keeps the viewer painting once the ring fills — a size-based cursor would
@@ -38,27 +34,14 @@ func setup() -> void:
 func _build_ui() -> void:
 	add_child(HSeparator.new())
 
-	var log_header_row := HBoxContainer.new()
-	var log_header := Dock._make_header("MCP Log")
-	log_header.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	log_header_row.add_child(log_header)
-
-	_log_toggle = CheckButton.new()
-	_log_toggle.text = "Log"
-	## Restore the persisted choice — a hardcoded `true` here meant the
-	## toggle reset to noisy on every editor restart (#626).
-	_log_toggle.button_pressed = Settings.mcp_logging_enabled()
-	_log_toggle.toggled.connect(_on_log_toggled)
-	log_header_row.add_child(_log_toggle)
-
-	add_child(log_header_row)
+	add_child(Dock._make_header("MCP Log"))
 
 	_log_display = RichTextLabel.new()
-	_log_display.custom_minimum_size = Vector2(0, 80)
+	## Tall enough to read a few exchanges, scaled with the editor.
+	_log_display.custom_minimum_size = Vector2(0, 140 * EditorInterface.get_editor_scale())
 	_log_display.scroll_following = true
 	_log_display.bbcode_enabled = false
 	_log_display.selection_enabled = true
-	_log_display.visible = _log_toggle.button_pressed
 	add_child(_log_display)
 
 
@@ -79,8 +62,3 @@ func present_snapshot(snapshot: Dictionary) -> void:
 		_log_display.add_text(line + "\n")
 	_last_log_seq = seq
 
-
-func _on_log_toggled(enabled: bool) -> void:
-	Settings.set_mcp_logging_enabled(enabled)
-	_log_display.visible = enabled
-	logging_enabled_changed.emit(enabled)
