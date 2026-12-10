@@ -635,7 +635,7 @@ func test_configure_all_dispatches_while_incompatible() -> void:
 		"message": "Port 8000 is occupied by godot-ai server v1.2.10; plugin expects v2.2.0.",
 	}
 	var dock := _ClientActionRecordingDock.new()
-	dock.client_endpoint_lookup = func(_id: String) -> int: return 0
+	dock.client_preview_lookup = func(_id: String, _context: Dictionary) -> Dictionary: return {"inspected": true, "entries": []}
 	dock.present_lifecycle_snapshot(blocked)
 	dock._client_rows["claude_code"] = {"status": McpClient.Status.NOT_CONFIGURED}
 	dock._client_rows["cursor"] = {"status": McpClient.Status.CONFIGURED}
@@ -657,7 +657,7 @@ func test_configure_all_dispatches_while_incompatible_refresh_running() -> void:
 		"message": "Port 8000 is occupied by godot-ai server v1.2.10; plugin expects v2.2.0.",
 	}
 	var dock := _ClientActionRecordingDock.new()
-	dock.client_endpoint_lookup = func(_id: String) -> int: return 0
+	dock.client_preview_lookup = func(_id: String, _context: Dictionary) -> Dictionary: return {"inspected": true, "entries": []}
 	dock.present_lifecycle_snapshot(blocked)
 	dock.present_client_work_snapshot({"refresh_state": McpClientRefreshState.RUNNING})
 	dock._client_rows["claude_code"] = {"status": McpClient.Status.NOT_CONFIGURED}
@@ -670,13 +670,34 @@ func test_configure_all_dispatches_while_incompatible_refresh_running() -> void:
 		"Configure all must dispatch while INCOMPATIBLE even if a refresh is RUNNING")
 
 
-func _plan_fixture_dock() -> _ClientActionRecordingDock:
+func _plan_fixture_dock(port_checks: Array = []) -> _ClientActionRecordingDock:
 	var our_port := McpClientConfigurator.http_port()
 	var dock := _ClientActionRecordingDock.new()
 	var ports := {"claude_code": 47999, "cursor": our_port, "codex": 0, "gemini_cli": 47998}
-	dock.client_endpoint_lookup = func(id: String) -> int: return int(ports.get(id, 0))
-	dock.endpoint_port_in_use = func(port: int) -> bool: return port == 47999
-	dock.client_target_lookup = func(id: String) -> String: return "file-for-" + id
+	dock.client_preview_lookup = func(id: String, _context: Dictionary) -> Dictionary:
+		var port := int(ports.get(id, 0))
+		var entries: Array = [] if port == 0 else [
+			{"path": "file-for-" + id, "where": "file-for-" + id, "port": port, "removes": false}
+		]
+		return {"target": "file-for-" + id, "entries": entries, "inspected": true}
+	dock.endpoint_ports_in_use = func(checked: Array) -> Dictionary:
+		port_checks.append(checked.duplicate())
+		var result := {}
+		for port in checked:
+			result[int(port)] = int(port) == 47999
+		return result
+	return dock
+
+
+func _preview_stub_dock(previews: Dictionary) -> _ClientActionRecordingDock:
+	var dock := _ClientActionRecordingDock.new()
+	dock.client_preview_lookup = func(id: String, _context: Dictionary) -> Dictionary:
+		return previews.get(id, {"target": "file-for-" + id, "entries": [], "inspected": true})
+	dock.endpoint_ports_in_use = func(checked: Array) -> Dictionary:
+		var result := {}
+		for port in checked:
+			result[int(port)] = int(port) == 47999
+		return result
 	return dock
 
 
@@ -691,11 +712,27 @@ func test_configure_plan_flags_entries_on_another_live_server() -> void:
 	assert_eq(plan[0].current_port, 47999)
 	assert_eq(plan[0].target, "file-for-claude_code", "each line names the file Configure writes")
 	assert_false(plan[1].repoints, "already on this editor's port")
-	assert_false(plan[2].repoints, "unknown current port is not a repoint")
+	assert_false(plan[2].repoints, "no existing entry is not a repoint")
 	assert_true(plan[3].repoints and not plan[3].elsewhere, "another port, nothing listening")
 	var line := McpDockScript.configure_plan_line(plan[0], 8100)
 	assert_contains(line, "Now points at port 47999, where another server is running")
 	assert_contains(line, "move it to port 8100")
+
+
+func test_configure_plan_checks_listeners_once_for_every_client() -> void:
+	## CodeRabbit #1370: one listener observation per preview, not one
+	## netstat per repointing row, and each port is asked about once.
+	var port_checks: Array = []
+	var dock := _plan_fixture_dock(port_checks)
+	dock.configure_plan(["claude_code", "cursor", "codex", "gemini_cli", "claude_code"])
+	dock.free()
+	assert_eq(port_checks.size(), 1, "a single observation serves the whole preview")
+	assert_eq(port_checks[0], [47999, 47998], "each foreign port once; this editor's port never")
+	var quiet: Array = []
+	var quiet_dock := _plan_fixture_dock(quiet)
+	quiet_dock.configure_plan(["cursor", "codex"])
+	quiet_dock.free()
+	assert_eq(quiet.size(), 0, "nothing to repoint needs no listener query")
 
 
 func test_configure_all_never_silently_repoints_a_client_of_another_editor() -> void:
@@ -735,6 +772,78 @@ func test_row_configure_of_another_editors_client_needs_the_preview() -> void:
 	assert_eq(configured.size(), 0)
 
 
+func test_an_entry_that_could_not_be_read_is_not_safe_to_repoint() -> void:
+	## CodeRabbit #1370: "could not inspect" is not "no entry". A client
+	## whose last status shows an entry stays unticked; one known to have
+	## none (or already ours) is still configured.
+	var unread := {"target": "t", "entries": [], "inspected": false}
+	var dock := _preview_stub_dock({"codex": unread, "grok": unread, "hermes": unread})
+	dock._client_rows["codex"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
+	dock._client_rows["grok"] = {"status": McpClient.Status.NOT_CONFIGURED}
+	dock._client_rows["hermes"] = {"status": McpClient.Status.CONFIGURED}
+	var plan := dock.configure_plan(["codex", "grok", "hermes"])
+	assert_true(plan[0].unreadable)
+	assert_false(plan[1].unreadable, "a row with no entry has nothing to lose")
+	assert_contains(McpDockScript.configure_plan_line(plan[0], 8000), "could not be read")
+	dock._present_configure_confirm(plan, false)
+	var configured := dock.configured_ids.duplicate()
+	dock.free()
+	assert_eq(configured, ["grok", "hermes"] as Array[String])
+
+
+func test_configure_lists_and_guards_entries_it_removes_elsewhere() -> void:
+	## CodeRabbit #1370: Claude Code's Configure also removes godot-ai from
+	## its other scopes. Those entries are shown, and one on another live
+	## server keeps the client unticked even when the written scope is ours.
+	var our_port := McpClientConfigurator.http_port()
+	var dock := _preview_stub_dock({"claude_code": {
+		"target": "user file",
+		"inspected": true,
+		"entries": [
+			{"path": "u", "where": "u (user scope)", "port": our_port, "removes": false},
+			{"path": "p/.mcp.json", "where": "p/.mcp.json (project scope)", "port": 47999, "removes": true},
+		],
+	}})
+	dock._client_rows["claude_code"] = {"status": McpClient.Status.CONFIGURED}
+	var plan := dock.configure_plan(["claude_code"])
+	assert_true(plan[0].elsewhere, "the removed project entry is served by another editor")
+	var line := McpDockScript.configure_plan_line(plan[0], our_port)
+	assert_contains(line, "Also removes the godot-ai entry in p/.mcp.json (project scope) (port 47999, where another server is running")
+	dock._on_client_action_button_pressed("claude_code", "configure")
+	var configured := dock.configured_ids.duplicate()
+	dock.free()
+	assert_eq(configured.size(), 0, "a removal the user has not seen is never one click")
+
+
+func test_in_tree_preview_leaves_live_and_unreadable_entries_unticked() -> void:
+	## CodeRabbit #1370 nitpick: exercise the real dialog, not the headless
+	## shortcut, so the checkboxes' default state is what is under test.
+	var dock := _plan_fixture_dock()
+	dock._client_rows["claude_code"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
+	dock._client_rows["gemini_cli"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
+	dock._client_rows["codex"] = {"status": McpClient.Status.NOT_CONFIGURED}
+	dock.hide()
+	var root := EditorInterface.get_base_control().get_tree().root
+	root.add_child(dock)
+	dock.set_process(false)
+	var plan := dock.configure_plan(["claude_code", "gemini_cli", "codex"])
+	plan.append({"id": "grok", "name": "Grok", "target": "t", "entries": [], "unreadable": true})
+	dock._present_configure_confirm(plan, false)
+	var checks: Dictionary = dock._configure_confirm_checks
+	assert_true(dock._configure_confirm.visible, "the preview is a real dialog in the tree")
+	assert_false((checks["claude_code"] as CheckBox).button_pressed, "another live server: unticked")
+	assert_false((checks["grok"] as CheckBox).button_pressed, "unreadable entry: unticked")
+	assert_true((checks["gemini_cli"] as CheckBox).button_pressed, "stale port nobody serves: ticked")
+	assert_true((checks["codex"] as CheckBox).button_pressed)
+	assert_contains(dock._configure_confirm_label.text, "unticked")
+	assert_eq(dock.configured_ids.size(), 0, "nothing is written before the user confirms")
+	dock._on_configure_confirmed()
+	var configured := dock.configured_ids.duplicate()
+	root.remove_child(dock)
+	dock.free()
+	assert_eq(configured, ["gemini_cli", "codex"] as Array[String])
+
+
 func test_entry_port_is_read_from_attach_args_and_urls() -> void:
 	var port := McpClientConfigurator.port_from_launch_values(PackedStringArray([
 		"uvx", "godot-ai==4.5.3", "attach", "--ws-port", "9501", "--port", "8002",
@@ -746,8 +855,118 @@ func test_entry_port_is_read_from_attach_args_and_urls() -> void:
 	assert_eq(McpClientConfigurator.port_from_launch_values(PackedStringArray(["uvx", "godot-ai"])), 0)
 
 
+func _preview_scratch_dir(name: String) -> String:
+	var dir := ProjectSettings.globalize_path("user://configure_preview_tests").path_join(name)
+	DirAccess.make_dir_recursive_absolute(dir)
+	return dir
+
+
+func _write_text(path: String, text: String) -> void:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(text)
+	f.close()
+
+
+func test_codex_toml_entry_port_is_read_for_the_preview() -> void:
+	## CodeRabbit #1370: Codex keeps its entry in TOML; the preview must read
+	## its port rather than treat it as having none.
+	var dir := _preview_scratch_dir("codex")
+	_write_text(dir.path_join("config.toml"), "\n".join([
+		"[mcp_servers.other]",
+		"command = [\"uvx\", \"other\", \"--port\", \"1234\"]",
+		"",
+		"[mcp_servers.godot-ai]",
+		"command = [\"uvx\", \"godot-ai==4.5.3\", \"attach\", \"--port\", \"47999\", \"--ws-port\", \"48000\"]",
+		"enabled = true",
+		"",
+	]))
+	var previous := OS.get_environment("CODEX_HOME")
+	OS.set_environment("CODEX_HOME", dir)
+	var preview := McpClientConfigurator.configure_preview("codex")
+	OS.set_environment("CODEX_HOME", previous)
+	assert_true(preview.inspected)
+	assert_eq(preview.entries.size(), 1)
+	assert_eq(int(preview.entries[0].port), 47999, "the godot-ai section's port, not another server's")
+	_write_text(dir.path_join("config.toml"), "[mcp_servers.other]\ncommand = [\"x\"]\n")
+	OS.set_environment("CODEX_HOME", dir)
+	preview = McpClientConfigurator.configure_preview("codex")
+	OS.set_environment("CODEX_HOME", previous)
+	assert_true(preview.inspected)
+	assert_eq(preview.entries.size(), 0, "no godot-ai section: nothing to repoint, and that is known")
+
+
+func test_layered_client_preview_lists_every_file_it_changes() -> void:
+	## CodeRabbit #1370: a version-gated layered client (OpenCode V1/V2)
+	## rewrites the tier holding the current-shape entry and strips the other
+	## shape's entry from the rest. Both files are in the preview.
+	var dir := _preview_scratch_dir("layered")
+	var v1 := dir.path_join("opencode.json")
+	var v2 := dir.path_join("opencode.jsonc")
+	_write_text(v1, JSON.stringify({"mcp": {"godot-ai": {"type": "local", "command": ["uvx", "godot-ai", "attach", "--port", "47999"]}}}))
+	_write_text(v2, JSON.stringify({"mcp": {"servers": {"godot-ai": {"type": "local", "command": ["uvx", "godot-ai", "attach", "--port", "47998"]}}}}))
+	var client := McpClient.new()
+	client.id = "layered_fixture"
+	client.display_name = "Layered"
+	client.config_type = "json"
+	client.path_template = {"windows": v1, "unix": v1}
+	client.config_merge_path_templates = {"windows": PackedStringArray([v1, v2]), "unix": PackedStringArray([v1, v2])}
+	client.server_key_path = PackedStringArray(["mcp", "servers"])
+	client.server_key_path_legacy = PackedStringArray(["mcp"])
+	client.server_key_path_version_min = "2.0.0"
+	var entries: Array[Dictionary] = []
+	assert_true(McpClientConfigurator._preview_json_entries(client, {"project_roots": PackedStringArray()}, entries))
+	var by_path := {}
+	for entry in entries:
+		by_path[str(entry.path)] = entry
+	assert_eq(by_path.size(), 2, "both tiers are touched")
+	assert_false(bool(by_path[v2].removes), "the current-shape tier is rewritten")
+	assert_eq(int(by_path[v2].port), 47998)
+	assert_true(bool(by_path[v1].removes), "the other shape's entry is removed")
+	assert_eq(int(by_path[v1].port), 47999)
+
+
+func test_claude_code_preview_follows_the_resolved_route() -> void:
+	## CodeRabbit #1370: with the CLI, Configure sweeps every scope; without
+	## it the file fallback writes only the user file, whatever the setting.
+	var client := McpClientRegistry.get_by_id("claude_code")
+	var home := _preview_scratch_dir("claude_home")
+	var project := _preview_scratch_dir("claude_project")
+	_write_text(home.path_join(".claude.json"), JSON.stringify({
+		"mcpServers": {"godot-ai": {"type": "stdio", "command": "uvx", "args": ["godot-ai", "attach", "--port", "8000"]}},
+		"projects": {project.replace("\\", "/"): {"mcpServers": {"godot-ai": {"type": "stdio", "command": "uvx", "args": ["godot-ai", "attach", "--port", "47999"]}}}},
+	}))
+	_write_text(project.path_join(".mcp.json"), JSON.stringify({
+		"mcpServers": {"godot-ai": {"type": "stdio", "command": "uvx", "args": ["godot-ai", "attach", "--port", "47998"]}},
+	}))
+	var previous := OS.get_environment("CLAUDE_CONFIG_DIR")
+	OS.set_environment("CLAUDE_CONFIG_DIR", home)
+	var with_cli: Array[Dictionary] = []
+	var ok := McpClientConfigurator.preview_cli_entries_for(client, PackedStringArray([project]), true, "user", with_cli)
+	var without_cli: Array[Dictionary] = []
+	McpClientConfigurator.preview_cli_entries_for(client, PackedStringArray([project]), false, "project", without_cli)
+	var fallback_summary := McpClientConfigurator.scoped_cli_target_summary(client, "project", false)
+	var cli_summary := McpClientConfigurator.scoped_cli_target_summary(client, "project", true)
+	OS.set_environment("CLAUDE_CONFIG_DIR", previous)
+	assert_true(ok)
+	var ports := {}
+	for entry in with_cli:
+		ports[int(entry.port)] = bool(entry.removes)
+	assert_eq(ports, {8000: false, 47999: true, 47998: true},
+		"user entry rewritten; local and project entries removed")
+	assert_eq(without_cli.size(), 1, "the fallback touches the user file only")
+	assert_false(bool(without_cli[0].removes))
+	assert_contains(fallback_summary, ".claude.json")
+	assert_contains(fallback_summary, "user scope")
+	assert_contains(fallback_summary, "project-scope setting cannot be honoured")
+	assert_false(fallback_summary.contains(".mcp.json"), "never promise a project-only write it cannot make")
+	assert_contains(cli_summary, "--scope project")
+
+
 func test_claude_code_target_states_its_scope() -> void:
 	var summary := McpClientConfigurator.configure_target_summary("claude_code")
+	if McpClientConfigurator.CliStrategy.resolve_cli_path(McpClientRegistry.get_by_id("claude_code")).is_empty():
+		assert_contains(summary, "user scope")
+		return
 	assert_contains(summary, "mcp add --scope %s" % McpSettings.client_scope())
 	if McpSettings.client_scope() == "user":
 		assert_contains(summary, ".claude.json")

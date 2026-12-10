@@ -136,9 +136,9 @@ var _configure_confirm_list: VBoxContainer
 var _configure_confirm_scroll: ScrollContainer
 var _configure_confirm_checks := {}
 var _configure_confirm_refresh_after := false
-var client_endpoint_lookup: Callable = Callable(ClientConfigurator, "entry_endpoint_port")
-var endpoint_port_in_use: Callable = Callable(PortResolver, "is_port_in_use")
-var client_target_lookup: Callable = Callable(ClientConfigurator, "configure_target_summary")
+var client_preview_lookup: Callable = Callable(ClientConfigurator, "configure_preview")
+## One listener observation per preview, shared by every client in it.
+var endpoint_ports_in_use: Callable = Callable(PortResolver, "ports_in_use")
 var _update_candidate_version := ""
 var _repair_toggle: CheckButton
 var _telemetry_toggle: CheckButton
@@ -1963,47 +1963,113 @@ func _on_client_action_button_pressed(client_id: String, action: String) -> void
 		## A4: a client whose godot-ai entry points somewhere else is
 		## repointed only after the user sees where it points now.
 		var plan := configure_plan([client_id])
-		if not plan.is_empty() and int(plan[0].get("current_port", 0)) > 0 and bool(plan[0].get("repoints", false)):
+		if not plan.is_empty() and _plan_item_needs_review(plan[0]):
 			_present_configure_confirm(plan, false)
 			return
 	_dispatch_client_action(client_id, action)
 
 
-## One entry per client Configure would touch: where it writes and, when it
-## can tell, the port the existing godot-ai entry uses now. `elsewhere` marks
-## an entry on another port that something is listening on, most likely
-## another Godot editor's server; bulk Configure leaves those unticked (A3).
+## One entry per client Configure would touch: where it writes and every
+## existing godot-ai entry it rewrites or removes, with the port each names.
+## `elsewhere` marks an entry on another port that something is listening on,
+## most likely another Godot editor's server; `unreadable` marks a client
+## whose current entry could not be inspected. Both start unticked (A3).
 func configure_plan(client_ids: Array) -> Array[Dictionary]:
 	var our_port := ClientConfigurator.http_port()
+	var context := ClientConfigurator.capture_launch_context()
+	var previews := {}
+	var foreign_ports := []
+	for raw_id in client_ids:
+		var id := String(raw_id)
+		var preview: Dictionary = (
+			client_preview_lookup.call(id, context) if client_preview_lookup.is_valid() else {}
+		)
+		previews[id] = preview
+		for entry in preview.get("entries", []):
+			var port := int(entry.get("port", 0))
+			if port > 0 and port != our_port and not foreign_ports.has(port):
+				foreign_ports.append(port)
+	var in_use: Dictionary = (
+		endpoint_ports_in_use.call(foreign_ports)
+		if endpoint_ports_in_use.is_valid() and not foreign_ports.is_empty()
+		else {}
+	)
 	var plan: Array[Dictionary] = []
 	for raw_id in client_ids:
 		var id := String(raw_id)
+		var preview: Dictionary = previews[id]
+		var entries: Array[Dictionary] = []
 		var current := 0
-		if client_endpoint_lookup.is_valid():
-			current = int(client_endpoint_lookup.call(id))
-		var repoints := current > 0 and current != our_port
-		var elsewhere := repoints and endpoint_port_in_use.is_valid() and bool(endpoint_port_in_use.call(current))
+		var repoints := false
+		var elsewhere := false
+		for raw_entry in preview.get("entries", []):
+			var entry: Dictionary = (raw_entry as Dictionary).duplicate()
+			var port := int(entry.get("port", 0))
+			var foreign := port > 0 and port != our_port
+			entry["elsewhere"] = foreign and bool(in_use.get(port, false))
+			entries.append(entry)
+			if foreign:
+				repoints = true
+				elsewhere = elsewhere or bool(entry["elsewhere"])
+				if current == 0 or not bool(entry.get("removes", false)):
+					current = port
+		## An entry we could not read is unknown, not absent; the row's last
+		## status says whether there is anything there to lose.
+		var unreadable := (
+			not bool(preview.get("inspected", false))
+			and _row_status(id) not in [Client.Status.NOT_CONFIGURED, Client.Status.CONFIGURED]
+		)
 		plan.append({
 			"id": id,
 			"name": ClientConfigurator.client_display_name(id),
-			"target": str(client_target_lookup.call(id)) if client_target_lookup.is_valid() else "",
+			"target": str(preview.get("target", "")),
 			"current_port": current,
 			"repoints": repoints,
 			"elsewhere": elsewhere,
+			"unreadable": unreadable,
+			"entries": entries,
 		})
 	return plan
 
 
+func _row_status(client_id: String) -> int:
+	var row: Dictionary = _client_rows.get(client_id, {})
+	return int(row.get("status", Client.Status.ERROR)) if not row.is_empty() else Client.Status.ERROR
+
+
+## Single-row Configure asks only when it would move or delete something the
+## user may not expect.
+static func _plan_item_needs_review(item: Dictionary) -> bool:
+	if bool(item.get("repoints", false)) or bool(item.get("unreadable", false)):
+		return true
+	for entry in item.get("entries", []):
+		if bool(entry.get("removes", false)):
+			return true
+	return false
+
+
+static func _plan_item_default_on(item: Dictionary) -> bool:
+	return not (bool(item.get("elsewhere", false)) or bool(item.get("unreadable", false)))
+
+
 static func configure_plan_line(item: Dictionary, our_port: int) -> String:
 	var line := "%s → %s" % [str(item.get("name", "")), str(item.get("target", ""))]
-	var current := int(item.get("current_port", 0))
-	if bool(item.get("elsewhere", false)):
-		line += (
-			"\n    Now points at port %d, where another server is running (probably another Godot editor). Configure would move it to port %d."
-			% [current, our_port]
-		)
-	elif bool(item.get("repoints", false)):
-		line += "\n    Now points at port %d; Configure moves it to port %d." % [current, our_port]
+	if bool(item.get("unreadable", false)):
+		line += "\n    Its current godot-ai entry could not be read, so Configure may replace an entry another editor uses."
+	for entry in item.get("entries", []):
+		var port := int(entry.get("port", 0))
+		var where := str(entry.get("where", entry.get("path", "")))
+		var on_other := " (port %d, where another server is running — probably another Godot editor)" % port
+		var named := (on_other if bool(entry.get("elsewhere", false)) else (" (port %d)" % port if port > 0 else ""))
+		if bool(entry.get("removes", false)):
+			line += "\n    Also removes the godot-ai entry in %s%s." % [where, named]
+		elif bool(entry.get("elsewhere", false)):
+			line += (
+				"\n    Now points at port %d, where another server is running (probably another Godot editor). Configure would move it to port %d."
+				% [port, our_port]
+			)
+		elif port > 0 and port != our_port:
+			line += "\n    Now points at port %d; Configure moves it to port %d." % [port, our_port]
 	return line
 
 
@@ -2041,7 +2107,7 @@ func _present_configure_confirm(plan: Array[Dictionary], refresh_after: bool) ->
 	_configure_confirm_checks.clear()
 	if not is_inside_tree():
 		for item in plan:
-			if not bool(item.get("elsewhere", false)):
+			if _plan_item_default_on(item):
 				_on_configure_client(str(item.id))
 		_after_configure_confirm()
 		return
@@ -2054,16 +2120,16 @@ func _present_configure_confirm(plan: Array[Dictionary], refresh_after: bool) ->
 	for item in plan:
 		var check := CheckBox.new()
 		check.text = configure_plan_line(item, our_port)
-		check.button_pressed = not bool(item.get("elsewhere", false))
+		check.button_pressed = _plan_item_default_on(item)
 		check.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		check.custom_minimum_size = Vector2(520, 0)
 		_configure_confirm_list.add_child(check)
 		_configure_confirm_checks[str(item.id)] = check
-		if bool(item.get("elsewhere", false)):
+		if not _plan_item_default_on(item):
 			elsewhere_count += 1
 	var intro := "Configure writes a godot-ai entry for port %d (this editor) into:" % our_port
 	if elsewhere_count > 0:
-		intro += " Clients that point at another running server are unticked; tick them only if you want them to use this editor instead."
+		intro += " Clients that point at another running server, or whose current entry could not be read, are unticked; tick them only if you want them to use this editor instead."
 	_configure_confirm_label.text = intro
 	var long_list := plan.size() > 5
 	_configure_confirm_scroll.vertical_scroll_mode = (

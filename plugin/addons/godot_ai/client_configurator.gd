@@ -1418,32 +1418,230 @@ static func manual_command(id: String) -> String:
 	return cmd
 
 
-## Best-effort HTTP port the client's existing godot-ai entry points at, or 0
-## when unknown (no entry, not a JSON file, or a scope this read cannot see).
-## Read-only and wording-only: the dock uses it to warn before Configure
-## repoints a client that another editor's server may be serving (A3/A4).
-static func entry_endpoint_port(id: String) -> int:
+## What Configure would touch for this client, read-only, for the dock's
+## confirmation (A3/A4): `target` says where it writes, and `entries` lists
+## every existing godot-ai entry it rewrites or removes, as
+## `{"path", "where", "port", "removes"}` (`port` 0 when the entry names
+## none; `removes` when Configure deletes it rather than rewriting it).
+## `inspected` is false when the existing state could not be read, so a caller
+## must not take an empty `entries` to mean there is nothing to repoint.
+static func configure_preview(id: String, launch_context: Dictionary = {}) -> Dictionary:
+	var preview := {"target": "", "entries": [], "inspected": false}
 	var client := ClientRegistry.get_by_id(id)
 	if client == null:
-		return 0
-	if client.config_type == "cli":
-		if not client.has_json_fallback() or _scope_diverges_from_json_fallback(client):
-			return 0
-	elif client.config_type != "json":
-		return 0
-	var path := effective_authoritative_path(id)
-	if path.is_empty():
-		return 0
-	var read: Dictionary = JsonStrategy._read_file_text(path, true)
-	if not bool(read.get("ok", false)) or not (read.get("data") is Dictionary):
-		return 0
+		return preview
+	var context := launch_context
+	if context.is_empty() and client.command_shape != Client.CommandShape.NONE:
+		context = capture_launch_context()
+	preview["target"] = configure_target_summary(id, context)
+	var entries: Array[Dictionary] = []
+	var inspected := false
+	match client.config_type:
+		"json":
+			inspected = _preview_json_entries(client, context, entries)
+		"toml":
+			inspected = _preview_toml_entries(client, entries)
+		"yaml":
+			inspected = _preview_yaml_entries(client, entries)
+		"dsh":
+			inspected = _preview_dsh_entries(client, entries)
+		"cli":
+			inspected = _preview_cli_entries(client, context, entries)
+	preview["entries"] = entries
+	preview["inspected"] = inspected
+	return preview
+
+
+static func _preview_entry(path: String, where: String, port: int, removes: bool) -> Dictionary:
+	return {"path": path, "where": where, "port": port, "removes": removes}
+
+
+## Entries under the client's current and legacy server maps in one parsed
+## JSON document.
+static func _append_json_entries(
+	client: Client, data: Variant, path: String, removes: bool, entries: Array[Dictionary]
+) -> void:
+	if not (data is Dictionary):
+		return
+	var seen := {}
 	for key_path in [client.server_key_path, client.server_key_path_legacy]:
-		if key_path.is_empty():
+		if key_path.is_empty() or seen.has(str(key_path)):
 			continue
-		var servers: Variant = JsonStrategy._walk_path(read.data, key_path)
+		seen[str(key_path)] = true
+		var servers: Variant = JsonStrategy._walk_path(data, key_path)
 		if servers is Dictionary and (servers as Dictionary).get(SERVER_NAME) is Dictionary:
-			return port_from_launch_values(Client.entry_launch_values(servers[SERVER_NAME]))
-	return 0
+			var port := port_from_launch_values(Client.entry_launch_values(servers[SERVER_NAME]))
+			entries.append(_preview_entry(path, path, port, removes))
+
+
+static func _preview_json_entries(client: Client, context: Dictionary, entries: Array[Dictionary]) -> bool:
+	var roots := _project_roots_from_context(context)
+	if JsonStrategy._uses_merge_tiers(client):
+		var loaded: Dictionary = JsonStrategy._load_merge_tiers(client, true)
+		if not bool(loaded.get("ok", false)):
+			return false
+		## Configure rewrites the tier that holds the entry; a version-gated
+		## (layered) client also strips the other shape's entry from every
+		## other tier, so those files change too.
+		var target := JsonStrategy.authoritative_tier_path(client, SERVER_NAME, roots)
+		var gated := client.has_server_key_version_gate()
+		for tier in loaded.get("tiers", []):
+			var path := str(tier.get("path", ""))
+			if path == target:
+				_append_json_entries(client, tier.get("data", {}), path, false, entries)
+			elif gated:
+				_append_json_entries(client, tier.get("data", {}), path, true, entries)
+		return true
+	var path := effective_authoritative_path(client.id, context)
+	if path.is_empty():
+		return false
+	if not FileAccess.file_exists(path):
+		return true
+	var read: Dictionary = JsonStrategy._read_file_text(path, true)
+	if not bool(read.get("ok", false)):
+		return false
+	_append_json_entries(client, read.get("data", {}), path, false, entries)
+	return true
+
+
+static func _preview_toml_entries(client: Client, entries: Array[Dictionary]) -> bool:
+	var resolution := client.resolved_config_path_details()
+	var path := str(resolution.get("path", ""))
+	if not str(resolution.get("error", "")).is_empty() or path.is_empty():
+		return false
+	if not FileAccess.file_exists(path):
+		return true
+	var read: Dictionary = TomlStrategy._read_or_init(path)
+	if not bool(read.get("ok", false)):
+		return false
+	var lines: Array[String] = TomlStrategy._split_lines(String(read.get("data", "")))
+	var section: Dictionary = TomlStrategy._find_section(lines, TomlStrategy._all_headers(client))
+	if section.is_empty():
+		return true
+	var body := "\n".join(lines.slice(int(section["start"]), int(section["end"])))
+	entries.append(_preview_entry(path, path, port_from_launch_values(quoted_strings(body)), false))
+	return true
+
+
+static func _preview_yaml_entries(client: Client, entries: Array[Dictionary]) -> bool:
+	var resolution := client.resolved_config_path_details()
+	var path := str(resolution.get("path", ""))
+	if not str(resolution.get("error", "")).is_empty() or path.is_empty():
+		return false
+	if not FileAccess.file_exists(path):
+		return true
+	var read: Dictionary = YamlStrategy._read(path)
+	if not bool(read.get("ok", false)):
+		return false
+	var doc: Dictionary = YamlStrategy._scan_document(String(read.get("data", "")))
+	if doc.has("error"):
+		return false
+	var found: Dictionary = YamlStrategy._own_entry(doc, SERVER_NAME, YamlStrategy._owned_keys(client))
+	if found.has("error"):
+		return false
+	if bool(found.get("found", false)) and found.get("data") is Dictionary:
+		var port := port_from_launch_values(Client.entry_launch_values(found["data"]))
+		entries.append(_preview_entry(path, path, port, false))
+	return true
+
+
+static func _preview_dsh_entries(client: Client, entries: Array[Dictionary]) -> bool:
+	var resolution := client.resolved_config_path_details()
+	var path := str(resolution.get("path", ""))
+	if not str(resolution.get("error", "")).is_empty() or path.is_empty():
+		return false
+	if not FileAccess.file_exists(path):
+		return true
+	var read: Dictionary = DshStrategy._read(path)
+	if not bool(read.get("ok", false)):
+		return false
+	var text := String(read.get("data", ""))
+	if not DshStrategy._is_patch_sequence(text):
+		return text.strip_edges().is_empty()
+	var lines: PackedStringArray = DshStrategy._split_lines(text)
+	var block: Dictionary = DshStrategy._find_entry_block(lines, DshStrategy.entry_id(SERVER_NAME), true)
+	if block.is_empty():
+		return true
+	var config: Dictionary = DshStrategy._extract_config(lines, block)
+	entries.append(_preview_entry(path, path, port_from_launch_values(Client.entry_launch_values(config)), false))
+	return true
+
+
+## Claude Code (#872): with its CLI, Configure removes godot-ai from every
+## scope before adding it at the selected one, so the user file's top-level
+## entry (user scope), its per-project entry (local scope) and the working
+## directory's .mcp.json (project scope) are all touched. Without the CLI the
+## JSON fallback writes only the user file.
+static func _preview_cli_entries(client: Client, context: Dictionary, entries: Array[Dictionary]) -> bool:
+	var roots := _project_roots_from_context(context)
+	if roots.is_empty():
+		roots = capture_project_roots()
+	var cli_found := not CliStrategy.resolve_cli_path(client).is_empty()
+	return preview_cli_entries_for(client, roots, cli_found, McpSettings.client_scope(), entries)
+
+
+static func preview_cli_entries_for(
+	client: Client, roots: PackedStringArray, cli_found: bool, scope: String, entries: Array[Dictionary]
+) -> bool:
+	if not client.has_json_fallback():
+		return false
+	var user_path := client.resolved_config_path()
+	if user_path.is_empty():
+		return false
+	var user_data: Variant = {}
+	if FileAccess.file_exists(user_path):
+		var read: Dictionary = JsonStrategy._read_file_text(user_path, true)
+		if not bool(read.get("ok", false)):
+			return false
+		user_data = read.get("data", {})
+	var scoped := CliStrategy.uses_scope_token(client) and cli_found
+	var selected := scope if scoped else McpSettings.DEFAULT_CLIENT_SCOPE
+	var before := entries.size()
+	_append_json_entries(client, user_data, user_path, selected != "user", entries)
+	for index in range(before, entries.size()):
+		entries[index]["where"] = "%s (user scope)" % user_path
+	if not scoped:
+		return true
+	## The CLI resolves project and local scope against the editor's working
+	## directory; `capture_project_roots` puts that directory first.
+	var cwd := roots[0] if not roots.is_empty() else ""
+	if cwd.is_empty():
+		return true
+	var projects: Variant = user_data.get("projects") if user_data is Dictionary else null
+	if projects is Dictionary:
+		for key in projects:
+			if _same_dir(str(key), cwd):
+				var start := entries.size()
+				_append_json_entries(client, projects[key], user_path, selected != "local", entries)
+				for index in range(start, entries.size()):
+					entries[index]["where"] = "%s (local scope, %s)" % [user_path, cwd]
+	var project_file := cwd.path_join(".mcp.json")
+	if FileAccess.file_exists(project_file):
+		var project_read: Dictionary = JsonStrategy._read_file_text(project_file, true)
+		if not bool(project_read.get("ok", false)):
+			return false
+		var start := entries.size()
+		_append_json_entries(client, project_read.get("data", {}), project_file, selected != "project", entries)
+		for index in range(start, entries.size()):
+			entries[index]["where"] = "%s (project scope)" % project_file
+	return true
+
+
+static func _same_dir(left: String, right: String) -> bool:
+	var a := left.replace("\\", "/").simplify_path().trim_suffix("/")
+	var b := right.replace("\\", "/").simplify_path().trim_suffix("/")
+	return a.to_lower() == b.to_lower() if OS.get_name() == "Windows" else a == b
+
+
+## The string values written in a TOML body, in order, so its launch argv or
+## URL can be read without a full TOML parser.
+static func quoted_strings(text: String) -> PackedStringArray:
+	var values := PackedStringArray()
+	var pattern := RegEx.create_from_string("\"((?:[^\"\\\\]|\\\\.)*)\"|'([^']*)'")
+	for found in pattern.search_all(text):
+		var basic := found.get_string(1)
+		values.append(basic if not basic.is_empty() else found.get_string(2))
+	return values
 
 
 ## The HTTP port named by an attach launch (`--port N` / `--port=N`) or a URL
@@ -1470,28 +1668,42 @@ static func port_from_launch_values(values: PackedStringArray) -> int:
 
 ## Where Configure writes this client's entry, in words for a confirmation.
 ## Claude Code's CLI scope decides the file, so it is spelled out (A4).
-static func configure_target_summary(id: String) -> String:
+static func configure_target_summary(id: String, launch_context: Dictionary = {}) -> String:
 	var client := ClientRegistry.get_by_id(id)
 	if client == null:
 		return ""
 	if client.config_type == "cli" and CliStrategy.uses_scope_token(client):
-		var scope := McpSettings.client_scope()
-		var cli := String(client.cli_names[0]) if not client.cli_names.is_empty() else "the CLI"
-		match scope:
-			"project":
-				return "`%s mcp add --scope project`: .mcp.json in the folder Godot was started from (this project only)" % cli
-			"local":
-				return "`%s mcp add --scope local`: %s, this project only" % [cli, config_path(id)]
-			_:
-				return "`%s mcp add --scope user`: %s (every project you open in %s)" % [
-					cli, config_path(id), client.display_name,
-				]
-	var path := effective_authoritative_path(id)
+		return scoped_cli_target_summary(
+			client, McpSettings.client_scope(), not CliStrategy.resolve_cli_path(client).is_empty()
+		)
+	var path := effective_authoritative_path(id, launch_context)
 	if path.is_empty():
 		path = config_path(id)
 	if client.config_type == "cli":
 		return "the %s CLI" % client.display_name if path.is_empty() else path
 	return path
+
+
+## Where a `{scope}` CLI client's Configure writes. Without its CLI the file
+## fallback (`_dispatch_configure`) can only write user scope, whatever the
+## setting says, so the preview names that instead.
+static func scoped_cli_target_summary(client: Client, scope: String, cli_found: bool) -> String:
+	var path := client.resolved_config_path()
+	var cli := String(client.cli_names[0]) if not client.cli_names.is_empty() else "the CLI"
+	if client.has_json_fallback() and not cli_found:
+		var fallback := "%s (user scope, written directly because the `%s` CLI wasn't found" % [path, cli]
+		if scope != McpSettings.DEFAULT_CLIENT_SCOPE:
+			fallback += "; your %s-scope setting cannot be honoured without it" % scope
+		return fallback + ")"
+	match scope:
+		"project":
+			return "`%s mcp add --scope project`: .mcp.json in the folder Godot was started from (this project only)" % cli
+		"local":
+			return "`%s mcp add --scope local`: %s, this project only" % [cli, path]
+		_:
+			return "`%s mcp add --scope user`: %s (every project you open in %s)" % [
+				cli, path, client.display_name,
+			]
 
 
 static func config_path(id: String) -> String:
