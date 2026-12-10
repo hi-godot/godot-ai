@@ -51,6 +51,9 @@ const SUGGEST_PORT_MAX_PROBES := 64
 const SETTING_WS_PORT := "godot_ai/ws_port"
 const SETTING_V4_ENDPOINT_PORTS := "godot_ai/v4_endpoint_ports"
 const SETTING_AUTO_REPAIR := "godot_ai/auto_reconfigure_clients"
+## Settings no version reads any more. `mcp_logging` was the MCP log's own
+## switch; Developer mode controls the log now.
+const _RETIRED_SETTINGS: Array[String] = ["godot_ai/mcp_logging"]
 const SETTING_STARTUP_TRACE := "godot_ai/log_startup_timing"
 const SETTING_KEEP_SERVER_ON_EXIT := "godot_ai/keep_server_on_exit"
 ## External cwd the user can set when an MCP client (Pi, code-server, …) reads
@@ -218,6 +221,10 @@ static func ensure_settings_registered() -> void:
 	_register_string_setting(es, McpSettings.SETTING_ALLOW_HOSTS, "")
 	_register_client_scope_setting(es)
 	_register_string_setting(es, SETTING_EXTERNAL_CLIENT_CWD, "")
+	## Godot keeps saving a setting until it is erased, even after nothing reads it.
+	for key in _RETIRED_SETTINGS:
+		if es.has_setting(key):
+			es.erase(key)
 
 
 static func _register_port_setting(es: EditorSettings, key: String, default_port: int) -> void:

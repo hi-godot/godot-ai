@@ -16,9 +16,9 @@ const SETTING_TELEMETRY_ENABLED := "godot_ai/telemetry_enabled"
 ## Comma-separated CIDRs / bare IPs passed to the server as `--allow-host`
 ## at spawn time (#507, server core #421). Empty means loopback-only.
 const SETTING_ALLOW_HOSTS := "godot_ai/allow_remote_hosts"
-## Whether MCP log lines echo to the Godot console (dock "Log" toggle).
-## The dock's ring-buffer log panel keeps recording regardless.
-const SETTING_MCP_LOGGING := "godot_ai/mcp_logging"
+## Developer mode (dock toggle). It also decides MCP request logging: the
+## dock's log panel and the per-request lines in the Godot console.
+const SETTING_DEV_MODE := "godot_ai/dev_mode"
 ## Which scope CLI-configured clients register the server in. Claude Code's
 ## `--scope user` writes the global block of ~/.claude.json, which that client
 ## loads in EVERY workspace — so the server gets spawned in unrelated,
@@ -117,19 +117,12 @@ static func telemetry_enabled() -> bool:
 	return true
 
 
-## Returns whether MCP log lines should echo to the Godot console. Read at
-## plugin startup (to apply the persisted choice to the log buffer and
-## dispatcher) and by the dock's LogViewer toggle for its initial state.
-## Defaults to true when the user has never touched the toggle.
+## Whether each MCP request is logged ([recv]/[send]). Follows Developer
+## mode, so a normal user's Output panel shows only lifecycle lines (#626)
+## and the log panel needs no switch of its own. Read at plugin startup to
+## set the dispatcher; the dock re-applies it on each toggle.
 static func mcp_logging_enabled() -> bool:
 	var es := EditorInterface.get_editor_settings()
-	if es != null and es.has_setting(SETTING_MCP_LOGGING):
-		return bool(es.get_setting(SETTING_MCP_LOGGING))
-	return true
-
-
-## Persist the dock "Log" toggle so the choice survives editor restarts (#626).
-static func set_mcp_logging_enabled(enabled: bool) -> void:
-	var es := EditorInterface.get_editor_settings()
-	if es != null:
-		es.set_setting(SETTING_MCP_LOGGING, enabled)
+	if es != null and es.has_setting(SETTING_DEV_MODE):
+		return bool(es.get_setting(SETTING_DEV_MODE))
+	return false
