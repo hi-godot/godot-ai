@@ -127,20 +127,29 @@ var _replace_confirm: ConfirmationDialog
 ## next presentation when that changed before the user chose.
 var _replace_confirm_target := ""
 var _replace_confirm_note := ""
+## The server the user chose to replace, handed to the lifecycle with the
+## intent so it can refuse a different one that took the port meanwhile.
+var _confirmed_replacement := {}
 var _port_picker_requested := false
-## Who holds the contested port, for the confirmation only. Never authority:
-## replacement stays bound to the lifecycle's authenticated instance.
-var port_pid_lookup: Callable = Callable(PortResolver, "find_all_pids_on_port")
 ## Configure acts at once on its row. Only an entry on another machine or one
 ## that could not be read asks first, in one sentence. Lookups are injectable
 ## for tests.
 var _configure_confirm: ConfirmationDialog
 var _configure_confirm_client := ""
+## What the open question was about, so a confirm on an entry that changed
+## meanwhile asks again instead of acting on the old answer.
+var _configure_confirm_signature := ""
+var _reconfigure_skip_notice: AcceptDialog
+## Reconfigure waits for a fresh status sweep, so its listener results are
+## minutes newer than the last periodic one, not as old as the window.
+var _reconfigure_after_sweep := false
+## The launch context Configure compares with; tests pin it.
+var launch_context_lookup: Callable
 var client_preview_lookup: Callable = Callable(ClientConfigurator, "configure_preview")
-## `{port: bool}` for the other local ports a plan's entries name. Unset, the
-## plan reads what the last status sweep observed on its worker thread
-## (`_ports_seen_live`), so a click never waits on a listener check and a
-## row's label and its action agree. Tests replace it.
+## `{port: bool | PortOccupancy}` for the other local ports a plan's entries
+## name. Unset, the plan reads what the last status sweep observed on its
+## worker thread (`_ports_seen`), so a click never waits on a listener check
+## and a row's label and its action agree. Tests replace it.
 var endpoint_ports_in_use: Callable
 var _update_candidate_version := ""
 var _repair_toggle: CheckButton
@@ -1498,11 +1507,13 @@ func _present_replace_confirm() -> void:
 	var port := int(_lifecycle_snapshot.get("conflict_port", 0))
 	if port <= 0:
 		port = ClientConfigurator.http_port()
+	## Who holds the contested port, as the lifecycle's probe saw it on its
+	## worker: wording only, never authority, and never a lookup on this
+	## thread. Replacement stays bound to the authenticated instance.
 	var pids: Array = []
-	if port_pid_lookup.is_valid():
-		var found: Variant = port_pid_lookup.call(port)
-		if found is Array:
-			pids = found
+	var seen: Variant = _lifecycle_snapshot.get("conflict_pids", [])
+	if seen is Array:
+		pids = seen
 	dialog.dialog_text = replace_confirm_text(
 		_lifecycle_snapshot, ClientConfigurator.get_plugin_version(), port, pids
 	)
@@ -1581,7 +1592,19 @@ func _on_replace_confirm_action(action: StringName) -> void:
 		return
 	if _replace_confirm != null:
 		_replace_confirm.hide()
+	_confirmed_replacement = {
+		"instance_id": str(_lifecycle_snapshot.get("conflict_instance_id", "")),
+		"version": str(_lifecycle_snapshot.get("conflict_version", "")),
+		"port": int(_lifecycle_snapshot.get("conflict_port", 0)),
+	}
 	_begin_stale_server_restart()
+
+
+## The confirmed server for one replacement intent; spent once.
+func take_confirmed_replacement() -> Dictionary:
+	var confirmed := _confirmed_replacement
+	_confirmed_replacement = {}
+	return confirmed
 
 
 static func _replace_target_identity(snapshot: Dictionary) -> String:
@@ -1994,7 +2017,7 @@ func _on_client_action_button_pressed(client_id: String, action: String) -> void
 		if not plan.is_empty():
 			var question := configure_question(plan[0])
 			if not question.is_empty():
-				_present_configure_confirm(client_id, question)
+				_present_configure_confirm(client_id, question, plan[0])
 				return
 		_on_configure_client(client_id)
 		return
@@ -2009,7 +2032,9 @@ func _on_client_action_button_pressed(client_id: String, action: String) -> void
 func configure_plan(client_ids: Array) -> Array[Dictionary]:
 	## The worker writes the port from this same captured context (the
 	## activation policy), which can differ from a just-edited EditorSetting.
-	var context := ClientConfigurator.capture_launch_context()
+	var context: Dictionary = (
+		launch_context_lookup.call() if launch_context_lookup.is_valid() else ClientConfigurator.capture_launch_context()
+	)
 	var our_port := int(context.get("http_port", ClientConfigurator.http_port()))
 	## Finding 5: while another server holds this editor's port, an entry
 	## that already names it reaches that server, not this editor.
@@ -2028,7 +2053,7 @@ func configure_plan(client_ids: Array) -> Array[Dictionary]:
 			var port := int(entry.get("port", 0))
 			if port > 0 and port != our_port and not foreign_ports.has(port):
 				foreign_ports.append(port)
-	var ports_lookup: Callable = endpoint_ports_in_use if endpoint_ports_in_use.is_valid() else _ports_seen_live
+	var ports_lookup: Callable = endpoint_ports_in_use if endpoint_ports_in_use.is_valid() else _ports_seen
 	var in_use: Dictionary = ports_lookup.call(foreign_ports) if not foreign_ports.is_empty() else {}
 	var plan: Array[Dictionary] = []
 	for raw_id in client_ids:
@@ -2041,6 +2066,7 @@ func configure_plan(client_ids: Array) -> Array[Dictionary]:
 		var unknown_endpoint := false
 		var remote := false
 		var held_elsewhere := false
+		var unchecked := false
 		for raw_entry in preview.get("entries", []):
 			var entry: Dictionary = (raw_entry as Dictionary).duplicate()
 			var port := int(entry.get("port", 0))
@@ -2050,7 +2076,16 @@ func configure_plan(client_ids: Array) -> Array[Dictionary]:
 			entry["unknown"] = not bool(entry.get("known", true))
 			entry["remote"] = not host.is_empty()
 			var foreign := host.is_empty() and port > 0 and port != our_port
-			entry["elsewhere"] = foreign and bool(in_use.get(port, false))
+			## A bool is a plain answer; a PortOccupancy can also say the check
+			## failed, and an entry whose port could not be checked is moved
+			## only from its own row, never by the bulk Reconfigure.
+			var seen: Variant = in_use.get(port, false)
+			var occupied: bool = (
+				int(seen) == PortResolver.PortOccupancy.OCCUPIED if seen is int else bool(seen)
+			)
+			entry["unchecked"] = foreign and seen is int and int(seen) == PortResolver.PortOccupancy.UNKNOWN
+			entry["elsewhere"] = foreign and occupied
+			unchecked = unchecked or bool(entry["unchecked"])
 			entry["held_elsewhere"] = (
 				port_held_elsewhere and host.is_empty() and port == our_port and not bool(entry["unknown"])
 			)
@@ -2077,6 +2112,7 @@ func configure_plan(client_ids: Array) -> Array[Dictionary]:
 			"unknown_endpoint": unknown_endpoint,
 			"remote": remote,
 			"held_elsewhere": held_elsewhere,
+			"unchecked": unchecked,
 			"our_port": our_port,
 			"entries": entries,
 		})
@@ -2085,23 +2121,25 @@ func configure_plan(client_ids: Array) -> Array[Dictionary]:
 
 ## Entries Reconfigure on the banner moves without asking: nothing on another
 ## machine, nothing unreadable, and nothing another running editor uses.
-## What the last status sweep saw listening on `ports`. A port it did not
-## check (the entry changed since) reads as in use: Reconfigure then leaves
-## that client for its row, and the next sweep settles it.
-func _ports_seen_live(ports: Array) -> Dictionary:
+## What the last status sweep saw on `ports`, as PortOccupancy. A port it did
+## not check (the entry changed since) is UNKNOWN: Reconfigure leaves that
+## client for its row, and the next sweep settles it.
+func _ports_seen(ports: Array) -> Dictionary:
 	var seen := {}
 	for row in _client_rows.values():
 		var live: Dictionary = (row as Dictionary).get("live_ports", {})
 		for port in live:
-			seen[int(port)] = bool(live[port]) or bool(seen.get(int(port), false))
+			var value := int(live[port])
+			if not seen.has(int(port)) or value == PortResolver.PortOccupancy.OCCUPIED:
+				seen[int(port)] = value
 	var result := {}
 	for raw in ports:
-		result[int(raw)] = bool(seen.get(int(raw), true))
+		result[int(raw)] = int(seen.get(int(raw), PortResolver.PortOccupancy.UNKNOWN))
 	return result
 
 
 static func _plan_item_default_on(item: Dictionary) -> bool:
-	for key in ["elsewhere", "unreadable", "unknown_endpoint", "remote", "held_elsewhere"]:
+	for key in ["elsewhere", "unreadable", "unknown_endpoint", "remote", "held_elsewhere", "unchecked"]:
 		if bool(item.get(key, false)):
 			return false
 	return true
@@ -2132,7 +2170,7 @@ static func configure_question(item: Dictionary) -> Dictionary:
 	return {}
 
 
-func _present_configure_confirm(client_id: String, question: Dictionary) -> void:
+func _present_configure_confirm(client_id: String, question: Dictionary, item: Dictionary = {}) -> void:
 	if _configure_confirm == null:
 		_configure_confirm = ConfirmationDialog.new()
 		_configure_confirm.dialog_autowrap = true
@@ -2140,6 +2178,7 @@ func _present_configure_confirm(client_id: String, question: Dictionary) -> void
 		_configure_confirm.confirmed.connect(_on_configure_confirmed)
 		add_child(_configure_confirm)
 	_configure_confirm_client = client_id
+	_configure_confirm_signature = _plan_item_signature(item)
 	_configure_confirm.title = "Configure %s" % ClientConfigurator.client_display_name(client_id)
 	_configure_confirm.dialog_text = str(question.get("text", ""))
 	_configure_confirm.ok_button_text = str(question.get("ok", "Configure"))
@@ -2148,11 +2187,32 @@ func _present_configure_confirm(client_id: String, question: Dictionary) -> void
 
 
 ## An answer is spent once: a second confirm without a new question is a no-op.
+## The entry is read again first: if it changed while the question was open
+## (another editor configured it), a new question replaces the old answer.
 func _on_configure_confirmed() -> void:
 	var client_id := _configure_confirm_client
 	_configure_confirm_client = ""
-	if not client_id.is_empty():
-		_on_configure_client(client_id)
+	if client_id.is_empty():
+		return
+	var plan := configure_plan([client_id])
+	if not plan.is_empty() and _plan_item_signature(plan[0]) != _configure_confirm_signature:
+		var question := configure_question(plan[0])
+		if not question.is_empty():
+			_present_configure_confirm(client_id, question, plan[0])
+			return
+	_on_configure_client(client_id)
+
+
+## What a question was about: each entry's file, endpoint and role, and
+## whether the file could be read at all.
+static func _plan_item_signature(item: Dictionary) -> String:
+	var parts := [bool(item.get("unreadable", false))]
+	for entry in item.get("entries", []):
+		parts.append([
+			str(entry.get("path", "")), int(entry.get("port", 0)), str(entry.get("host", "")),
+			bool(entry.get("known", true)), bool(entry.get("removes", false)),
+		])
+	return JSON.stringify(parts)
 
 
 ## Emit a value intent; plugin.gd routes it to the plugin-lifetime job owner.
@@ -3041,6 +3101,7 @@ func _request_client_status_refresh(force: bool = false) -> bool:
 
 func present_client_status_refresh_results(results: Dictionary) -> void:
 	if _server_blocks_client_health():
+		_finish_pending_reconfigure()
 		return
 	var busy := _busy_client_actions()
 	for client_id in results:
@@ -3057,6 +3118,7 @@ func present_client_status_refresh_results(results: Dictionary) -> void:
 		if _client_rows.has(String(client_id)):
 			_client_rows[String(client_id)]["live_ports"] = result.get("live_ports", {})
 	_refresh_clients_summary()
+	_finish_pending_reconfigure()
 
 
 ## The row's detail text: the probe's own message, else the env overrides of
@@ -3132,15 +3194,44 @@ func _refresh_elsewhere_line(elsewhere_ids: Array[String]) -> void:
 	_elsewhere_label.text = "%s %s set up for %s (port%s %s)." % [
 		who,
 		"is" if names.size() == 1 else "are",
-		"another running editor" if ports.size() == 1 else "other running editors",
+		"another running server" if ports.size() == 1 else "other running servers",
 		"" if ports.size() == 1 else "s",
 		", ".join(port_texts),
 	]
-	_elsewhere_label.tooltip_text = ", ".join(names) + ". In Clients & Tools, Use With This Editor moves a client here."
+	_elsewhere_label.tooltip_text = (
+		", ".join(names) + ". Most likely another Godot editor's server."
+		+ " In Clients & Tools, Use With This Editor moves a client here."
+	)
 	_elsewhere_label.visible = true
 
 
+## Reconfigure first asks for a fresh status sweep: its listener check runs
+## on the worker, so the bulk write never relies on an old observation of a
+## port another editor may have taken since. It acts when the sweep reports.
 func _on_reconfigure_mismatched() -> void:
+	if _reconfigure_after_sweep:
+		return
+	if _request_client_status_refresh(true):
+		_reconfigure_after_sweep = true
+		if _drift_btn != null:
+			_drift_btn.disabled = true
+			_drift_btn.text = "Checking…"
+		return
+	_reconfigure_mismatched_now()
+
+
+func _finish_pending_reconfigure() -> void:
+	if not _reconfigure_after_sweep:
+		return
+	_reconfigure_after_sweep = false
+	if _drift_btn != null:
+		_drift_btn.disabled = false
+		var count := _last_mismatched_ids.size()
+		_drift_btn.text = "Reconfigure" if count == 1 else "Reconfigure %d clients" % count
+	_reconfigure_mismatched_now()
+
+
+func _reconfigure_mismatched_now() -> void:
 	## Re-Configure every client whose URL is currently stale. Iterates the
 	## cached list from the most recent sweep instead of re-running
 	## `check_status` per row (saves ~18 filesystem reads per click). The
@@ -3158,16 +3249,60 @@ func _on_reconfigure_mismatched() -> void:
 	## this list; one on another machine or unreadable asks its question.
 	var question_for := ""
 	var question := {}
+	var question_item := {}
+	var skipped := PackedStringArray()
 	for item in configure_plan(ids):
 		if _plan_item_default_on(item):
 			_on_configure_client(str(item.id))
+			continue
+		var asked := configure_question(item)
+		if asked.is_empty():
+			skipped.append(reconfigure_skip_reason(item))
 		elif question.is_empty():
-			question = configure_question(item)
+			question = asked
 			question_for = str(item.id)
+			question_item = item
 	_refresh_clients_summary()
 	_refresh_all_client_statuses()
 	if not question.is_empty():
-		_present_configure_confirm(question_for, question)
+		_present_configure_confirm(question_for, question, question_item)
+	elif not skipped.is_empty():
+		_present_reconfigure_skip_notice("\n\n".join(skipped))
+
+
+## Why the bulk Reconfigure left a client alone and what moves it, so the
+## button never appears to do nothing.
+static func reconfigure_skip_reason(item: Dictionary) -> String:
+	var client_name := str(item.get("name", ""))
+	var port := int(item.get("current_port", 0))
+	if bool(item.get("held_elsewhere", false)):
+		return (
+			"%s wasn't changed: another server holds this editor's port. Fix that first"
+			+ " (Replace Server… or another port), then Reconfigure."
+		) % client_name
+	if bool(item.get("elsewhere", false)):
+		return (
+			"%s wasn't changed: another server is running on port %d, most likely another"
+			+ " Godot editor. Use With This Editor on its row moves it here."
+		) % [client_name, port]
+	if bool(item.get("unchecked", false)):
+		return (
+			"%s wasn't changed: Godot AI couldn't check whether port %d is in use."
+			+ " Reconfigure on its row moves it here."
+		) % [client_name, port]
+	return "%s wasn't changed. Use the button on its row." % client_name
+
+
+func _present_reconfigure_skip_notice(text: String) -> void:
+	if _reconfigure_skip_notice == null:
+		_reconfigure_skip_notice = AcceptDialog.new()
+		_reconfigure_skip_notice.title = "Reconfigure"
+		_reconfigure_skip_notice.dialog_autowrap = true
+		_reconfigure_skip_notice.min_size = Vector2i(460, 0)
+		add_child(_reconfigure_skip_notice)
+	_reconfigure_skip_notice.dialog_text = text
+	if is_inside_tree():
+		_reconfigure_skip_notice.popup_centered()
 
 
 func _apply_row_status(
@@ -3188,6 +3323,9 @@ func _apply_row_status(
 	var name_label: Label = row["name_label"]
 	var base_name := ClientConfigurator.client_display_name(client_id)
 	_refresh_client_config_file_buttons(client_id)
+	## Only the elsewhere state explains itself on the dot; any other status
+	## must not keep that text.
+	dot.tooltip_text = ""
 	match status:
 		Client.Status.CONFIGURED:
 			dot.color = Color.GREEN
@@ -3209,10 +3347,14 @@ func _apply_row_status(
 			name_label.text = base_name if installed else "%s  (not detected)" % base_name
 		Client.Status.CONFIGURED_MISMATCH when elsewhere_port > 0:
 			dot.color = COLOR_MUTED
-			dot.tooltip_text = "Set up for another running editor (port %d)" % elsewhere_port
+			## A listener on the port proves a server, not which one: most
+			## likely another Godot editor, so the button still says so.
+			dot.tooltip_text = (
+				"Set up for another server running on port %d, most likely another Godot editor" % elsewhere_port
+			)
 			configure_btn.text = "Use With This Editor"
 			remove_btn.visible = true
-			name_label.text = "%s — in use by another editor (port %d)" % [base_name, elsewhere_port]
+			name_label.text = "%s — uses another server (port %d)" % [base_name, elsewhere_port]
 		Client.Status.CONFIGURED_MISMATCH:
 			## Amber matches the dock-level drift banner so a glance at the
 			## row + the banner read as the same condition.

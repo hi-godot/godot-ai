@@ -627,9 +627,20 @@ func test_failed_update_ends_the_finishing_window() -> void:
 	assert_eq(_dock._status_label.text, "Connection blocked")
 
 
+## The plan fixtures pin this editor's port, so their other-editor ports
+## (47999, 47998) never collide with whatever port the test editor runs on.
+const FIXTURE_OUR_PORT := 18642
+
+
+func _pin_fixture_port(dock: _ClientActionRecordingDock) -> void:
+	dock.launch_context_lookup = func() -> Dictionary:
+		return {"http_port": FIXTURE_OUR_PORT}
+
+
 func _plan_fixture_dock(port_checks: Array = []) -> _ClientActionRecordingDock:
-	var our_port := int(McpClientConfigurator.capture_launch_context().get("http_port", 0))
+	var our_port := FIXTURE_OUR_PORT
 	var dock := _ClientActionRecordingDock.new()
+	_pin_fixture_port(dock)
 	var ports := {"claude_code": 47999, "cursor": our_port, "codex": 0, "gemini_cli": 47998}
 	dock.client_preview_lookup = func(id: String, _context: Dictionary) -> Dictionary:
 		var port := int(ports.get(id, 0))
@@ -648,6 +659,7 @@ func _plan_fixture_dock(port_checks: Array = []) -> _ClientActionRecordingDock:
 
 func _preview_stub_dock(previews: Dictionary) -> _ClientActionRecordingDock:
 	var dock := _ClientActionRecordingDock.new()
+	_pin_fixture_port(dock)
 	dock.client_preview_lookup = func(id: String, _context: Dictionary) -> Dictionary:
 		return previews.get(id, {"target": "file-for-" + id, "entries": [], "inspected": true})
 	dock.endpoint_ports_in_use = func(checked: Array) -> Dictionary:
@@ -693,15 +705,21 @@ func test_plan_reads_the_sweeps_listeners_instead_of_checking_again() -> void:
 	## observes listeners on its worker; Configure and Reconfigure read that.
 	var dock := _plan_fixture_dock()
 	dock.endpoint_ports_in_use = Callable()
-	dock._client_rows["claude_code"] = {"live_ports": {47999: true}}
-	dock._client_rows["gemini_cli"] = {"live_ports": {47998: false}}
+	dock._client_rows["claude_code"] = {"live_ports": {47999: McpPortResolver.PortOccupancy.OCCUPIED}}
+	dock._client_rows["gemini_cli"] = {"live_ports": {47998: McpPortResolver.PortOccupancy.FREE}}
 	var plan := dock.configure_plan(["claude_code", "gemini_cli"])
 	dock._client_rows["gemini_cli"] = {}
 	var unseen := dock.configure_plan(["gemini_cli"])
+	dock._client_rows["gemini_cli"] = {"live_ports": {47998: McpPortResolver.PortOccupancy.UNKNOWN}}
+	var failed := dock.configure_plan(["gemini_cli"])
 	dock.free()
 	assert_true(plan[0].elsewhere, "the sweep saw 47999 listening")
-	assert_false(plan[1].elsewhere, "the sweep saw nothing on 47998")
-	assert_true(unseen[0].elsewhere, "a port the sweep did not check is left alone until it does")
+	assert_false(plan[1].elsewhere or plan[1].unchecked, "the sweep saw nothing on 47998")
+	assert_true(unseen[0].unchecked and not unseen[0].elsewhere,
+		"a port the sweep did not check is unknown, not another editor's")
+	assert_true(failed[0].unchecked and not failed[0].elsewhere,
+		"CodeRabbit #1370: a failed listener check is unknown, not free")
+	assert_false(McpDockScript._plan_item_default_on(failed[0]), "Reconfigure leaves it for its row")
 
 
 func test_sweep_lists_every_other_local_port_an_entry_names() -> void:
@@ -718,12 +736,23 @@ func test_reconfigure_mismatched_leaves_another_editors_client_alone() -> void:
 	for id in ["claude_code", "gemini_cli"]:
 		dock._client_rows[id] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
 	dock._last_mismatched_ids = ["claude_code", "gemini_cli"] as Array[String]
+	var sweeps: Array = []
+	dock.client_status_refresh_requested.connect(func(ids, force): sweeps.append(force))
 	dock._on_reconfigure_mismatched()
+	var before := dock.configured_ids.duplicate()
+	dock._on_reconfigure_mismatched()
+	var sweeps_before_write := sweeps.duplicate()
+	dock._finish_pending_reconfigure()
 	var configured := dock.configured_ids.duplicate()
 	var asked := dock._configure_confirm != null and not dock._configure_confirm_client.is_empty()
+	var notice := dock._reconfigure_skip_notice.dialog_text if dock._reconfigure_skip_notice != null else ""
 	dock.free()
+	assert_eq(sweeps_before_write, [true], "CodeRabbit #1370: one fresh sweep before the write, not one per click")
+	assert_eq(before.size(), 0, "nothing is written before that sweep reports")
 	assert_eq(configured, ["gemini_cli"] as Array[String])
 	assert_false(asked, "another editor's client is left as it is, not asked about")
+	assert_contains(notice, "Claude Code wasn't changed", "CodeRabbit #1370: the skipped client is explained")
+	assert_contains(notice, "Use With This Editor")
 
 
 func test_use_with_this_editor_moves_the_client_at_once() -> void:
@@ -735,6 +764,30 @@ func test_use_with_this_editor_moves_the_client_at_once() -> void:
 	var configured := dock.configured_ids.duplicate()
 	dock.free()
 	assert_eq(configured, ["claude_code"] as Array[String])
+
+
+func test_confirm_reads_the_entry_again_before_it_acts() -> void:
+	## CodeRabbit #1370: if the entry changes while the question is open
+	## (another editor configured it meanwhile), the old answer is not used.
+	var previews := {"cursor": {"target": "t", "inspected": true, "entries": [
+		{"path": "c", "where": "c", "port": 0, "host": "", "known": false, "removes": false},
+	]}}
+	var dock := _preview_stub_dock(previews)
+	dock._client_rows["cursor"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
+	dock._on_client_action_button_pressed("cursor", "configure")
+	assert_contains(dock._configure_confirm.dialog_text, "doesn't say which server")
+	previews["cursor"] = {"target": "t", "inspected": true, "entries": [
+		{"path": "c", "where": "c", "port": 8000, "host": "192.168.1.5", "known": true, "removes": false},
+	]}
+	dock._configure_confirm.confirmed.emit()
+	var changed := dock.configured_ids.duplicate()
+	var asked_again := dock._configure_confirm.dialog_text
+	dock._configure_confirm.confirmed.emit()
+	var configured := dock.configured_ids.duplicate()
+	dock.free()
+	assert_eq(changed.size(), 0, "a changed entry is asked about again")
+	assert_contains(asked_again, "another machine")
+	assert_eq(configured, ["cursor"] as Array[String], "an answer to the current entry acts")
 
 
 func test_an_entry_that_could_not_be_read_asks_before_it_is_replaced() -> void:
@@ -769,7 +822,7 @@ func test_an_entry_that_could_not_be_read_asks_before_it_is_replaced() -> void:
 func test_entries_on_another_machine_or_with_no_endpoint_ask_first() -> void:
 	## CodeRabbit #1370: a LAN URL on this editor's port is another server;
 	## an entry that names no endpoint may still reach one.
-	var our_port := int(McpClientConfigurator.capture_launch_context().get("http_port", 0))
+	var our_port := FIXTURE_OUR_PORT
 	var dock := _preview_stub_dock({
 		"vscode": {"target": "t", "inspected": true, "entries": [
 			{"path": "v", "where": "v", "port": our_port, "host": "192.168.1.5", "known": true, "removes": false},
@@ -800,7 +853,7 @@ func test_entries_on_another_machine_or_with_no_endpoint_ask_first() -> void:
 func test_configure_with_a_removal_elsewhere_acts_at_once() -> void:
 	## Claude Code's Configure also removes godot-ai from its other scopes.
 	## That happens on the click, without a preview.
-	var our_port := int(McpClientConfigurator.capture_launch_context().get("http_port", 0))
+	var our_port := FIXTURE_OUR_PORT
 	var dock := _preview_stub_dock({"claude_code": {
 		"target": "user file",
 		"inspected": true,
@@ -826,10 +879,14 @@ func test_another_editors_client_is_shown_apart_and_not_as_drift() -> void:
 	_dock._refresh_clients_summary()
 	var row: Dictionary = _dock._client_rows["cursor"]
 	assert_eq((row["configure_btn"] as Button).text, "Use With This Editor")
-	assert_contains((row["name_label"] as Label).text, "in use by another editor (port 47999)")
+	assert_contains((row["name_label"] as Label).text, "uses another server (port 47999)")
 	assert_eq(_dock._last_mismatched_ids, ["claude_desktop"] as Array[String], "only the stale client is offered")
+	var dot: ColorRect = row["dot"]
+	assert_contains(dot.tooltip_text, "port 47999")
+	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED)
+	assert_eq(dot.tooltip_text, "", "CodeRabbit #1370: the other-editor tooltip leaves with that status")
 	assert_true(_dock._elsewhere_label.visible)
-	assert_eq(_dock._elsewhere_label.text, "%s is set up for another running editor (port 47999)."
+	assert_eq(_dock._elsewhere_label.text, "%s is set up for another running server (port 47999)."
 		% McpClientConfigurator.client_display_name("cursor"))
 	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED)
 	_dock._refresh_clients_summary()
@@ -877,6 +934,13 @@ func test_endpoint_reading_matches_what_actually_runs() -> void:
 	assert_eq(read.call(["godot-ai", "attach", "--port", "8000", "--port=47999"]).port, 47999)
 	assert_false(bool(read.call(["godot-ai", "attach", "--port", "8000", "--port", "x"]).known),
 		"a last value the bridge would reject is unknown")
+	assert_false(bool(read.call(["godot-ai", "attach", "--port", "x", "--port", "8000"]).known),
+		"CodeRabbit #1370: any value the bridge would reject stops it, not only the last")
+	## argparse accepts any unambiguous prefix of --port.
+	assert_eq(read.call(["godot-ai", "attach", "--po", "47999"]).port, 47999)
+	assert_eq(read.call(["godot-ai", "attach", "--p=47999"]).port, 47999)
+	assert_eq(read.call(["godot-ai", "attach", "--port", "8000", "--por", "47999"]).port, 47999)
+	assert_eq(read.call(["godot-ai", "attach", "--ws-port", "9600"]).port, 8000, "--ws-port is not --port")
 	## Userinfo is not the host.
 	var userinfo: Dictionary = read.call(["http://127.0.0.1:secret@remote.example/mcp"])
 	assert_eq(userinfo.host, "remote.example")
@@ -1022,6 +1086,7 @@ func test_plan_compares_with_the_port_configure_will_write() -> void:
 			{"path": "z", "where": "z", "port": written_port, "host": "", "known": true, "removes": false},
 		]},
 	})
+	dock.launch_context_lookup = Callable()
 	var plan := dock.configure_plan(["cursor", "zed"])
 	dock.free()
 	McpClientConfigurator.capture_launch_context(saved)
@@ -1036,7 +1101,6 @@ class _ReplaceRecordingDock extends McpDockScript:
 
 	func _init() -> void:
 		lifecycle_action_requested.connect(func(action) -> void: actions.append(action))
-		port_pid_lookup = func(_port: int) -> Array: return []
 
 
 func test_stop_and_replace_acts_only_on_the_server_it_named() -> void:
@@ -1212,6 +1276,18 @@ func test_codex_toml_entry_port_is_read_for_the_preview() -> void:
 	OS.set_environment("CODEX_HOME", previous)
 	assert_true(preview.inspected)
 	assert_eq(preview.entries.size(), 0, "no godot-ai section: nothing to repoint, and that is known")
+
+
+func test_a_godot_ai_value_that_is_not_an_object_is_an_unknown_entry() -> void:
+	## CodeRabbit #1370: Configure replaces whatever sits under the godot-ai
+	## key, so a string or list there is an entry to ask about, not "none".
+	var client := McpClient.new()
+	client.server_key_path = PackedStringArray(["mcpServers"])
+	var entries: Array[Dictionary] = []
+	McpClientConfigurator._append_json_entries(client, {"mcpServers": {"godot-ai": "uvx godot-ai"}}, "f", false, entries)
+	McpClientConfigurator._append_json_entries(client, {"mcpServers": {"other": {}}}, "g", false, entries)
+	assert_eq(entries.size(), 1, "only the godot-ai key is an entry")
+	assert_false(bool(entries[0].known), "its endpoint is unknown")
 
 
 func test_layered_client_preview_lists_every_file_it_changes() -> void:
@@ -1943,14 +2019,13 @@ func test_restart_on_unowned_server_asks_before_replacing() -> void:
 	## dispatches on one click. It names the occupant and defaults to the
 	## choice that leaves that server running.
 	var recorder := _IntentRecorder.new()
-	var original_lookup: Callable = _dock.port_pid_lookup
 	_dock.lifecycle_action_requested.connect(recorder.on_lifecycle_action)
-	_dock.port_pid_lookup = func(_port: int) -> Array: return [4242]
 	_dock.present_lifecycle_snapshot({
 		"state": McpServerState.INCOMPATIBLE,
 		"can_recover_incompatible": true,
 		"conflict_port": 8000,
 		"conflict_version": "4.4.2",
+		"conflict_pids": [4242],
 		"conflict_owner_type": "plugin",
 		"conflict_instance_id": "0123456789abcdef0123456789abcdef",
 	})
@@ -1970,19 +2045,20 @@ func test_restart_on_unowned_server_asks_before_replacing() -> void:
 	assert_eq(recorder.recover_calls, 0, "Cancel replaces nothing")
 	dialog.custom_action.emit(&"replace")
 	assert_eq(recorder.recover_calls, 1, "only the explicit replace choice dispatches recovery")
+	assert_eq(_dock.take_confirmed_replacement(),
+		{"instance_id": "0123456789abcdef0123456789abcdef", "version": "4.4.2", "port": 8000},
+		"CodeRabbit #1370: the intent carries the server the user confirmed")
+	assert_eq(_dock.take_confirmed_replacement(), {}, "spent once")
 	assert_eq(recorder.force_restart_calls, 0)
 
 	_dock.lifecycle_action_requested.disconnect(recorder.on_lifecycle_action)
 	_dock._server_restart_in_progress = false
-	_dock.port_pid_lookup = original_lookup
 	_dock.present_lifecycle_snapshot({})
 
 
 func test_use_a_different_port_keeps_the_server_and_reveals_the_picker() -> void:
 	var recorder := _IntentRecorder.new()
-	var original_lookup: Callable = _dock.port_pid_lookup
 	_dock.lifecycle_action_requested.connect(recorder.on_lifecycle_action)
-	_dock.port_pid_lookup = func(_port: int) -> Array: return []
 	_dock.present_lifecycle_snapshot({
 		"state": McpServerState.INCOMPATIBLE,
 		"can_recover_incompatible": true,
@@ -1995,7 +2071,6 @@ func test_use_a_different_port_keeps_the_server_and_reveals_the_picker() -> void
 	assert_true(_dock._port_picker_requested, "the port picker is offered instead")
 	_dock.lifecycle_action_requested.disconnect(recorder.on_lifecycle_action)
 	_dock._port_picker_requested = false
-	_dock.port_pid_lookup = original_lookup
 	_dock.present_lifecycle_snapshot({})
 
 

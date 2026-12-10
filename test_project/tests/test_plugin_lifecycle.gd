@@ -90,7 +90,7 @@ class FakeLifecycleActions:
 		restart_calls += 1
 		return true
 
-	func request_replacement() -> bool:
+	func request_replacement(_expected := {}) -> bool:
 		recover_calls += 1
 		return true
 
@@ -495,6 +495,30 @@ func test_owned_identity_survives_a_transport_loss_but_not_the_grant() -> void:
 	assert_eq(manager.owned_server_instance_id(), "", "a new grant has proven nothing yet")
 	manager._process_grant = null
 	assert_eq(manager.owned_server_instance_id(), "", "no grant, no owned server")
+
+
+func test_a_blocked_probe_that_finds_the_owned_process_gone_retires_its_identity() -> void:
+	## CodeRabbit #1370: if the owned server died and an older one took the
+	## port, the update must not record the dead server as this editor's.
+	var manager := _manual_lifecycle()
+	manager.start_server()
+	var grant := Authority.OwnedProcessGrant.new(424242, "fixture-fingerprint", 1)
+	manager._process_grant = grant
+	var episode := manager.episode_snapshot()
+	manager.complete_effect(episode.id, Lifecycle.PROBE, {
+		"outcome": "compatible",
+		"owned_disposition": "owned",
+		"version": VERSION,
+		"transport": Authority.TransportAuthority.new(8000, 9500, INSTANCE, HTTP, WS),
+	})
+	manager.transport_lost()
+	var blocked := {"outcome": "blocked", "reason": "incompatible", "message": "older server", "target": {}}
+	manager._complete_probe(blocked.merged({"owned_disposition": "owned"}))
+	manager._process_grant = grant
+	assert_eq(manager.owned_server_instance_id(), INSTANCE, "a block alone proves nothing about the owned process")
+	manager._complete_probe(blocked.merged({"owned_disposition": "gone"}))
+	manager._process_grant = grant
+	assert_eq(manager.owned_server_instance_id(), "", "the owned process is gone: its identity goes with it")
 
 
 func test_capability_pair_is_distinct_for_dev_and_managed_spawns() -> void:

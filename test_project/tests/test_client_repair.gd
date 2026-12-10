@@ -192,6 +192,10 @@ func test_repair_leaves_a_client_another_running_editor_uses() -> void:
 	assert_true(jobs._pending_actions.is_empty(), "no repair is queued for a client another editor uses")
 	assert_false(jobs._repair_attempts.has("elsewhere-key"))
 	results[_client.id].erase("elsewhere_port")
+	results[_client.id]["live_ports"] = {8002: McpPortResolver.PortOccupancy.UNKNOWN}
+	jobs._queue_repairs(results)
+	assert_true(jobs._pending_actions.is_empty(), "CodeRabbit #1370: a port that could not be checked is not free")
+	results[_client.id]["live_ports"] = {8002: McpPortResolver.PortOccupancy.FREE}
 	jobs._queue_repairs(results)
 	assert_eq(jobs._pending_actions.size(), 1, "with that editor gone, the repair goes ahead")
 	jobs._action_threads.clear()

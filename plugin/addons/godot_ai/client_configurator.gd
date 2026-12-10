@@ -1479,8 +1479,13 @@ static func _append_json_entries(
 			continue
 		seen[str(key_path)] = true
 		var servers: Variant = JsonStrategy._walk_path(data, key_path)
-		if servers is Dictionary and (servers as Dictionary).get(SERVER_NAME) is Dictionary:
-			entries.append(_preview_entry(path, path, Client.entry_launch_values(servers[SERVER_NAME]), removes))
+		if not (servers is Dictionary) or not (servers as Dictionary).has(SERVER_NAME):
+			continue
+		## A godot-ai key whose value is not an object is still an entry
+		## Configure would replace: unknown, never absent.
+		var entry: Variant = servers[SERVER_NAME]
+		var launch := Client.entry_launch_values(entry) if entry is Dictionary else PackedStringArray()
+		entries.append(_preview_entry(path, path, launch, removes))
 
 
 static func _preview_json_entries(client: Client, context: Dictionary, entries: Array[Dictionary]) -> bool:
@@ -1713,6 +1718,9 @@ static func port_from_launch_values(values: PackedStringArray) -> int:
 ## names host and port. `host` is empty for this machine. `known` is false
 ## when the launch names no endpoint at all. `--ws-port` never counts.
 const ATTACH_DEFAULT_HTTP_PORT := 8000
+## `--port` and the abbreviations argparse accepts for it: no other option
+## of `godot-ai attach` starts with `--p`.
+const ATTACH_PORT_OPTIONS: Array[String] = ["--p", "--po", "--por", "--port"]
 
 
 static func endpoint_from_launch_values(values: PackedStringArray) -> Dictionary:
@@ -1721,22 +1729,25 @@ static func endpoint_from_launch_values(values: PackedStringArray) -> Dictionary
 	## package index, not the server.
 	var attach_at := values.find("attach")
 	if attach_at >= 0 or values.has("--port") or _has_port_assignment(values):
-		## The bridge's argparse keeps the LAST `--port`, so read them all. A
-		## last value that is not a number would stop the bridge: unknown.
+		## The bridge's argparse keeps the LAST port option and accepts any
+		## unambiguous prefix of `--port` (`--p`, `--po`, `--por`), so read
+		## them all. One value that is not a number stops the bridge: unknown.
 		var named := false
 		var last := ""
 		for index in range(maxi(attach_at, 0), values.size()):
 			var value := values[index].strip_edges()
-			if value == "--port":
-				named = true
+			var option := value.get_slice("=", 0)
+			if option not in ATTACH_PORT_OPTIONS:
+				continue
+			named = true
+			if value.contains("="):
+				last = value.substr(option.length() + 1)
+			else:
 				last = values[index + 1].strip_edges() if index + 1 < values.size() else ""
-			elif value.begins_with("--port="):
-				named = true
-				last = value.trim_prefix("--port=")
+			if not last.is_valid_int():
+				return {"port": 0, "host": "", "known": false}
 		if named:
-			if last.is_valid_int():
-				return {"port": int(last), "host": "", "known": true}
-			return {"port": 0, "host": "", "known": false}
+			return {"port": int(last), "host": "", "known": true}
 		if attach_at >= 0:
 			return {"port": ATTACH_DEFAULT_HTTP_PORT, "host": "", "known": true}
 	## Without attach or --port only a URL entry names the server.
@@ -1792,7 +1803,7 @@ static func _endpoint_from_url(value: String) -> Dictionary:
 
 static func _has_port_assignment(values: PackedStringArray) -> bool:
 	for value in values:
-		if value.strip_edges().begins_with("--port="):
+		if value.strip_edges().get_slice("=", 0) in ATTACH_PORT_OPTIONS and value.contains("="):
 			return true
 	return false
 

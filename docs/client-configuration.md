@@ -65,10 +65,14 @@ files read back by the plugin, Windows treats `/` and `\` in the launcher
 command as the same; other platforms compare it exactly, and arguments are
 always compared exactly. After an
 update restarts the editor and the live tree verifies, the plugin repins
-configured clients automatically when exact old-launch readback matches. The drift banner's **Reconfigure** button is manual
-remediation when that repin reports drift or failure, and remains the explicit
-repair path after a port
-change, telemetry toggle, or tool-domain change. Never silently fall back to a
+configured clients automatically when exact old-launch readback matches. The
+drift banner's **Reconfigure** button is the manual repair when the
+post-update repin reports drift, and after a port change, telemetry toggle or
+tool-domain change. Use the drift banner's **Reconfigure** button to update
+stale clients. Click **Use With This Editor** on a row for a client set up for
+another running server. Click **Retry** on a row for a client the plugin could
+not read, or **Retry client migration** in the update banner when the
+post-update repin fails and startup stays blocked. Never silently fall back to a
 bare `uvx` command for these entries—report ERROR and leave the config untouched
 when no verified tier exists.
 

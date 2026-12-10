@@ -469,7 +469,7 @@ def test_pending_migration_is_a_root_authority_gate_for_every_start_path() -> No
     for signature, effect in (
         ("func restart_or_start_managed_server() -> bool:", "has_managed_server()"),
         ("func force_restart_server() -> bool:", "_lifecycle.force_restart_server()"),
-        ("func recover_incompatible_server(", "_lifecycle.request_replacement()"),
+        ("func recover_incompatible_server(", "_lifecycle.request_replacement(confirmed)"),
     ):
         block = get_func_block(plugin_source, signature)
         assert block.index("if not _normal_start_released:") < block.index(effect)

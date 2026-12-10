@@ -167,8 +167,9 @@ func _queue_repairs(results: Dictionary) -> void:
 			continue
 		if _repair_keys_in_flight.has(client_id):
 			continue
-		## Another open editor is using it: moving it is the user's call.
-		if result.has("elsewhere_port"):
+		## Another open editor is using it, or a port it names could not be
+		## checked: moving it is the user's call.
+		if result.has("elsewhere_port") or _names_a_port_not_seen_free(result):
 			continue
 		_repair_attempts[key] = true
 		_repair_keys_in_flight[client_id] = {"key": key, "generation": _repair_generation}
@@ -976,10 +977,10 @@ func _run_status_refresh(
 ## `elsewhere_port` only tells the Dock to show the entry as in use
 ## elsewhere instead of warning about it. Runs on the status worker.
 ##
-## Each such row also carries `live_ports`, `{port: bool}` for every other
-## local port its entries name, so Configure and Reconfigure can tell another
-## editor's entry from a stale one without a listener check of their own on
-## the editor's main thread.
+## Each such row also carries `live_ports`, `{port: PortOccupancy}` for every
+## other local port its entries name, so Configure and Reconfigure can tell
+## another editor's entry from a stale one without a listener check of their
+## own on the editor's main thread. A failed observation stays UNKNOWN.
 static func _mark_entries_for_other_editors(results: Dictionary, context: Dictionary) -> void:
 	var our_port := int(context.get("http_port", ClientConfigurator.http_port()))
 	var candidates := {}
@@ -1004,15 +1005,25 @@ static func _mark_entries_for_other_editors(results: Dictionary, context: Dictio
 			candidates[client_id] = port
 	if all_ports.is_empty():
 		return
-	var live := PortResolver.ports_known_in_use(all_ports)
+	var occupancy := PortResolver.ports_occupancy(all_ports)
 	for client_id in row_ports:
 		var seen := {}
 		for port in row_ports[client_id]:
-			seen[port] = bool(live.get(port, false))
+			seen[port] = int(occupancy.get(port, PortResolver.PortOccupancy.UNKNOWN))
 		(results[client_id] as Dictionary)["live_ports"] = seen
 	for client_id in candidates:
-		if bool(live.get(candidates[client_id], false)):
+		if int(occupancy.get(candidates[client_id], -1)) == PortResolver.PortOccupancy.OCCUPIED:
 			(results[client_id] as Dictionary)["elsewhere_port"] = int(candidates[client_id])
+
+
+## True when the sweep saw another server on a port the entry names, or
+## could not check one: auto-repair then leaves the client for its row.
+static func _names_a_port_not_seen_free(result: Dictionary) -> bool:
+	var live: Dictionary = result.get("live_ports", {})
+	for port in live:
+		if int(live[port]) != PortResolver.PortOccupancy.FREE:
+			return true
+	return false
 
 
 ## Every local port other than ours that a readable preview's entries name.

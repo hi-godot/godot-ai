@@ -941,7 +941,11 @@ func _on_dock_lifecycle_action_requested(action: int) -> void:
 	var accepted := false
 	match action:
 		Dock.LifecycleAction.RECOVER_INCOMPATIBLE:
-			accepted = bool(await recover_incompatible_server())
+			var confirmed: Dictionary = (
+				_dock.take_confirmed_replacement()
+				if _dock != null and _dock.has_method("take_confirmed_replacement") else {}
+			)
+			accepted = bool(await recover_incompatible_server(true, "", confirmed))
 		Dock.LifecycleAction.RESTART_SERVER:
 			accepted = force_restart_server()
 	if _dock != null:
@@ -2013,12 +2017,15 @@ func can_recover_incompatible_server() -> bool:
 	return _normal_start_released and _lifecycle.can_recover_incompatible_server()
 
 
-func recover_incompatible_server(_user_initiated: bool = true, _stale_version: String = "") -> bool:
+func recover_incompatible_server(
+	_user_initiated: bool = true, _stale_version: String = "", confirmed := {}
+) -> bool:
 	## The Dock click is the sole source of replacement authority. The manager
-	## binds, spends, and discards one authorization for this exact target.
+	## binds, spends, and discards one authorization for this exact target,
+	## and only if it is the server the user confirmed.
 	if not _normal_start_released:
 		return false
-	return _lifecycle.request_replacement()
+	return _lifecycle.request_replacement(confirmed)
 
 
 ## Managed restart uses the exact owned grant. An unowned incompatible server

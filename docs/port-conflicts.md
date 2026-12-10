@@ -45,9 +45,12 @@ client launches the `godot-ai attach` stdio bridge, which obtains and rotates
 private local capabilities at runtime. The generated command still includes
 both port numbers, so a port change requires regeneration.
 
-In the dock, click **Configure** for each client. This
-rewrites the existing entry with the current exact package version, HTTP and
-WebSocket ports, excluded domains, and telemetry preference.
+Open **Clients & Tools** to rewrite existing client entries with the
+current exact package version, HTTP and WebSocket ports, excluded
+domains, and telemetry preference. Use the button on each client's row to
+update the entry. Click **Reconfigure** if nothing runs on the old port.
+If another editor is using the old port, click **Use With This Editor**
+instead to move the client away from that editor.
 
 If you maintain an attach entry by hand, change the values after `--port` and
 `--ws-port`. Its relevant argv should look like:

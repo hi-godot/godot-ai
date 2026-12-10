@@ -77,7 +77,9 @@ static func is_port_in_use(port: int) -> bool:
 ## Like `ports_in_use`, but true only when a listener was actually seen. A
 ## failed observation reads free here, so a caller that would hide a warning
 ## for a busy port never hides it on a guess.
-static func ports_known_in_use(ports: Array) -> Dictionary:
+## `{port: PortOccupancy}` for several ports from one observation, keeping a
+## failed observation UNKNOWN rather than folding it into free or busy.
+static func ports_occupancy(ports: Array) -> Dictionary:
 	var result := {}
 	var snapshot := {}
 	if OS.get_name() == "Windows":
@@ -91,11 +93,11 @@ static func ports_known_in_use(ports: Array) -> Dictionary:
 		if result.has(port):
 			continue
 		if OS.get_name() == "Windows":
-			result[port] = windows_port_occupancy(port, snapshot) == PortOccupancy.OCCUPIED
+			result[port] = windows_port_occupancy(port, snapshot)
 		elif bool(snapshot.get("known", false)):
-			result[port] = (snapshot["listeners"] as Dictionary).has(port)
+			result[port] = PortOccupancy.OCCUPIED if (snapshot["listeners"] as Dictionary).has(port) else PortOccupancy.FREE
 		else:
-			result[port] = is_port_in_use_via_scrape(port)
+			result[port] = PortOccupancy.OCCUPIED if is_port_in_use_via_scrape(port) else PortOccupancy.FREE
 	return result
 
 
