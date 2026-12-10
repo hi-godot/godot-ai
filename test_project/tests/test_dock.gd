@@ -933,6 +933,62 @@ func test_endpoint_names_host_default_port_and_unknowns() -> void:
 	assert_false(bool(unknown.known))
 
 
+func test_endpoint_reading_matches_what_actually_runs() -> void:
+	## CodeRabbit #1370: each case below once read as a local endpoint on the
+	## wrong port, so Configure could skip review and replace it.
+	var read := func(values: Array) -> Dictionary:
+		return McpClientConfigurator.endpoint_from_launch_values(PackedStringArray(values))
+	## The bridge's argparse keeps the last --port.
+	assert_eq(read.call(["uvx", "godot-ai", "attach", "--port", "8000", "--port", "47999"]).port, 47999)
+	assert_eq(read.call(["godot-ai", "attach", "--port=8000", "--port=47999"]).port, 47999)
+	assert_eq(read.call(["godot-ai", "attach", "--port", "8000", "--port=47999"]).port, 47999)
+	assert_false(bool(read.call(["godot-ai", "attach", "--port", "8000", "--port", "x"]).known),
+		"a last value the bridge would reject is unknown")
+	## Userinfo is not the host.
+	var userinfo: Dictionary = read.call(["http://127.0.0.1:secret@remote.example/mcp"])
+	assert_eq(userinfo.host, "remote.example")
+	assert_eq(int(userinfo.port), 80)
+	var with_port: Dictionary = read.call(["https://user@remote.example:9443/mcp"])
+	assert_eq(with_port, {"port": 9443, "host": "remote.example", "known": true})
+	assert_eq(read.call(["http://127.0.0.1:8000/mcp"]), {"port": 8000, "host": "", "known": true})
+	assert_eq(read.call(["http://[::1]:8000/mcp"]), {"port": 8000, "host": "", "known": true})
+	assert_false(bool(read.call(["http://localhost:abc/mcp"]).known))
+	## 127/8 is loopback only as an IP literal.
+	assert_eq(read.call(["http://127.0.0.2:8000/mcp"]).host, "")
+	assert_eq(read.call(["http://127.example.com:8000/mcp"]).host, "127.example.com")
+	assert_eq(read.call(["http://127.1:8000/mcp"]).host, "127.1", "short forms are not trusted")
+
+
+func test_dsh_row_with_an_unreadable_config_is_not_inert() -> void:
+	## CodeRabbit #1370: `config: # note` defeats the parser, but the launch
+	## under it may still reach another editor's server. Only a row with no
+	## config at all is inert.
+	var dsh := preload("res://addons/godot_ai/clients/_dsh_strategy.gd")
+	var lines: PackedStringArray = dsh.render_nested_entry(dsh.entry_id("godot-ai"), {
+		"command": "uvx", "args": ["godot-ai", "attach", "--port", "47999"],
+	}, 0)
+	var noted := PackedStringArray()
+	for line in lines:
+		noted.append(line.replace("config:", "config: # another editor") if line.strip_edges() == "config:" else line)
+	assert_ne("\n".join(noted), "\n".join(lines), "fixture has a config header to annotate")
+	var client := McpClient.new()
+	client.id = "dsh_fixture"
+	client.display_name = "DSH"
+	client.config_type = "dsh"
+	var path := _preview_scratch_dir("dsh-noted").path_join("patches.yaml")
+	client.path_template = {"windows": path, "unix": path}
+	_write_text(path, "\n".join(noted) + "\n")
+	var entries: Array[Dictionary] = []
+	assert_true(McpClientConfigurator._preview_dsh_entries(client, entries))
+	assert_eq(entries.size(), 1)
+	assert_false(bool(entries[0].known), "an unread config stays unknown")
+	_write_text(path, lines[0] + "\n")
+	entries.clear()
+	assert_true(McpClientConfigurator._preview_dsh_entries(client, entries))
+	assert_eq(entries.size(), 1)
+	assert_true(bool(entries[0].known), "a bare row launches nothing")
+
+
 func test_dsh_plain_row_that_configure_migrates_is_previewed() -> void:
 	## CodeRabbit #1370: Configure replaces a plain `- id: mcp-godot-ai` row,
 	## so the preview reads it too.

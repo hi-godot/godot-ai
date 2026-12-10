@@ -1615,11 +1615,24 @@ static func _preview_dsh_entries(client: Client, entries: Array[Dictionary]) -> 
 		return true
 	var config: Dictionary = DshStrategy._extract_config(lines, block)
 	var entry := _preview_entry(path, path, Client.entry_launch_values(config), false)
-	if config.is_empty():
-		## An inert plain row launches nothing, so it reaches no server.
+	if config.is_empty() and not _dsh_block_names_config(lines, block):
+		## An inert plain row launches nothing, so it reaches no server. A row
+		## whose `config` could not be read (`config: # note`, say) may still
+		## launch one, so it stays unknown and Configure asks first.
 		entry["known"] = true
 	entries.append(entry)
 	return true
+
+
+## True when any line under the entry header is a `config` key, read or not.
+static func _dsh_block_names_config(lines: PackedStringArray, block: Dictionary) -> bool:
+	for i in range(int(block.get("start", 0)) + 1, int(block.get("end", 0))):
+		var stripped := lines[i].strip_edges()
+		if stripped.begins_with("#"):
+			continue
+		if stripped.begins_with("config") and stripped.trim_prefix("config").strip_edges().begins_with(":"):
+			return true
+	return false
 
 
 ## Claude Code (#872): with its CLI, Configure removes godot-ai from every
@@ -1708,16 +1721,22 @@ static func endpoint_from_launch_values(values: PackedStringArray) -> Dictionary
 	## package index, not the server.
 	var attach_at := values.find("attach")
 	if attach_at >= 0 or values.has("--port") or _has_port_assignment(values):
+		## The bridge's argparse keeps the LAST `--port`, so read them all. A
+		## last value that is not a number would stop the bridge: unknown.
+		var named := false
+		var last := ""
 		for index in range(maxi(attach_at, 0), values.size()):
 			var value := values[index].strip_edges()
-			if value == "--port" and index + 1 < values.size():
-				var next := values[index + 1].strip_edges()
-				if next.is_valid_int():
-					return {"port": int(next), "host": "", "known": true}
+			if value == "--port":
+				named = true
+				last = values[index + 1].strip_edges() if index + 1 < values.size() else ""
 			elif value.begins_with("--port="):
-				var tail := value.trim_prefix("--port=")
-				if tail.is_valid_int():
-					return {"port": int(tail), "host": "", "known": true}
+				named = true
+				last = value.trim_prefix("--port=")
+		if named:
+			if last.is_valid_int():
+				return {"port": int(last), "host": "", "known": true}
+			return {"port": 0, "host": "", "known": false}
 		if attach_at >= 0:
 			return {"port": ATTACH_DEFAULT_HTTP_PORT, "host": "", "known": true}
 	## Without attach or --port only a URL entry names the server.
@@ -1725,13 +1744,50 @@ static func endpoint_from_launch_values(values: PackedStringArray) -> Dictionary
 		var value := raw.strip_edges()
 		if not value.contains("://"):
 			continue
-		var url := RegEx.create_from_string("^([a-zA-Z][a-zA-Z0-9+.-]*)://(\\[[^\\]]+\\]|[^/:?#]+)(?::(\\d+))?").search(value)
-		if url != null:
-			var scheme := url.get_string(1).to_lower()
-			var port_text := url.get_string(3)
-			var port := int(port_text) if not port_text.is_empty() else (443 if scheme == "https" else 80)
-			return {"port": port, "host": _remote_host(url.get_string(2)), "known": true}
+		return _endpoint_from_url(value)
 	return {"port": 0, "host": "", "known": false}
+
+
+## Host and port from a URL's full authority. Userinfo (`user:pw@`) is not
+## the host; an authority this cannot read is unknown, never a guess.
+static func _endpoint_from_url(value: String) -> Dictionary:
+	var unknown := {"port": 0, "host": "", "known": false}
+	var scheme_match := RegEx.create_from_string("^([a-zA-Z][a-zA-Z0-9+.-]*)://").search(value)
+	if scheme_match == null:
+		return unknown
+	var scheme := scheme_match.get_string(1).to_lower()
+	var rest := value.substr(scheme_match.get_end())
+	var authority_end := rest.length()
+	for mark in ["/", "?", "#"]:
+		var at := rest.find(mark)
+		if at >= 0:
+			authority_end = mini(authority_end, at)
+	var authority := rest.substr(0, authority_end)
+	var userinfo_end := authority.rfind("@")
+	if userinfo_end >= 0:
+		authority = authority.substr(userinfo_end + 1)
+	var host := ""
+	var port_text := ""
+	if authority.begins_with("["):
+		var close := authority.find("]")
+		if close < 0:
+			return unknown
+		host = authority.substr(0, close + 1)
+		var after := authority.substr(close + 1)
+		if not after.is_empty():
+			if not after.begins_with(":"):
+				return unknown
+			port_text = after.substr(1)
+	else:
+		var colon := authority.rfind(":")
+		host = authority if colon < 0 else authority.substr(0, colon)
+		port_text = "" if colon < 0 else authority.substr(colon + 1)
+		if host.contains(":"):
+			return unknown
+	if host.is_empty() or (not port_text.is_empty() and not port_text.is_valid_int()):
+		return unknown
+	var port := int(port_text) if not port_text.is_empty() else (443 if scheme == "https" else 80)
+	return {"port": port, "host": _remote_host(host), "known": true}
 
 
 static func _has_port_assignment(values: PackedStringArray) -> bool:
@@ -1744,7 +1800,11 @@ static func _has_port_assignment(values: PackedStringArray) -> bool:
 ## Empty for this machine; the host otherwise.
 static func _remote_host(host: String) -> String:
 	var bare := host.trim_prefix("[").trim_suffix("]").to_lower()
-	if bare in ["127.0.0.1", "localhost", "::1", "0.0.0.0"] or bare.begins_with("127."):
+	if bare in ["127.0.0.1", "localhost", "::1", "0.0.0.0"]:
+		return ""
+	## Any 127/8 address is loopback, but only as an IP literal:
+	## `127.example.com` is a DNS name that can point anywhere.
+	if bare.begins_with("127.") and bare.is_valid_ip_address() and bare.split(".").size() == 4:
 		return ""
 	return host
 
