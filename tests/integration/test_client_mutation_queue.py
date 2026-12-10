@@ -101,7 +101,7 @@ func run() -> void:
     check(owner._action_threads.size() == 1, "two Configure clicks start exactly one worker")
     check(owner.snapshot().action_phases.get("fixture_b") == "queued", "second row is queued")
     var queued_button: Button = dock._client_rows.fixture_b.configure_btn
-    check(queued_button.text == "Cancel queued" and not queued_button.disabled,
+    check(queued_button.text == "Cancel Queued" and not queued_button.disabled,
         "queued operation exposes an enabled Cancel button")
     check(dock._client_rows.fixture_b.remove_btn.disabled, "opposite queued action stays disabled")
     queued_button.pressed.emit()

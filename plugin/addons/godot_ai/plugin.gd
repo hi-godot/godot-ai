@@ -1691,7 +1691,7 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 		if refusal != _post_update_refusal_logged:
 			_post_update_refusal_logged = refusal
 			print(
-				"MCP | the v%s server on port %d was not started by this editor; leaving it running (use Restart Server or another port)"
+				"MCP | the v%s server on port %d was not started by this editor; leaving it running (use Replace Server… in the dock, or another port)"
 				% [version, int(snapshot.get("conflict_port", 0))]
 			)
 		return
@@ -1704,7 +1704,7 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 	)
 	if not _lifecycle.request_replacement():
 		push_warning(
-			"MCP | could not replace the v%s server automatically; use Restart Server in the dock"
+			"MCP | could not replace the v%s server automatically; use Replace Server… in the dock"
 			% version
 		)
 

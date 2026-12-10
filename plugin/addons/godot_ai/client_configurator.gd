@@ -1856,7 +1856,7 @@ static func scoped_cli_target_summary(client: Client, scope: String, cli_found: 
 	if client.has_json_fallback() and not cli_found:
 		var fallback := "%s (user scope, written directly because the `%s` CLI wasn't found" % [path, cli]
 		if scope != McpSettings.DEFAULT_CLIENT_SCOPE:
-			fallback += "; your %s-scope setting cannot be honoured without it" % scope
+			fallback += "; your %s-scope setting cannot be honored without it" % scope
 		return fallback + ")"
 	match scope:
 		"project":
