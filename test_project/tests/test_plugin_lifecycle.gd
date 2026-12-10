@@ -563,14 +563,53 @@ func test_post_update_without_a_recorded_instance_replaces_no_editor_server() ->
 	plugin.free()
 
 
-func test_post_update_reads_the_owned_instance_from_the_update_outcome() -> void:
-	var source := FileAccess.get_file_as_string("res://addons/godot_ai/plugin.gd")
-	assert_true(source.contains(
-		'_post_update_owned_instance_id = str(_post_update_outcome.get("owned_server_instance_id", ""))'
-	))
-	assert_true(source.contains('"owned_server_instance_id": _pre_update_owned_instance_id,'))
-	var runner := FileAccess.get_file_as_string("res://addons/godot_ai/utils/update_activation_runner.gd")
-	assert_true(runner.contains('_package.record["owned_server_instance_id"] = record["owned_server_instance_id"]'))
+func test_post_update_owned_instance_round_trips_through_the_update_record() -> void:
+	## The record the installer swaps is copied by the activation runner and
+	## read back by the reloaded plugin: the owned id, and whether one was
+	## recorded at all, must survive both steps.
+	var Runner := preload("res://addons/godot_ai/utils/update_activation_runner.gd")
+	var record := {
+		"from_version": "4.1.0", "to_version": "4.1.1",
+		"manifest_sha256": "0".repeat(64), "expected_tree_sha256": "0".repeat(64),
+		"editor_nonce": "n", "replace_owned_mismatches": false,
+		"owned_server_instance_id": "inst-owned", "unrelated": "dropped",
+	}
+	var copied: Dictionary = Runner.copy_record(record)
+	assert_eq(str(copied.get("owned_server_instance_id", "")), "inst-owned")
+	assert_false(copied.has("unrelated"), "only the swap record's own fields travel")
+	var plugin := Plugin.new()
+	var outcome := copied.duplicate()
+	outcome["outcome"] = "success"
+	plugin._adopt_post_update_identity(outcome)
+	assert_eq(plugin._post_update_owned_instance_id, "inst-owned")
+	assert_true(plugin._post_update_owned_recorded)
+	assert_eq(plugin._post_update_replaced_version, "4.1.0")
+	record["owned_server_instance_id"] = ""
+	plugin._adopt_post_update_identity(Runner.copy_record(record))
+	assert_true(plugin._post_update_owned_recorded, "an empty id is a record that this editor owned none")
+	record.erase("owned_server_instance_id")
+	plugin._adopt_post_update_identity(Runner.copy_record(record))
+	assert_false(plugin._post_update_owned_recorded, "an older plugin's record says nothing")
+	plugin._lifecycle = null
+	plugin.free()
+
+
+func test_post_update_never_replaces_a_shared_attach_backend_it_only_adopted() -> void:
+	## Review of #1370: editors A and B both adopted a bridge backend. A
+	## updates owning no server; the backend that still serves B is left
+	## for the Restart confirmation, not replaced silently.
+	var plugin := Plugin.new()
+	var attach := {
+		"conflict_version": "4.1.0", "conflict_owner_type": "attach", "conflict_instance_id": "shared",
+	}
+	plugin._adopt_post_update_identity({"from_version": "4.1.0", "owned_server_instance_id": ""})
+	assert_false(plugin._update_may_replace(attach), "this editor owned nothing before the update")
+	plugin._adopt_post_update_identity({"from_version": "4.1.0", "owned_server_instance_id": "mine"})
+	assert_true(plugin._update_may_replace(attach), "this editor held the port; a bridge respawned on it")
+	plugin._adopt_post_update_identity({"from_version": "4.1.0"})
+	assert_true(plugin._update_may_replace(attach), "an older plugin's record keeps the earlier rule")
+	plugin._lifecycle = null
+	plugin.free()
 
 
 func _assert_post_update_retry_presentation(reason: String, pending_proof: String, scheduled: bool, amber: bool) -> void:
