@@ -53,6 +53,27 @@ func test_echo_false_still_records_to_ring() -> void:
 	)
 
 
+func test_detail_echo_mutes_only_bracketed_lines() -> void:
+	## #1374: with Developer mode off, [event]/[debug]/[send] lines stay out
+	## of the Output panel; lifecycle lines still print; the ring keeps both.
+	var prev: bool = McpLogBufferScript.console_echo
+	McpLogBufferScript.console_echo = true
+	var buffer = McpLogBufferScript.new()
+	buffer.detail_echo = false
+	var event_prints: bool = buffer.echoes("[event] scene_changed -> res://a.tscn")
+	var lifecycle_prints: bool = buffer.echoes("plugin loaded")
+	buffer.detail_echo = true
+	var event_prints_in_dev_mode: bool = buffer.echoes("[event] scene_changed -> res://a.tscn")
+	McpLogBufferScript.console_echo = false
+	buffer.log("[event] scene_changed -> res://a.tscn")
+	buffer.log("plugin loaded")
+	McpLogBufferScript.console_echo = prev
+	assert_false(event_prints)
+	assert_true(lifecycle_prints)
+	assert_true(event_prints_in_dev_mode)
+	assert_eq(buffer.total_logged(), 2, "the ring records both")
+
+
 func test_per_instance_enabled_gates_recording_independently() -> void:
 	## `enabled` gates the console print per instance; recording still happens.
 	var prev: bool = McpLogBufferScript.console_echo

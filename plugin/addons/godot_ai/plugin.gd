@@ -266,9 +266,11 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	_startup_trace_phase("settings_registered")
 
 	_log_buffer = LogBuffer.new()
-	## Lifecycle lines ("plugin loaded", "started server", connection events)
-	## always reach the Output panel. Developer mode only adds the per-request
-	## [recv]/[send] lines, applied to the dispatcher below (#626).
+	## Lifecycle lines ("plugin loaded", "started server", connection state)
+	## always reach the Output panel. Developer mode adds the bracketed detail
+	## lines here and the per-request [recv]/[send] lines on the dispatcher
+	## below (#626).
+	_log_buffer.detail_echo = McpSettings.mcp_logging_enabled()
 
 	## Capture desired endpoint settings without probing the OS. WS reservation
 	## is an activation effect on Windows (`netsh`), so it runs only after every
@@ -875,6 +877,8 @@ func _on_dock_dev_server_action_requested(action: int) -> void:
 func _on_dock_mcp_logging_changed(enabled: bool) -> void:
 	if _dispatcher != null:
 		_dispatcher.mcp_logging = enabled
+	if _log_buffer != null:
+		_log_buffer.detail_echo = enabled
 
 
 func _on_dock_log_snapshot_requested(after_sequence: int) -> void:

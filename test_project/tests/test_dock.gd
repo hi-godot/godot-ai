@@ -2180,6 +2180,7 @@ func test_root_routes_dock_log_toggle_to_dispatcher_only() -> void:
 	dock.mcp_logging_changed.connect(plugin._on_dock_mcp_logging_changed)
 	dock._on_log_logging_enabled_changed(false)
 	assert_eq(buffer.enabled, true, "lifecycle lines keep reaching the Output panel")
+	assert_false(buffer.detail_echo, "dsarno on #1374: detail lines follow Developer mode too")
 	assert_eq(plugin._dispatcher.mcp_logging, false,
 		"toggle off must also gate dispatcher [recv]/[send] logging")
 	var prev_echo: bool = McpLogBuffer.console_echo
@@ -2190,6 +2191,7 @@ func test_root_routes_dock_log_toggle_to_dispatcher_only() -> void:
 		"ring must keep recording while console echo is muted")
 	dock._on_log_logging_enabled_changed(true)
 	assert_eq(buffer.enabled, true)
+	assert_true(buffer.detail_echo)
 	assert_eq(plugin._dispatcher.mcp_logging, true,
 		"toggle on must restore dispatcher [recv]/[send] logging")
 	dock.free()

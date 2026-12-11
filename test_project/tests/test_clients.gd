@@ -965,14 +965,21 @@ func test_http_port_reads_configured_value() -> void:
 	_clear_port_settings()
 
 
-func test_retired_log_setting_is_cleared_at_registration() -> void:
-	## The MCP log's own switch is gone; Developer mode controls the log.
-	## Godot would keep saving the orphaned value forever unless it is erased.
+func test_the_old_log_setting_is_left_for_older_plugins() -> void:
+	## dsarno on #1374: EditorSettings are shared across projects, so a
+	## project still on an older plugin keeps its saved "off".
 	var es := EditorInterface.get_editor_settings()
 	assert_true(es != null, "EditorSettings unavailable")
-	es.set_setting("godot_ai/mcp_logging", true)
+	var had := es.has_setting("godot_ai/mcp_logging")
+	var saved: Variant = es.get_setting("godot_ai/mcp_logging") if had else null
+	es.set_setting("godot_ai/mcp_logging", false)
 	McpClientConfigurator.ensure_settings_registered()
-	assert_false(es.has_setting("godot_ai/mcp_logging"))
+	var kept := es.has_setting("godot_ai/mcp_logging")
+	if had:
+		es.set_setting("godot_ai/mcp_logging", saved)
+	else:
+		es.erase("godot_ai/mcp_logging")
+	assert_true(kept)
 
 
 func test_http_port_rejects_out_of_range() -> void:

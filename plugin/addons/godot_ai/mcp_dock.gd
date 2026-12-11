@@ -33,7 +33,7 @@ const LogViewerScript := preload("res://addons/godot_ai/dock_panels/log_viewer.g
 const PortPickerPanelScript := preload("res://addons/godot_ai/dock_panels/port_picker_panel.gd")
 const VisionRoutingScript := preload("res://addons/godot_ai/vision_routing.gd")
 
-const DEV_MODE_SETTING := "godot_ai/dev_mode"
+const DEV_MODE_SETTING := McpSettings.SETTING_DEV_MODE
 ## "Change the port + reconfigure your clients" guide. Surfaced from the crash
 ## panel when a foreign process holds the HTTP port — the one piece of recovery
 ## (per-client config rewrite) that doesn't fit in the inline crash body.
@@ -1113,12 +1113,12 @@ static func _port_conflict_docs_url() -> String:
 	return "%s/%s/%s" % [REPO_BLOB_BASE, git_ref, PORT_CONFLICT_DOCS_PATH]
 
 
-## Called when Developer mode changes; the dock owns logging routing. Routes to BOTH the
-## dispatcher (gates [recv]/[send] recording) and the log buffer's console
-## echo — the connection logs [event]/[defer] lines directly to the buffer,
-## bypassing the dispatcher, so gating only `mcp_logging` left the console
-## spamming with the toggle off (#626). Ring recording is unaffected, so
-## the dock's log panel keeps working while the console stays quiet.
+## Called when Developer mode changes; the dock owns logging routing. The
+## root applies it to BOTH the dispatcher (gates [recv]/[send] recording) and
+## the log buffer's detail echo: the connection and debugger log bracketed
+## [event]/[debug]/[send] lines straight to the buffer, bypassing the
+## dispatcher (#626). Lifecycle lines always echo, and the ring records
+## everything, so the dock's log panel keeps working.
 func _on_log_logging_enabled_changed(enabled: bool) -> void:
 	mcp_logging_changed.emit(enabled)
 
