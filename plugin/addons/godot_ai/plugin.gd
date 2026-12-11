@@ -137,6 +137,23 @@ var _post_update_refusal_logged := ""
 ## Untyped on purpose: a typed collection field is the hot-reload crash
 ## class (#245) the self-update smoke injects to prove the swap survives it.
 var _post_update_deferred := []
+## The post-update completion banner is on screen. It is withdrawn once no
+## client is left to configure and the server is ready, after a short minimum
+## so the reconnect advice can be read; until then it tracks Configure.
+var _post_update_banner_active := false
+## -1 until the user has seen the banner: the readable minimum starts on the
+## first editor focus, so someone away during the restart still sees it.
+var _post_update_banner_since_msec := -1
+var _post_update_banner_recheck_pending := false
+var banner_timer_factory: Callable = Callable()
+## Tests inject this; returns whether the editor window has focus now.
+var banner_focus_probe: Callable = Callable()
+## Tests inject this so banner ages never depend on the engine's uptime.
+var banner_clock: Callable = Callable()
+## `_fan_post_update_outcome` clears the outcome right after the banner is
+## first shown; later refreshes (a deferred client configured) reuse these.
+var _post_update_banner_versions := {}
+const POST_UPDATE_BANNER_MIN_MSEC := 20000
 var _last_logged_block := ""
 ## Bounded re-probes while that backend is still binding its port: a port
 ## that is bound but not yet answering status reads as merely occupied.
@@ -693,6 +710,7 @@ func _activate_startup_endpoints() -> void:
 		_connection.ws_port = resolved_ws
 	if _post_update_action == "retry_endpoints":
 		_post_update_action = ""
+		_post_update_banner_active = false
 		if _dock != null:
 			_dock.present_update_state({"post_update_action": "", "status_text": "", "label_text": "", "banner_visible": false})
 	## #691: publish every environment/setting value before the first worker.
@@ -710,6 +728,7 @@ func _activate_startup_endpoints() -> void:
 
 func _present_endpoint_setup_failure(error: String) -> void:
 	_post_update_action = "retry_endpoints"
+	_post_update_banner_active = false
 	_lifecycle._block_without_effect("endpoint_setup_failed", error)
 	if _dock != null:
 		_dock.present_update_state({
@@ -759,6 +778,15 @@ func _on_client_work_snapshot_changed(snapshot: Dictionary) -> void:
 func _on_client_status_refresh_completed(results: Dictionary) -> void:
 	if _dock != null:
 		_dock.present_client_status_refresh_results(results)
+	## A deferred client the user fixed or removed by hand reads as
+	## configured or absent; either way the update's note no longer applies.
+	for client_id in results:
+		var result: Variant = results[client_id]
+		if not (result is Dictionary):
+			continue
+		var status := int((result as Dictionary).get("status", McpClient.Status.ERROR))
+		if status == McpClient.Status.CONFIGURED or status == McpClient.Status.NOT_CONFIGURED:
+			_drop_post_update_deferred(str(client_id))
 
 
 func _on_mcp_client_status_completed(
@@ -780,6 +808,98 @@ func _on_client_action_completed(
 ) -> void:
 	if _dock != null:
 		_dock.present_client_action_result(client_id, action, result, prewarm)
+	## Configure settles the entry; Remove takes it away, so nothing is left
+	## for the update to have migrated.
+	if action in ["configure", "remove"] and str(result.get("status", "")) == "ok":
+		_drop_post_update_deferred(client_id)
+
+
+## A client the update could not migrate is settled once the user's Configure
+## succeeds; the banner stops naming it (and its "client setup needed" line).
+func _drop_post_update_deferred(client_id: String) -> void:
+	var kept := []
+	for entry in _post_update_deferred:
+		if not (entry is Dictionary and str(entry.get("id", "")) == client_id):
+			kept.append(entry)
+	if kept.size() == _post_update_deferred.size():
+		return
+	_post_update_deferred = kept
+	if not _post_update_banner_active:
+		return
+	_present_post_update_complete(true)
+	_refresh_post_update_banner()
+
+
+## Returns an object with a `timeout` signal, or null outside the tree.
+## Tests inject `banner_timer_factory` to drive the recheck.
+func _schedule_banner_recheck(seconds: float) -> Variant:
+	if banner_timer_factory.is_valid():
+		return banner_timer_factory.call(seconds)
+	if is_inside_tree():
+		return get_tree().create_timer(seconds)
+	return null
+
+
+func _banner_now_msec() -> int:
+	if banner_clock.is_valid():
+		return int(banner_clock.call())
+	return Time.get_ticks_msec()
+
+
+func _editor_has_focus() -> bool:
+	if banner_focus_probe.is_valid():
+		return bool(banner_focus_probe.call())
+	return DisplayServer.window_is_focused()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_on_editor_focus_in()
+
+
+## The first focus after the banner appeared starts its readable minimum.
+func _on_editor_focus_in() -> void:
+	if not _post_update_banner_active or _post_update_banner_since_msec >= 0:
+		return
+	_post_update_banner_since_msec = _banner_now_msec()
+	_refresh_post_update_banner()
+
+
+func _recheck_post_update_banner() -> void:
+	_post_update_banner_recheck_pending = false
+	_refresh_post_update_banner()
+
+
+## Withdraw the completion banner once nothing is left for the user to do:
+## no deferred client, and the server is ready. A banner younger than the
+## minimum is re-checked when that minimum has passed.
+func _refresh_post_update_banner(snapshot: Dictionary = {}) -> void:
+	if not _post_update_banner_active or not _post_update_deferred.is_empty():
+		return
+	var blocked: bool = (
+		bool(snapshot.get("connection_blocked", true))
+		if not snapshot.is_empty()
+		else (_lifecycle == null or _lifecycle.is_connection_blocked())
+	)
+	if blocked:
+		return
+	if _post_update_banner_since_msec < 0:
+		return
+	var age := _banner_now_msec() - _post_update_banner_since_msec
+	if age < POST_UPDATE_BANNER_MIN_MSEC:
+		if not _post_update_banner_recheck_pending:
+			var timer: Variant = _schedule_banner_recheck(float(POST_UPDATE_BANNER_MIN_MSEC - age) / 1000.0)
+			if timer != null:
+				_post_update_banner_recheck_pending = true
+				timer.timeout.connect(_recheck_post_update_banner, CONNECT_ONE_SHOT)
+		return
+	_post_update_banner_active = false
+	if _dock != null:
+		_dock.present_update_state({
+			"status_text": "",
+			"label_text": "",
+			"banner_visible": false,
+		})
 
 
 func _on_client_action_timed_out(client_id: String, action: String, detail: String) -> void:
@@ -937,6 +1057,9 @@ func _on_dock_update_requested() -> void:
 
 
 func _on_update_check_completed(result: Dictionary) -> void:
+	## A newer release owns the banner from here; never withdraw its offer.
+	if not str(result.get("version", "")).is_empty():
+		_post_update_banner_active = false
 	if _dock != null:
 		_dock.present_update_check(result)
 
@@ -946,6 +1069,8 @@ func _on_update_install_state_changed(state: Dictionary) -> void:
 		_client_jobs.resume_after_quiesce()
 	if not bool(state.get("install_in_flight", true)) and not _update_swapped:
 		UpdateInstaller.release_lock()
+	## Another install's banner owns the slot now; never withdraw it.
+	_post_update_banner_active = false
 	if _dock != null:
 		_dock.present_update_state(state)
 
@@ -977,6 +1102,7 @@ func _begin_startup_release() -> void:
 		_present_post_update_barrier_failure(str(started.get("error", "Client migration could not start.")))
 		return
 	_post_update_action = ""
+	_post_update_banner_active = false
 	if _dock != null:
 		_dock.present_update_state({
 			"install_in_flight": true,
@@ -1017,6 +1143,7 @@ func _on_post_update_repin_completed(result: Dictionary) -> void:
 
 func _present_post_update_barrier_failure(error: String) -> void:
 	_post_update_action = "retry"
+	_post_update_banner_active = false
 	push_error("MCP | post-update client migration blocked startup: %s" % error)
 	if _dock != null:
 		_dock.present_update_state({
@@ -1081,6 +1208,7 @@ func _present_post_update_failure() -> void:
 	var error := str(_post_update_outcome.get("error", ""))
 	var to_version := str(_post_update_outcome.get("to_version", ""))
 	push_error("MCP | update to %s failed; the previous version is live: %s" % [to_version, error])
+	_post_update_banner_active = false
 	if _dock != null:
 		_dock.present_update_state({
 			"install_in_flight": false,
@@ -1092,23 +1220,37 @@ func _present_post_update_failure() -> void:
 		})
 
 
-func _present_post_update_complete() -> void:
+## `refresh` re-renders the same banner (a deferred client was settled). It
+## omits the install keys, which would re-arm or end the dock's
+## "Finishing update" state that only the server's own progress decides.
+func _present_post_update_complete(refresh := false) -> void:
 	_post_update_action = ""
+	if not _post_update_banner_active:
+		_post_update_banner_active = true
+		_post_update_banner_since_msec = _banner_now_msec() if _editor_has_focus() else -1
+	if not _post_update_outcome.is_empty():
+		_post_update_banner_versions = {
+			"from_version": str(_post_update_outcome.get("from_version", "")),
+			"to_version": str(_post_update_outcome.get("to_version", "")),
+		}
 	if _dock != null:
-		_dock.present_update_state({
-			"install_in_flight": false,
+		var state := {
 			"status_text": "Godot AI installed" if _post_update_deferred.is_empty() else "Installed — client setup needed",
 			"button_disabled": true,
 			"label_text": _post_update_complete_label(),
 			"banner_visible": true,
 			"post_update_action": "",
-			"outcome": "success",
-		})
+		}
+		if not refresh:
+			state["install_in_flight"] = false
+			state["outcome"] = "success"
+		_dock.present_update_state(state)
 
 
 func _post_update_complete_label() -> String:
-	var to_version := str(_post_update_outcome.get("to_version", ""))
-	var from_version := str(_post_update_outcome.get("from_version", ""))
+	var versions := _post_update_outcome if not _post_update_outcome.is_empty() else _post_update_banner_versions
+	var to_version := str(versions.get("to_version", ""))
+	var from_version := str(versions.get("from_version", ""))
 	var text := (
 		"AI clients already using v%s can reconnect to v%s without restarting. Refresh older MCP connections and reload their configuration; relaunch the AI app if needed." % [from_version, to_version]
 		if McpServerVersionCheck.attached_bridges_follow(from_version, to_version)
@@ -1516,6 +1658,7 @@ func _on_lifecycle_snapshot_changed(snapshot: Dictionary) -> void:
 		_connection.connect_blocked = true
 		_connection.connect_block_reason = str(snapshot.get("message", ""))
 	_replace_server_left_by_update(snapshot)
+	_refresh_post_update_banner(snapshot)
 	_log_lifecycle_block(snapshot)
 	if _client_jobs != null:
 		_client_jobs.set_client_health_blocked(

@@ -838,6 +838,248 @@ func test_deferred_clients_do_not_block_startup_and_are_named_for_configure() ->
 	plugin.free()
 
 
+## A fixed banner clock, well past the readable minimum, so banner ages never
+## depend on how long the engine has been running (CodeRabbit #1381).
+const BANNER_NOW_MSEC := 1000000
+
+
+class _ReadyLifecycle:
+	extends RefCounted
+	var blocked := false
+
+	func is_connection_blocked() -> bool:
+		return blocked
+
+
+class _BlockingLifecycle:
+	extends RefCounted
+
+	func _block_without_effect(_reason: String, _message: String) -> void:
+		pass
+
+
+func _post_update_banner_fixture(deferred_ids: Array) -> Dictionary:
+	var plugin := Plugin.new()
+	plugin._post_update_outcome = {"outcome": "success", "from_version": "4.3.1", "to_version": "4.5.3"}
+	plugin._post_update_deferred = []
+	for id in deferred_ids:
+		plugin._post_update_deferred.append({"id": id, "reason": "its godot-ai entry differs from what Configure wrote before the update"})
+	var lifecycle := _ReadyLifecycle.new()
+	plugin._lifecycle = lifecycle
+	var dock := Dock.new()
+	dock._build_ui()
+	plugin._dock = dock
+	plugin.banner_focus_probe = func() -> bool: return true
+	plugin.banner_clock = func() -> int: return BANNER_NOW_MSEC
+	plugin._present_post_update_complete()
+	return {"plugin": plugin, "dock": dock, "lifecycle": lifecycle}
+
+
+func _free_post_update_banner_fixture(fixture: Dictionary) -> void:
+	fixture.plugin._dock = null
+	fixture.dock.free()
+	fixture.plugin._lifecycle = null
+	fixture.plugin.free()
+
+
+func test_configuring_a_deferred_client_drops_it_from_the_post_update_banner() -> void:
+	## The audit's stale banner: Claude Desktop was configured from the dock
+	## after the update, yet "Not migrated: Claude Desktop" stayed up.
+	var fixture := _post_update_banner_fixture(["claude_desktop", "cursor"])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	fixture.lifecycle.blocked = true
+	assert_eq(dock._update_status_label.text, "Installed — client setup needed")
+	plugin._on_client_action_completed("claude_desktop", "configure", {"status": "ok"}, {})
+	assert_false(dock._update_label.text.contains("Claude Desktop"), dock._update_label.text)
+	assert_true(dock._update_label.text.contains("Cursor"), "the client still to configure stays named")
+	assert_eq(dock._update_status_label.text, "Installed — client setup needed")
+	## Negative outcomes route without the dock (no manual-command fallback).
+	plugin._dock = null
+	plugin._on_client_action_completed("cursor", "configure", {"status": "error", "message": "x"}, {})
+	plugin._on_client_action_completed("cursor", "remove", {"status": "error", "message": "x"}, {})
+	plugin._dock = dock
+	assert_eq(plugin._post_update_deferred.size(), 1, "a failed action settles nothing")
+	plugin._on_client_action_completed("cursor", "configure", {"status": "ok"}, {})
+	assert_false(dock._update_label.text.contains("Not migrated"), dock._update_label.text)
+	assert_eq(dock._update_status_label.text, "Godot AI installed", "the grey line follows the list")
+	assert_true(dock._update_banner.visible, "the server is not ready yet, so the banner stays")
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_post_update_banner_keeps_its_versions_after_the_outcome_is_fanned_out() -> void:
+	## CodeRabbit #1370: `_fan_post_update_outcome` clears the outcome right
+	## after the banner is first shown; a later Configure must not rebuild the
+	## text from that empty dictionary ("use v.").
+	var fixture := _post_update_banner_fixture(["claude_desktop", "cursor"])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	fixture.lifecycle.blocked = true
+	plugin._post_update_outcome = {}
+	plugin._on_client_action_completed("claude_desktop", "configure", {"status": "ok"}, {})
+	var text: String = dock._update_label.text
+	assert_true(text.begins_with("AI clients already using v4.3.1 can reconnect to v4.5.3"), text)
+	assert_false(text.contains("v."), text)
+	assert_true(text.contains("Cursor"), text)
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_post_update_banner_withdraws_once_nothing_is_left_and_the_server_is_ready() -> void:
+	var fixture := _post_update_banner_fixture(["claude_desktop"])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	var ready := {"connection_blocked": false}
+	plugin._post_update_banner_since_msec = BANNER_NOW_MSEC - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._refresh_post_update_banner(ready)
+	assert_true(dock._update_banner.visible, "a client is still to configure")
+	plugin._drop_post_update_deferred("claude_desktop")
+	assert_false(dock._update_banner.visible, "nothing left and the server is ready")
+	assert_false(dock._update_status_label.visible, "the grey status line goes with it")
+	assert_false(plugin._post_update_banner_active)
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_post_update_banner_waits_for_a_ready_server_and_a_readable_moment() -> void:
+	var fixture := _post_update_banner_fixture([])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	plugin._refresh_post_update_banner({"connection_blocked": true})
+	assert_true(dock._update_banner.visible, "a blocked server keeps the banner")
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_true(dock._update_banner.visible, "the reconnect advice stays readable for a moment")
+	plugin._post_update_banner_since_msec = BANNER_NOW_MSEC - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_false(dock._update_banner.visible)
+	_free_post_update_banner_fixture(fixture)
+
+
+class _FakeTimer:
+	extends RefCounted
+	signal timeout
+
+
+func test_post_update_banner_withdraws_when_its_readable_minimum_ends() -> void:
+	## The young banner schedules one recheck for the rest of the minimum;
+	## when that fires with the server ready and nothing left, it withdraws.
+	var fixture := _post_update_banner_fixture([])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	var scheduled: Array = []
+	var timer := _FakeTimer.new()
+	plugin.banner_timer_factory = func(seconds: float) -> Variant:
+		scheduled.append(seconds)
+		return timer
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_eq(scheduled.size(), 1, "one pending recheck, not one per snapshot")
+	assert_true(float(scheduled[0]) > 0.0 and float(scheduled[0]) <= Plugin.POST_UPDATE_BANNER_MIN_MSEC / 1000.0)
+	assert_true(dock._update_banner.visible)
+	plugin._post_update_banner_since_msec = BANNER_NOW_MSEC - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	timer.timeout.emit()
+	assert_false(dock._update_banner.visible, "the recheck withdraws the banner")
+	assert_false(plugin._post_update_banner_recheck_pending)
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_refreshing_the_banner_does_not_restart_the_update_progress() -> void:
+	## Review of #1370: re-rendering the banner for a settled client must not
+	## re-arm "Finishing update — starting server…".
+	var fixture := _post_update_banner_fixture(["claude_desktop", "cursor"])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	fixture.lifecycle.blocked = true
+	dock._post_update_server_pending = false
+	plugin._on_client_action_completed("claude_desktop", "configure", {"status": "ok"}, {})
+	assert_false(dock._post_update_server_pending, "the server's own progress decides that line")
+	assert_false(dock._update_label.text.contains("Claude Desktop"))
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_deferred_clients_settle_on_remove_and_on_a_status_read() -> void:
+	## Review of #1370: Remove leaves nothing to migrate, and a client the
+	## user fixed or removed by hand reads as configured or absent.
+	var fixture := _post_update_banner_fixture(["claude_desktop", "cursor", "codex", "zed"])
+	var plugin = fixture.plugin
+	fixture.lifecycle.blocked = true
+	plugin._dock = null
+	plugin._on_client_action_completed("claude_desktop", "remove", {"status": "ok"}, {})
+	plugin._on_client_status_refresh_completed({
+		"cursor": {"status": McpClient.Status.CONFIGURED},
+		"codex": {"status": McpClient.Status.NOT_CONFIGURED},
+		"zed": {"status": McpClient.Status.CONFIGURED_MISMATCH},
+	})
+	plugin._dock = fixture.dock
+	var left: Array = []
+	for entry in plugin._post_update_deferred:
+		left.append(str(entry.id))
+	assert_eq(left, ["zed"], "only the client still drifting stays named")
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_post_update_banner_never_withdraws_a_newer_update_offer() -> void:
+	var fixture := _post_update_banner_fixture([])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	plugin._on_update_check_completed({"version": "4.6.0", "label_text": "Update available: v4.6.0"})
+	plugin._post_update_banner_since_msec = BANNER_NOW_MSEC - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_true(dock._update_banner.visible)
+	assert_eq(dock._update_label.text, "Update available: v4.6.0")
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_post_update_banner_minimum_starts_on_first_editor_focus() -> void:
+	## dsarno on #1381: the 20 seconds start when the user can see the banner,
+	## not when the editor relaunched while they were away.
+	var plugin := Plugin.new()
+	plugin._post_update_outcome = {"outcome": "success", "from_version": "4.3.1", "to_version": "4.5.3"}
+	plugin._lifecycle = _ReadyLifecycle.new()
+	var dock := Dock.new()
+	dock._build_ui()
+	plugin._dock = dock
+	var focused := [false]
+	plugin.banner_focus_probe = func() -> bool: return focused[0]
+	plugin.banner_clock = func() -> int: return BANNER_NOW_MSEC
+	var timer := _FakeTimer.new()
+	var scheduled: Array = []
+	plugin.banner_timer_factory = func(seconds: float) -> Variant:
+		scheduled.append(seconds)
+		return timer
+	plugin._present_post_update_complete()
+	assert_eq(plugin._post_update_banner_since_msec, -1, "not seen yet")
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_true(dock._update_banner.visible, "an unseen banner stays")
+	assert_eq(scheduled.size(), 0, "no clock runs before the user is back")
+	plugin._on_editor_focus_in()
+	assert_true(plugin._post_update_banner_since_msec >= 0, "focus starts the minimum")
+	assert_eq(scheduled.size(), 1, "the recheck is scheduled from that moment")
+	assert_true(dock._update_banner.visible)
+	var started: int = plugin._post_update_banner_since_msec
+	plugin._on_editor_focus_in()
+	assert_eq(plugin._post_update_banner_since_msec, started, "later focus does not restart it")
+	plugin._dock = null
+	dock.free()
+	plugin._lifecycle = null
+	plugin.free()
+
+
+func test_another_banner_shown_meanwhile_is_never_withdrawn() -> void:
+	## dsarno on #1381: once a different banner (here Retry endpoint setup)
+	## replaces the completion banner, a later ready snapshot must not hide it.
+	var fixture := _post_update_banner_fixture([])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	plugin._lifecycle = _BlockingLifecycle.new()
+	plugin._present_endpoint_setup_failure("could not publish the endpoint pair")
+	plugin._lifecycle = fixture.lifecycle
+	assert_false(plugin._post_update_banner_active)
+	plugin._post_update_banner_since_msec = BANNER_NOW_MSEC - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_true(dock._update_banner.visible)
+	assert_contains(dock._update_label.text, "could not publish the endpoint pair")
+	_free_post_update_banner_fixture(fixture)
+
+
 func test_major_endpoint_activation_publishes_one_pair_before_repin() -> void:
 	var settings := EditorInterface.get_editor_settings()
 	var pair := {"http_port": 28111, "ws_port": 28112}
