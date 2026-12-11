@@ -257,7 +257,7 @@ def test_default_stdio_forwards_backend_options_to_attach(monkeypatch):
     assert calls == [
         [
             "--port",
-            "8000",
+            "8642",
             "--ws-port",
             "9500",
             "--exclude-domains",

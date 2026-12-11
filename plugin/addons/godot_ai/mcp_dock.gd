@@ -854,7 +854,7 @@ func _update_status() -> void:
 		status_color = Color.RED
 	elif state == ServerStateScript.FOREIGN_PORT:
 		## #647: the post-crash probe names the actual conflicting port
-		## (HTTP or WS) — don't blame port 8000 when 9500 is the occupant.
+		## (HTTP or WS) — don't blame the HTTP port when the WS port is the occupant.
 		var conflict_port: int = int(server_status.get("conflict_port", 0))
 		if conflict_port <= 0:
 			conflict_port = ClientConfigurator.http_port()

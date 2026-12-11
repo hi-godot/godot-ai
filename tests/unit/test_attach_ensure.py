@@ -1081,7 +1081,7 @@ async def test_foreign_http_occupant_never_spawns(tmp_path: Path) -> None:
     ensurer = BackendEnsurer(
         probe=probe,
         spawn=lambda *_args: spawns.append(True),  # type: ignore[arg-type,return-value]
-        port_check=lambda port: port != 8000,
+        port_check=lambda port: port != ensure_module.DEFAULT_HTTP_PORT,
         runtime_dir=tmp_path,
         health_timeout_seconds=0.05,
         poll_seconds=0.001,

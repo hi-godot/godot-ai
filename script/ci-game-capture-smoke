@@ -63,7 +63,7 @@ from _transport_auth import authorization_header  # noqa: E402
 # telemetry from CI (audit backlog). setdefault keeps explicit overrides.
 os.environ.setdefault("GODOT_AI_DISABLE_TELEMETRY", "true")
 
-SERVER_URL = os.environ.get("MCP_SERVER_URL", "http://127.0.0.1:8000/mcp")
+SERVER_URL = os.environ.get("MCP_SERVER_URL", "http://127.0.0.1:8642/mcp")
 HEADERS = {
     "Content-Type": "application/json",
     "Accept": "application/json, text/event-stream",

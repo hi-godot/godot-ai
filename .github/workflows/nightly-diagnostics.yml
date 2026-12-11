@@ -212,7 +212,7 @@ jobs:
           from fastmcp import Client
           from fastmcp.client.transports import StreamableHttpTransport
 
-          URL = "http://127.0.0.1:8000/mcp"
+          URL = "http://127.0.0.1:8642/mcp"
 
           async def open_scene() -> bool:
               transport = StreamableHttpTransport(
@@ -249,7 +249,7 @@ jobs:
           # --measure-baseline always exits nonzero with exactly one expected
           # contract line; the next step fails on anything beyond it.
           python script/stormtest.py --profile steady --seed 41001 --measure-baseline \
-            --target editor-a=http://127.0.0.1:8000/mcp \
+            --target editor-a=http://127.0.0.1:8642/mcp \
             --qualification-project "editor-a=$PWD/test_project" \
             --trace-out diagnostics/steady-41001-trace.json \
             2>&1 | tee diagnostics/steady-41001.log || true
@@ -282,7 +282,7 @@ jobs:
       - name: Sample post-quiescence editor and backend resources
         run: |
           editor='^godot --path test_project --editor'
-          backend='^python -m godot_ai --transport streamable-http --port 8000$'
+          backend='^python -m godot_ai --transport streamable-http --port 8642$'
           test "$(pgrep -c -f "$editor")" -eq 1
           test "$(pgrep -c -f "$backend")" -eq 1
           python -m script.qualification_resources \

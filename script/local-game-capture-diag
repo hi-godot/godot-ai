@@ -5,7 +5,7 @@ Local end-to-end diagnostic for editor_screenshot(source="game").
 Runs against an already-running Godot editor + plugin (whatever scene is
 currently open). Walks the full bridge:
 
-    1. connect to the MCP server (default http://127.0.0.1:8000/mcp)
+    1. connect to the MCP server (default http://127.0.0.1:8642/mcp)
     2. confirm a Godot session is registered
     3. dump autoload state + project.godot [autoload] section so you can
        eyeball whether _mcp_game_helper is actually persisted to disk
@@ -49,7 +49,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "script"))
 from _transport_auth import authorization_header  # noqa: E402
 
-DEFAULT_URL = os.environ.get("MCP_SERVER_URL", "http://127.0.0.1:8000/mcp")
+DEFAULT_URL = os.environ.get("MCP_SERVER_URL", "http://127.0.0.1:8642/mcp")
 HEADERS = {
     "Content-Type": "application/json",
     "Accept": "application/json, text/event-stream",
