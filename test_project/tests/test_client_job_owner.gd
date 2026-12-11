@@ -8,7 +8,7 @@ extends McpTestSuite
 ## from an in-flight client action, and `_check_action_timeouts` the sole
 ## watchdog. If processing is off while a worker is alive, that worker runs to
 ## completion and is never realised — the status sweep stays RUNNING forever
-## (which also disables Configure all) and a Configure row keeps its last
+## and a Configure row keeps its last
 ## published phase label. Nothing recovers short of an editor restart, which
 ## lands in the same state.
 ##

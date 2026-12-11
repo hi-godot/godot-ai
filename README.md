@@ -41,7 +41,7 @@ You need **Godot 4.7+**, [uv](https://docs.astral.sh/uv/getting-started/installa
    `your-project/addons/godot_ai/`.
 3. **Enable it:** **Project → Project Settings → Plugins → Godot AI**.
 4. **Connect your client:** in the **Godot AI** dock, press **Configure** next
-   to your client, or **Configure all**. Restart the client if it doesn't
+   to your client. Restart the client if it doesn't
    notice the change.
 
 <p align="center">

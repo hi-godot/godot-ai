@@ -95,7 +95,6 @@ var _status_label: Label
 var _body_scroll: ScrollContainer
 var _body: VBoxContainer
 var _client_grid: VBoxContainer
-var _client_configure_all_btn: Button
 var _client_empty_cta_btn: Button
 var _clients_summary_label: Label
 var _clients_window: Window
@@ -677,13 +676,6 @@ func _build_ui() -> void:
 	clients_margin.name = "Clients"
 	clients_margin.add_child(clients_tab)
 	tabs.add_child(clients_margin)
-
-	_client_configure_all_btn = Button.new()
-	_client_configure_all_btn.text = "Configure all"
-	_client_configure_all_btn.tooltip_text = "Configure every client that isn't already pointing at this server"
-	_client_configure_all_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
-	_client_configure_all_btn.pressed.connect(_on_configure_all_clients)
-	clients_tab.add_child(_client_configure_all_btn)
 
 	var clients_scroll := ScrollContainer.new()
 	clients_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2189,24 +2181,6 @@ func _on_refresh_clients_pressed() -> void:
 	_request_client_status_refresh(true)
 
 
-func _on_configure_all_clients() -> void:
-	## Per-row Configure already bypasses the RUNNING gate. INCOMPATIBLE
-	## skips health interpretation (#916), so Configure all must do the same
-	## even if a status sweep is still in flight — `_set_incompatible_server`
-	## does not reset `_refresh_state`.
-	if (
-		ClientRefreshStateScript.should_disable_client_actions(_client_refresh_state())
-		and not _server_blocks_client_health()
-	):
-		return
-	for client_id in _client_rows:
-		var status: Client.Status = _client_rows[client_id].get("status", Client.Status.NOT_CONFIGURED)
-		if status == Client.Status.CONFIGURED:
-			continue
-		_on_configure_client(String(client_id))
-	_refresh_clients_summary()
-
-
 func _on_open_clients_window() -> void:
 	if _clients_window == null:
 		return
@@ -2814,11 +2788,6 @@ func _refresh_clients_summary() -> void:
 			else " (client probe still running)"
 		)
 	_clients_summary_label.text = text
-	if _client_configure_all_btn != null:
-		_client_configure_all_btn.disabled = (
-			ClientRefreshStateScript.should_disable_client_actions(refresh_state)
-			and not _server_blocks_client_health()
-		)
 	if _client_empty_cta_btn != null:
 		_client_empty_cta_btn.visible = configured == 0 and _client_status_refresh_has_completed()
 	_refresh_drift_banner(mismatched_ids)

@@ -441,9 +441,9 @@ func test_client_rows_show_config_file_buttons_only_for_file_clients() -> void:
 
 
 func test_incompatible_server_does_not_paint_client_rows_error() -> void:
-	## INCOMPATIBLE skips health interpretation so Configure / Configure all
+	## INCOMPATIBLE skips health interpretation so Configure
 	## can still write pins (#916). Rows must not be painted ERROR/red with
-	## the blocked-server paragraph — that made Configure all unusable.
+	## the blocked-server paragraph — that made Configure unusable.
 	_dock.present_lifecycle_snapshot({
 		"state": McpServerState.INCOMPATIBLE,
 		"message": "Port 8000 is occupied by godot-ai server v1.2.10; plugin expects v2.2.0.",
@@ -465,7 +465,7 @@ func test_incompatible_server_does_not_paint_client_rows_error() -> void:
 		"blocked-server message must not be stamped onto every client row"
 	)
 	assert_eq(name_label.text, display_name,
-		"row caption stays the display name so Configure all remains usable")
+		"row caption stays the display name so Configure remains usable")
 
 
 func test_drift_banner_clears_after_per_row_reconfigure() -> void:
@@ -625,47 +625,6 @@ func test_failed_update_ends_the_finishing_window() -> void:
 	assert_eq(_dock._status_label.text, "Connection blocked")
 	_dock._update_status()
 	assert_eq(_dock._status_label.text, "Connection blocked")
-
-
-func test_configure_all_dispatches_while_incompatible() -> void:
-	## The write path must run while INCOMPATIBLE — Configure writes an
-	## explicit url + live plugin version and does not need a healthy occupant.
-	var blocked := {
-		"state": McpServerState.INCOMPATIBLE,
-		"message": "Port 8000 is occupied by godot-ai server v1.2.10; plugin expects v2.2.0.",
-	}
-	var dock := _ClientActionRecordingDock.new()
-	dock.present_lifecycle_snapshot(blocked)
-	dock._client_rows["claude_code"] = {"status": McpClient.Status.NOT_CONFIGURED}
-	dock._client_rows["cursor"] = {"status": McpClient.Status.CONFIGURED}
-
-	dock._on_configure_all_clients()
-	var configured := dock.configured_ids.duplicate()
-	dock.free()
-
-	assert_eq(configured, ["claude_code"] as Array[String],
-		"Configure all must dispatch writes for unconfigured rows while INCOMPATIBLE")
-
-
-func test_configure_all_dispatches_while_incompatible_refresh_running() -> void:
-	## `_set_incompatible_server()` can flip INCOMPATIBLE without clearing
-	## `_refresh_state`. Per-row Configure already ignores RUNNING; Configure
-	## all must too, or the button stays dead until the sweep finishes.
-	var blocked := {
-		"state": McpServerState.INCOMPATIBLE,
-		"message": "Port 8000 is occupied by godot-ai server v1.2.10; plugin expects v2.2.0.",
-	}
-	var dock := _ClientActionRecordingDock.new()
-	dock.present_lifecycle_snapshot(blocked)
-	dock.present_client_work_snapshot({"refresh_state": McpClientRefreshState.RUNNING})
-	dock._client_rows["claude_code"] = {"status": McpClient.Status.NOT_CONFIGURED}
-
-	dock._on_configure_all_clients()
-	var configured := dock.configured_ids.duplicate()
-	dock.free()
-
-	assert_eq(configured, ["claude_code"] as Array[String],
-		"Configure all must dispatch while INCOMPATIBLE even if a refresh is RUNNING")
 
 
 func test_post_update_repin_is_one_restricted_owned_worker() -> void:
@@ -1464,17 +1423,6 @@ func test_finalize_action_buttons_reenables_after_in_flight() -> void:
 		"Configure button must re-enable after the worker resolves")
 	assert_false((row["remove_btn"] as Button).disabled,
 		"Remove button must re-enable too")
-
-
-func test_timed_out_client_refresh_reenables_configure_all() -> void:
-	_dock._build_ui()
-	_dock.present_client_work_snapshot({
-		"refresh_state": McpClientRefreshState.RUNNING_TIMED_OUT,
-	})
-	assert_contains(_dock._clients_summary_label.text, "client probe still running",
-		"Timed-out refreshes should still be visible in the summary")
-	assert_false(_dock._client_configure_all_btn.disabled,
-		"Timed-out refreshes must not keep client actions disabled")
 
 
 func test_timed_out_client_action_keeps_one_slot_until_result_is_inspected() -> void:
