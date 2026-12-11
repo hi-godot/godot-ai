@@ -65,10 +65,14 @@ files read back by the plugin, Windows treats `/` and `\` in the launcher
 command as the same; other platforms compare it exactly, and arguments are
 always compared exactly. After an
 update restarts the editor and the live tree verifies, the plugin repins
-configured clients automatically when exact old-launch readback matches. **Configure all** is manual
-remediation when that repin reports drift or failure, and remains the explicit
-repair path after a port
-change, telemetry toggle, or tool-domain change. Never silently fall back to a
+configured clients automatically when exact old-launch readback matches. The
+drift banner's **Reconfigure** button is the manual repair when the
+post-update repin reports drift, and after a port change, telemetry toggle or
+tool-domain change. Use the drift banner's **Reconfigure** button to update
+stale clients. Click **Use With This Editor** on a row for a client set up for
+another running server. Click **Retry** on a row for a client the plugin could
+not read, or **Retry client migration** in the update banner when the
+post-update repin fails and startup stays blocked. Never silently fall back to a
 bare `uvx` command for these entries—report ERROR and leave the config untouched
 when no verified tier exists.
 
@@ -693,8 +697,10 @@ and relocated directories follow the
 
 ## Automatic repair
 
-The Settings tab has an **Automatically repair client configuration** switch,
-which defaults to off (`godot_ai/auto_reconfigure_clients`). After the editor
+The Settings tab has a **Keep this project's clients up to date** switch,
+which is on for new installs (`godot_ai/auto_reconfigure_clients`); an install
+that existed before keeps its saved setting. It never moves a
+client that another running editor is using; **Use With This Editor** does that. After the editor
 connects to an authenticated backend, enabling it repairs changed launch
 settings only for entries this project explicitly configured. A successful
 Configure records the exact launch even when the switch is off. Configure from

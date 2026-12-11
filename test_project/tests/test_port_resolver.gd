@@ -788,3 +788,11 @@ func test_snapshot_diagnostics_bound_distinct_ancestor_failures() -> void:
 	assert_eq(diagnostics[0].depth, 0)
 	assert_eq(diagnostics[7].depth, 7)
 	assert_false(JSON.stringify(diagnostics).contains("private-canary"))
+
+
+func test_a_failed_lsof_never_reads_as_a_free_port() -> void:
+	## CodeRabbit #1370: off Windows, only a clean lsof answer says FREE.
+	assert_eq(McpPortResolver.lsof_occupancy(0, "4242"), McpPortResolver.PortOccupancy.OCCUPIED)
+	assert_eq(McpPortResolver.lsof_occupancy(1, ""), McpPortResolver.PortOccupancy.FREE, "exit 1 with nothing printed: no listener")
+	assert_eq(McpPortResolver.lsof_occupancy(1, "lsof: WARNING: can't stat()"), McpPortResolver.PortOccupancy.UNKNOWN, "an error is not an answer")
+	assert_eq(McpPortResolver.lsof_occupancy(127, ""), McpPortResolver.PortOccupancy.UNKNOWN, "lsof missing")

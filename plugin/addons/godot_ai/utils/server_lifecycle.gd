@@ -113,6 +113,10 @@ var _next_episode_id := 0
 var _plan: Dictionary = {}
 var _transport
 var _process_grant
+## The server instance last proven under `_owned_instance_grant`; read only
+## while that grant is still `_process_grant` (see owned_server_instance_id).
+var _owned_instance_grant
+var _owned_instance_id := ""
 var _replacement_authorization
 var _effect: Dictionary = {}
 
@@ -219,11 +223,16 @@ func force_restart_server() -> bool:
 	return true
 
 
-func authorize_replacement(now_msec := -1, ttl_msec := REPLACEMENT_TTL_MS) -> bool:
+## `expected` is the server the user confirmed (instance_id, version, port).
+## When given, a different server blocking now is never authorized, even if
+## it is replaceable: the user did not see it.
+func authorize_replacement(now_msec := -1, ttl_msec := REPLACEMENT_TTL_MS, expected := {}) -> bool:
 	if str(_episode.get("state")) != BLOCKED:
 		return false
 	var target: Dictionary = _episode.get("blocked_target", {})
 	if not bool(target.get("replaceable", false)):
+		return false
+	if not expected.is_empty() and not _is_same_server(target, expected):
 		return false
 	if now_msec < 0:
 		now_msec = Time.get_ticks_msec()
@@ -269,9 +278,17 @@ func replace_authorized(now_msec := -1) -> bool:
 	return true
 
 
-func request_replacement() -> bool:
+func request_replacement(expected := {}) -> bool:
 	var now := Time.get_ticks_msec()
-	return authorize_replacement(now) and replace_authorized(now)
+	return authorize_replacement(now, REPLACEMENT_TTL_MS, expected) and replace_authorized(now)
+
+
+static func _is_same_server(target: Dictionary, expected: Dictionary) -> bool:
+	return (
+		str(target.get("instance_id", "")) == str(expected.get("instance_id", ""))
+		and str(target.get("version", "")) == str(expected.get("version", ""))
+		and int(target.get("port", 0)) == int(expected.get("port", 0))
+	)
 
 
 func can_recover_incompatible_server() -> bool:
@@ -484,6 +501,7 @@ func _adoption_watch_after(delay_seconds: float, episode_id: int) -> void:
 ## owned again); every other outcome keeps the block exactly as it was and
 ## waits for the next check. Never launches.
 func _complete_adoption_watch_probe(result: Dictionary) -> void:
+	_retire_owned_identity_if_gone(result)
 	if str(result.get("outcome", "")) == "compatible":
 		var transport = result.get("transport")
 		var disposition := str(result.get("owned_disposition", ""))
@@ -565,6 +583,7 @@ func _complete_probe(result: Dictionary) -> void:
 			launch_plan["baseline_instance_id"] = str(result.get("baseline_instance_id", ""))
 			_request_effect(LAUNCH, launch_plan)
 		_:
+			_retire_owned_identity_if_gone(result)
 			## A start probe whose occupant is unproven says nothing final: the
 			## port may clear by itself (a peer server slow to answer, a listener
 			## table Windows could not read), so it is re-probed on the endpoint
@@ -707,6 +726,9 @@ func _ready(kind: String, transport, version: String) -> void:
 		_block("invalid_transport", "The server returned invalid transport authority.")
 		return
 	_transport = transport
+	if has_managed_server():
+		_owned_instance_grant = _process_grant
+		_owned_instance_id = str(transport.server_instance_id())
 	_ready_since_msec = maxi(1, Time.get_ticks_msec())
 	_episode["state"] = READY
 	_episode["phase"] = ""
@@ -846,7 +868,7 @@ func _retry_effect_after(kind: String, payload: Dictionary, delay_seconds: float
 func _execute_effect(kind: String, payload: Dictionary) -> Dictionary:
 	match kind:
 		PROBE:
-			return _effect_probe(payload)
+			return _effect_probe_owned(payload)
 		LAUNCH:
 			return _effect_launch(payload)
 		PROVE:
@@ -858,10 +880,11 @@ func _execute_effect(kind: String, payload: Dictionary) -> Dictionary:
 	return {"ok": false, "reason": "unknown_effect"}
 
 
-func _effect_probe(payload: Dictionary) -> Dictionary:
+## The probe, plus what became of the owned process. Every outcome carries
+## that disposition, so a blocked result can still retire the identity of a
+## server that is gone.
+func _effect_probe_owned(payload: Dictionary) -> Dictionary:
 	var port := int(payload.http_port)
-	var expected_version := str(payload.expected_version)
-	var expected_ws_port := int(payload.expected_ws_port)
 	var grant = payload.get("grant")
 	var disposition := "gone"
 	if grant != null:
@@ -873,6 +896,24 @@ func _effect_probe(payload: Dictionary) -> Dictionary:
 		if disposition == "unproven":
 			return _blocked_probe_result("process_authority_mismatch", port, {}, false,
 				"managed process identity could not be proven; click Restart to retry")
+	var result := _effect_probe(payload.merged({"owned_disposition": disposition}, true))
+	if not result.has("owned_disposition"):
+		result["owned_disposition"] = disposition
+	## Who holds the port, for the Replace confirmation's wording only. Found
+	## here on the worker so the dialog never waits on netstat.
+	if str(result.get("reason", "")) in ["incompatible", "occupied"] and result.get("target") is Dictionary:
+		result["target"]["pids"] = PortResolver.find_all_pids_on_port(int(payload.http_port))
+	return result
+
+
+## `owned_disposition` in the payload is the owned process's state as
+## `_effect_probe_owned` proved it; absent, there is no owned process.
+func _effect_probe(payload: Dictionary) -> Dictionary:
+	var port := int(payload.http_port)
+	var expected_version := str(payload.expected_version)
+	var expected_ws_port := int(payload.expected_ws_port)
+	var grant = payload.get("grant")
+	var disposition := str(payload.get("owned_disposition", "gone"))
 	var listeners := PortResolver.windows_listener_snapshot() if OS.get_name() == "Windows" else {}
 	var capability := _read_capability(port)
 	var live := _probe_with_capability(port, capability, int(payload.timeout_ms), listeners)
@@ -2010,6 +2051,9 @@ static func project_status_payload(parsed: Dictionary) -> Dictionary:
 		"ws_port": int(parsed.get("ws_port", 0)),
 		"instance_id": str(parsed.get("instance_id", "")),
 		"package_path": str(parsed.get("package_path", "")),
+		## Self-reported launcher ("plugin", "attach", "external"). Advisory
+		## only: it may narrow what the plugin does on its own, never widen it.
+		"owner_type": str(parsed.get("owner_type", "")),
 	}
 	var leases: Variant = parsed.get("active_lease_count")
 	if leases is int or leases is float:
@@ -2068,12 +2112,20 @@ static func _blocked_probe_result(
 	if reason == "port_occupancy_unknown":
 		message = "Windows could not query listening ports; retry when port discovery is available."
 	elif replaceable:
-		message = "Port %d is occupied by godot-ai v%s; choose Replace to continue." % [port, version]
+		## States the fact only. The dock appends the action, named after the
+		## button it actually shows; "choose Replace" named one that never existed.
+		message = "Port %d is in use by godot-ai v%s." % [port, version]
 	return {
 		"outcome": "blocked",
 		"reason": reason,
 		"message": message,
-		"target": {"instance_id": instance_id, "version": version, "port": port, "replaceable": replaceable},
+		"target": {
+			"instance_id": instance_id,
+			"version": version,
+			"port": port,
+			"replaceable": replaceable,
+			"owner_type": str(live.get("owner_type", "")),
+		},
 	}
 
 
@@ -2372,7 +2424,7 @@ static func stale_pre_v4_message(port: int, version: String) -> String:
 		"Port %d is held by a Godot AI %s server that an AI client attached before the update "
 		+ "keeps alive. Quit and relaunch that client (restarting its MCP server is not enough); "
 		+ "the old server exits on its own within about three minutes, and the editor retries "
-		+ "meanwhile. Otherwise click Restart Server afterwards."
+		+ "meanwhile. Otherwise click Replace Server… afterwards."
 	) % [port, version]
 
 
@@ -2419,6 +2471,12 @@ func get_status_dict() -> Dictionary:
 		"can_recover_incompatible": can_recover_incompatible_server(),
 		"conflict_port": int(_episode.get("blocked_target", {}).get("port", 0)),
 		"conflict_version": str(_episode.get("blocked_target", {}).get("version", "")),
+		## Identity of the blocking server, for confirmation wording and for
+		## the post-update exact-instance rule. Never authority on its own.
+		"conflict_instance_id": str(_episode.get("blocked_target", {}).get("instance_id", "")),
+		"conflict_owner_type": str(_episode.get("blocked_target", {}).get("owner_type", "")),
+		## Processes the probe saw on the port. Wording only, never authority.
+		"conflict_pids": (_episode.get("blocked_target", {}).get("pids", []) as Array).duplicate(),
 		## Wording-only hint from the untrusted pre-v4 peek; never authority.
 		"blocked_hint": str(_episode.get("blocked_target", {}).get("hint", "")),
 		"keep_alive": bool(_plan.get("keep_alive", false)),
@@ -2438,6 +2496,56 @@ func get_server_pid() -> int:
 
 func is_connection_blocked() -> bool:
 	return str(_episode.get("state")) != READY
+
+
+## Instance id of the server this editor launched and still owns, or "" when
+## it owns none (adopted, blocked, or stopped). Recorded before an update so
+## the reloaded plugin can tell its own leftover server from another editor's.
+##
+## The id is kept with the process grant it was proven under, so a brief
+## transport loss does not read as "owns nothing"; a new or dropped grant
+## invalidates it.
+## A probe that finds the owned process gone or replaced proves that
+## whatever now holds the port is not the server this editor launched.
+func _retire_owned_identity_if_gone(result: Dictionary) -> void:
+	if str(result.get("owned_disposition", "")) in ["gone", "replaced"]:
+		_owned_instance_grant = null
+		_owned_instance_id = ""
+
+
+## The owned server's identity and what proves it, for
+## `owned_identity_still_proven` to check off the main thread before an
+## update records it. {} when this editor owns no server.
+func owned_identity_evidence() -> Dictionary:
+	var instance_id := owned_server_instance_id()
+	if instance_id.is_empty() or _process_grant == null:
+		return {}
+	return {"instance_id": instance_id, "grant": _process_grant, "port": int(_plan.get("http_port", 0))}
+
+
+## Worker-safe. The owned process is alive, is still the process the grant
+## names, and still listens on the port. A cached id alone (transport lost,
+## a probe not yet run) proves none of that.
+static func owned_identity_still_proven(evidence: Dictionary) -> bool:
+	var grant = evidence.get("grant")
+	if grant == null:
+		return false
+	var pid := int(grant.process_id())
+	var alive := PortResolver.pid_alive(pid)
+	var fingerprint := PortResolver.process_fingerprint(pid) if alive else ""
+	if _owned_process_disposition(grant, alive, fingerprint) != "owned":
+		return false
+	return PortResolver.find_all_pids_on_port(int(evidence.get("port", 0))).has(pid)
+
+
+func owned_server_instance_id() -> String:
+	if not has_managed_server():
+		return ""
+	if _transport != null:
+		return str(_transport.server_instance_id())
+	if _owned_instance_grant == _process_grant:
+		return _owned_instance_id
+	return ""
 
 
 func has_managed_server() -> bool:

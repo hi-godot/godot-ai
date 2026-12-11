@@ -1,4 +1,4 @@
-"""Configure all uses the real job owner and preserves unrelated client data."""
+"""Queued Configure clicks use the real job owner and preserve unrelated client data."""
 
 import json
 import shutil
@@ -94,16 +94,16 @@ func run() -> void:
     owner.action_completed.connect(plugin._on_client_action_completed)
     owner.activate()
     dock.present_client_work_snapshot(owner.snapshot())
-    dock._on_configure_all_clients()
-    check(owner._action_threads.size() == 1, "Configure all starts exactly one worker")
+    dock._client_rows.fixture_a.configure_btn.pressed.emit()
+    dock._client_rows.fixture_b.configure_btn.pressed.emit()
+    check(dock._configure_confirm == null or not dock._configure_confirm.visible,
+        "a client with no entry elsewhere is configured without asking")
+    check(owner._action_threads.size() == 1, "two Configure clicks start exactly one worker")
     check(owner.snapshot().action_phases.get("fixture_b") == "queued", "second row is queued")
     var queued_button: Button = dock._client_rows.fixture_b.configure_btn
-    check(queued_button.text == "Cancel queued" and not queued_button.disabled,
+    check(queued_button.text == "Cancel Queued" and not queued_button.disabled,
         "queued operation exposes an enabled Cancel button")
     check(dock._client_rows.fixture_b.remove_btn.disabled, "opposite queued action stays disabled")
-    dock._on_configure_all_clients()
-    check(owner.snapshot().action_phases.get("fixture_b") == "queued",
-        "Configure all again does not interpret queued entries as Cancel clicks")
     queued_button.pressed.emit()
     check(cancellations.size() == 1, "real queued button emits one cancellation")
     if cancellations.size() == 1:
@@ -139,7 +139,7 @@ func run() -> void:
     deadline = Time.get_ticks_msec() + 15000
     while results.size() < 2 and Time.get_ticks_msec() < deadline:
         await get_tree().process_frame
-    check(results.size() == 2, "both Configure all actions completed")
+    check(results.size() == 2, "both Configure actions completed")
     if results.size() == 2:
         check(results[0].id == "fixture_a" and results[1].id == "fixture_b",
             "UI queue preserves order")

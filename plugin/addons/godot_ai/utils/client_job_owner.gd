@@ -16,6 +16,7 @@ const ClientRegistry := preload("res://addons/godot_ai/clients/_registry.gd")
 const JsonStrategy := preload("res://addons/godot_ai/clients/_json_strategy.gd")
 const TomlStrategy := preload("res://addons/godot_ai/clients/_toml_strategy.gd")
 const DshStrategy := preload("res://addons/godot_ai/clients/_dsh_strategy.gd")
+const PortResolver := preload("res://addons/godot_ai/utils/port_resolver.gd")
 const CliStrategy := preload("res://addons/godot_ai/clients/_cli_strategy.gd")
 const RefreshState := preload("res://addons/godot_ai/utils/mcp_client_refresh_state.gd")
 const MutationLock := preload("res://addons/godot_ai/utils/client_mutation_lock.gd")
@@ -165,6 +166,10 @@ func _queue_repairs(results: Dictionary) -> void:
 		if key.is_empty() or _repair_attempts.has(key) or result.get("status") != Client.Status.CONFIGURED_MISMATCH:
 			continue
 		if _repair_keys_in_flight.has(client_id):
+			continue
+		## Another open editor is using it, or a port it names could not be
+		## checked: moving it is the user's call.
+		if result.has("elsewhere_port") or _names_a_port_not_seen_free(result):
 			continue
 		_repair_attempts[key] = true
 		_repair_keys_in_flight[client_id] = {"key": key, "generation": _repair_generation}
@@ -962,7 +967,109 @@ func _run_status_refresh(
 			"repair_attempt_key": ClientConfigurator.repair_attempt_key(client_id, context, resolved_launch),
 			"repair_generation": int(context.get("repair_generation", -1)),
 		}
+	_mark_entries_for_other_editors(results, context)
 	return {"results": results, "generation": generation}
+
+
+## A mismatched entry whose only endpoint is another local port with a live
+## listener is most likely right for another open editor. The status stays
+## CONFIGURED_MISMATCH, because repair and the post-update repin read it;
+## `elsewhere_port` only tells the Dock to show the entry as in use
+## elsewhere instead of warning about it. Runs on the status worker.
+##
+## Each such row also carries `live_ports`, `{port: PortOccupancy}` for every
+## other local port its entries name, so Configure and Reconfigure can tell
+## another editor's entry from a stale one without a listener check of their
+## own on the editor's main thread. A failed observation stays UNKNOWN.
+static func _mark_entries_for_other_editors(results: Dictionary, context: Dictionary) -> void:
+	var our_port := int(context.get("http_port", ClientConfigurator.http_port()))
+	var our_pin := ClientConfigurator._pypi_pin_version(str(context.get("plugin_version", "")))
+	var candidates := {}
+	var row_ports := {}
+	var all_ports := []
+	for client_id in results:
+		var row: Dictionary = results[client_id]
+		if int(row.get("status", -1)) != Client.Status.CONFIGURED_MISMATCH:
+			continue
+		if not str(row.get("error_msg", "")).is_empty():
+			continue
+		var preview := ClientConfigurator.configure_preview(String(client_id), context)
+		var ports := _foreign_local_ports(preview, our_port)
+		if ports.is_empty():
+			var version := _only_other_version(preview, our_port, our_pin)
+			if not version.is_empty():
+				row["other_version"] = version
+			continue
+		row_ports[client_id] = ports
+		for port in ports:
+			if not all_ports.has(port):
+				all_ports.append(port)
+		var port := _only_foreign_port(preview, our_port)
+		if port > 0:
+			candidates[client_id] = port
+	if all_ports.is_empty():
+		return
+	var occupancy := PortResolver.ports_occupancy(all_ports)
+	for client_id in row_ports:
+		var seen := {}
+		for port in row_ports[client_id]:
+			seen[port] = int(occupancy.get(port, PortResolver.PortOccupancy.UNKNOWN))
+		(results[client_id] as Dictionary)["live_ports"] = seen
+	for client_id in candidates:
+		if int(occupancy.get(candidates[client_id], -1)) == PortResolver.PortOccupancy.OCCUPIED:
+			(results[client_id] as Dictionary)["elsewhere_port"] = int(candidates[client_id])
+
+
+## True when the sweep saw another server on a port the entry names, or
+## could not check one: auto-repair then leaves the client for its row.
+static func _names_a_port_not_seen_free(result: Dictionary) -> bool:
+	var live: Dictionary = result.get("live_ports", {})
+	for port in live:
+		if int(live[port]) != PortResolver.PortOccupancy.FREE:
+			return true
+	return false
+
+
+## Every local port other than ours that a readable preview's entries name.
+static func _foreign_local_ports(preview: Dictionary, our_port: int) -> Array:
+	var ports := []
+	for entry in preview.get("entries", []):
+		var port := int(entry.get("port", 0))
+		if port > 0 and port != our_port and str(entry.get("host", "")).is_empty() and not ports.has(port):
+			ports.append(port)
+	return ports
+
+
+## The one pinned version every entry names when all of them already use
+## our port but pin a different Godot AI version; "" otherwise.
+static func _only_other_version(preview: Dictionary, our_port: int, our_pin: String) -> String:
+	if not bool(preview.get("inspected", false)) or our_pin.is_empty():
+		return ""
+	var found := ""
+	for entry in preview.get("entries", []):
+		var version := str(entry.get("version", ""))
+		if int(entry.get("port", 0)) != our_port or version.is_empty() or version == our_pin:
+			return ""
+		if not found.is_empty() and found != version:
+			return ""
+		found = version
+	return found
+
+
+## The one local port every entry of a readable preview names, other than
+## ours; 0 when any entry is remote, unknown, ours, or names another port.
+static func _only_foreign_port(preview: Dictionary, our_port: int) -> int:
+	if not bool(preview.get("inspected", false)):
+		return 0
+	var found := 0
+	for entry in preview.get("entries", []):
+		var port := int(entry.get("port", 0))
+		if not bool(entry.get("known", false)) or not str(entry.get("host", "")).is_empty():
+			return 0
+		if port <= 0 or port == our_port or (found != 0 and found != port):
+			return 0
+		found = port
+	return found
 
 
 func _poll_refresh() -> void:
@@ -992,6 +1099,12 @@ func _finish_refresh(
 	if _refresh_state != RefreshState.SHUTTING_DOWN:
 		_refresh_state = RefreshState.IDLE
 	if not _client_health_blocked and _refresh_state != RefreshState.SHUTTING_DOWN:
+		## Each row says when its sweep started, so a reader waiting for an
+		## observation newer than some moment can tell this sweep's from one
+		## that was already running.
+		for client_id in results:
+			if results[client_id] is Dictionary:
+				(results[client_id] as Dictionary)["sweep_started_msec"] = _refresh_started_msec
 		status_refresh_completed.emit(results.duplicate(true))
 		_complete_mcp_status_waiters(results, completed_generation, mcp_error)
 		_queue_repairs(results)

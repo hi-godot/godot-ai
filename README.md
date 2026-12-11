@@ -41,7 +41,7 @@ You need **Godot 4.7+**, [uv](https://docs.astral.sh/uv/getting-started/installa
    `your-project/addons/godot_ai/`.
 3. **Enable it:** **Project → Project Settings → Plugins → Godot AI**.
 4. **Connect your client:** in the **Godot AI** dock, press **Configure** next
-   to your client, or **Configure all**. Restart the client if it doesn't
+   to your client. Restart the client if it doesn't
    notice the change.
 
 <p align="center">
@@ -88,6 +88,25 @@ touch other server entries. **Remove** affects only the selected scope.
 Launch Godot from the project directory so the client CLI writes configuration
 in the right place. Claude Code also requires one-time approval from `claude`
 run inside that project.
+
+</details>
+
+<details>
+<summary><strong>Two editors at once</strong></summary>
+
+Two Godot editors share one Godot AI server and one client entry when they use
+the same ports and Godot AI version. The AI lists the connected editors with the
+`session_manage` tool's `list` op and picks one for the commands that follow
+with `session_activate`.
+
+When the AI works in both editors at once, for example with parallel agents, it
+must pass the `session_id` argument on every tool call instead of using
+`session_activate`. Switching the active editor affects the other agent too.
+
+If the projects have different Godot AI versions, the second editor cannot join.
+Choose other ports in the **Settings** tab of **Clients & Tools** under
+**Server Ports**. Then press **Configure** in that editor for the clients you
+want to use.
 
 </details>
 

@@ -90,7 +90,7 @@ untouched - routing applies to single-image captures.
    from this machine) in Editor Settings - not plain text, but local
    obfuscation only. Alternatively set `GROQ_API_KEY`, `GOOGLE_API_KEY` or
    `XAI_API_KEY`; the environment variable takes priority over the stored key.
-6. Press **Test connection** - it sends the same image-bearing request as
+6. Press **Test Connection** - it sends the same image-bearing request as
    real routing (with the placeholder image), so one click validates key +
    model existence + image capability. A wrong or retired model id fails
    loudly right where you entered it.
@@ -105,7 +105,7 @@ untouched - routing applies to single-image captures.
   local obfuscation, not a secret vault.
 - The model id is yours to maintain: when a provider retires a model, replace
   the id in the settings (the provider notifies the account holder - not this
-  repo). A stale id surfaces as a loud `Test connection` failure and as a
+  repo). A stale id surfaces as a loud `Test Connection` failure and as a
   "Vision routing unavailable" note on routed screenshots, never as a silent
   wrong-model call.
 - Routing only applies when the connected model is expected to be text-only;

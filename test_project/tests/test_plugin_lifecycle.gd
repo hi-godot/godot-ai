@@ -90,7 +90,7 @@ class FakeLifecycleActions:
 		restart_calls += 1
 		return true
 
-	func request_replacement() -> bool:
+	func request_replacement(_expected := {}) -> bool:
 		recover_calls += 1
 		return true
 
@@ -454,6 +454,107 @@ func test_status_projection_keeps_instance_binding_and_drops_unknowns() -> void:
 	assert_false(projected.has("not_public"))
 
 
+func test_blocked_target_carries_owner_type_and_instance_to_the_status() -> void:
+	## The post-update rule and the Restart confirmation need to know whose
+	## server blocks the port; the status dict exposes it, the target keeps it.
+	var live := Lifecycle.project_status_payload({
+		"name": "godot-ai", "server_version": "4.0.2", "ws_port": 9500,
+		"instance_id": INSTANCE, "owner_type": "plugin",
+	})
+	assert_eq(live.owner_type, "plugin")
+	var blocked := Lifecycle._blocked_probe_result("incompatible", 8000, live, true)
+	assert_eq(blocked.target.owner_type, "plugin")
+	assert_eq(blocked.target.instance_id, INSTANCE)
+	var manager := _manual_lifecycle()
+	manager.start_server()
+	manager._block("incompatible", "fixture", blocked.target)
+	var status := manager.get_status_dict()
+	assert_eq(status.conflict_instance_id, INSTANCE)
+	assert_eq(status.conflict_owner_type, "plugin")
+	assert_eq(status.conflict_version, "4.0.2")
+	assert_eq(manager.owned_server_instance_id(), "", "a blocked editor owns no server")
+
+
+func test_owned_identity_survives_a_transport_loss_but_not_the_grant() -> void:
+	## CodeRabbit #1370: an update that starts during a brief transport loss
+	## must still know which server this editor owns.
+	var manager := _manual_lifecycle()
+	manager.start_server()
+	manager._process_grant = Authority.OwnedProcessGrant.new(424242, "fixture-fingerprint", 1)
+	var episode := manager.episode_snapshot()
+	manager.complete_effect(episode.id, Lifecycle.PROBE, {
+		"outcome": "compatible",
+		"owned_disposition": "owned",
+		"version": VERSION,
+		"transport": Authority.TransportAuthority.new(8000, 9500, INSTANCE, HTTP, WS),
+	})
+	assert_eq(manager.owned_server_instance_id(), INSTANCE)
+	manager.transport_lost()
+	assert_eq(manager.owned_server_instance_id(), INSTANCE, "a lost transport keeps the owned identity")
+	manager._process_grant = Authority.OwnedProcessGrant.new(434343, "other-fingerprint", 1)
+	assert_eq(manager.owned_server_instance_id(), "", "a new grant has proven nothing yet")
+	manager._process_grant = null
+	assert_eq(manager.owned_server_instance_id(), "", "no grant, no owned server")
+
+
+func test_a_blocked_probe_that_finds_the_owned_process_gone_retires_its_identity() -> void:
+	## CodeRabbit #1370: if the owned server died and an older one took the
+	## port, the update must not record the dead server as this editor's.
+	var manager := _manual_lifecycle()
+	manager.start_server()
+	var grant := Authority.OwnedProcessGrant.new(424242, "fixture-fingerprint", 1)
+	manager._process_grant = grant
+	var episode := manager.episode_snapshot()
+	manager.complete_effect(episode.id, Lifecycle.PROBE, {
+		"outcome": "compatible",
+		"owned_disposition": "owned",
+		"version": VERSION,
+		"transport": Authority.TransportAuthority.new(8000, 9500, INSTANCE, HTTP, WS),
+	})
+	manager.transport_lost()
+	var blocked := {"outcome": "blocked", "reason": "incompatible", "message": "older server", "target": {}}
+	manager._complete_probe(blocked.merged({"owned_disposition": "owned"}))
+	manager._process_grant = grant
+	assert_eq(manager.owned_server_instance_id(), INSTANCE, "a block alone proves nothing about the owned process")
+	manager._complete_probe(blocked.merged({"owned_disposition": "gone"}))
+	manager._process_grant = grant
+	assert_eq(manager.owned_server_instance_id(), "", "the owned process is gone: its identity goes with it")
+
+
+func test_an_adoption_watch_probe_that_finds_the_owned_process_gone_retires_its_identity() -> void:
+	## CodeRabbit #1370: the adoption watch's probes bypass the start probe's
+	## handling; a gone result there must clear the identity too.
+	var manager := _manual_lifecycle()
+	manager.start_server()
+	var grant := Authority.OwnedProcessGrant.new(424242, "fixture-fingerprint", 1)
+	manager._process_grant = grant
+	manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, {
+		"outcome": "compatible",
+		"owned_disposition": "owned",
+		"version": VERSION,
+		"transport": Authority.TransportAuthority.new(8000, 9500, INSTANCE, HTTP, WS),
+	})
+	manager.transport_lost()
+	manager._complete_adoption_watch_probe({"outcome": "blocked", "owned_disposition": "gone"})
+	manager._process_grant = grant
+	assert_eq(manager.owned_server_instance_id(), "")
+
+
+func test_an_update_records_ownership_only_while_the_process_proves_it() -> void:
+	## CodeRabbit #1370: a cached id is not proof. A dead process, or a live
+	## one that no longer holds the port, records no ownership.
+	assert_false(Lifecycle.owned_identity_still_proven({}))
+	var dead := Authority.OwnedProcessGrant.new(999999, "fixture-fingerprint", 1)
+	assert_false(Lifecycle.owned_identity_still_proven({"instance_id": INSTANCE, "grant": dead, "port": 8000}))
+	var pid := OS.get_process_id()
+	var fingerprint := McpPortResolver.process_fingerprint(pid)
+	if fingerprint.is_empty():
+		return
+	var live := Authority.OwnedProcessGrant.new(pid, fingerprint, 1)
+	assert_false(Lifecycle.owned_identity_still_proven({"instance_id": INSTANCE, "grant": live, "port": 1}),
+		"alive and the same process, but not listening on the port")
+
+
 func test_capability_pair_is_distinct_for_dev_and_managed_spawns() -> void:
 	var pair := Lifecycle.generate_capability_pair()
 	assert_eq(str(pair.http).length(), 64)
@@ -461,10 +562,10 @@ func test_capability_pair_is_distinct_for_dev_and_managed_spawns() -> void:
 	assert_ne(pair.http, pair.websocket)
 
 
-func test_post_update_replaces_only_older_servers_of_our_major() -> void:
-	## The arm existed for exactly the version the update replaced; a client
-	## pinned further back leaves an even older server, which is just as much
-	## ours to replace. A newer server or another major never is.
+func test_post_update_replaces_only_older_attach_backends_of_our_major() -> void:
+	## A backend an attach bridge spawned into the restart window, at the
+	## version the update replaced or older within our major, is ours to
+	## replace. A newer server, another major, or an unnamed one never is.
 	var plugin := Plugin.new()
 	var lifecycle := FakeLifecycleActions.new()
 	plugin._lifecycle = lifecycle
@@ -473,6 +574,7 @@ func test_post_update_replaces_only_older_servers_of_our_major() -> void:
 	var blocked := {
 		"connection_blocked": true, "can_recover_incompatible": true,
 		"episode_state": "BLOCKED", "conflict_port": 8000,
+		"conflict_owner_type": "attach", "conflict_instance_id": "b".repeat(32),
 	}
 	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "4.0.2"}))
 	assert_eq(lifecycle.recover_calls, 1, "the version the update replaced")
@@ -485,6 +587,107 @@ func test_post_update_replaces_only_older_servers_of_our_major() -> void:
 	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "4.0.1"}))
 	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "4.0.1"}))
 	assert_eq(lifecycle.recover_calls, 3, "bounded by the replacement limit")
+	plugin._lifecycle = null
+	plugin.free()
+
+
+func test_post_update_never_replaces_another_editors_server() -> void:
+	## The audit's case: this editor updates while another editor's older
+	## server of our major holds the port. Only the exact server this editor
+	## owned before the update may go without a click; any other editor's
+	## (owner_type "plugin"), a hand-started one, or one that does not say
+	## stays until the user chooses Replace Server….
+	var plugin := Plugin.new()
+	var lifecycle := FakeLifecycleActions.new()
+	plugin._lifecycle = lifecycle
+	plugin._post_update_replaced_version = "4.0.2"
+	plugin._post_update_owned_instance_id = "a".repeat(32)
+	plugin._post_update_replacements_left = 3
+	var blocked := {
+		"connection_blocked": true, "can_recover_incompatible": true,
+		"episode_state": "BLOCKED", "conflict_port": 8000, "conflict_version": "4.0.2",
+	}
+	for other in [
+		{"conflict_owner_type": "plugin", "conflict_instance_id": "c".repeat(32)},
+		{"conflict_owner_type": "external", "conflict_instance_id": "c".repeat(32)},
+		{"conflict_owner_type": "", "conflict_instance_id": "c".repeat(32)},
+		{"conflict_owner_type": "plugin", "conflict_instance_id": ""},
+		{"conflict_owner_type": "plugin", "conflict_version": "4.0.0", "conflict_instance_id": "d".repeat(32)},
+	]:
+		plugin._replace_server_left_by_update(blocked.merged(other, true))
+	assert_eq(lifecycle.recover_calls, 0, "another editor's or an unidentified server is never replaced")
+	assert_eq(plugin._post_update_replacements_left, 3, "a refusal spends no replacement")
+	plugin._replace_server_left_by_update(blocked.merged(
+		{"conflict_owner_type": "plugin", "conflict_instance_id": "a".repeat(32)}, true
+	))
+	assert_eq(lifecycle.recover_calls, 1, "the exact server this editor owned before the update")
+	plugin._lifecycle = null
+	plugin.free()
+
+
+func test_post_update_without_a_recorded_instance_replaces_no_editor_server() -> void:
+	## An update started by an older plugin carries no owned instance id; an
+	## empty id must never match a server that does not report one.
+	var plugin := Plugin.new()
+	var lifecycle := FakeLifecycleActions.new()
+	plugin._lifecycle = lifecycle
+	plugin._post_update_replaced_version = "4.0.2"
+	plugin._post_update_replacements_left = 3
+	plugin._replace_server_left_by_update({
+		"connection_blocked": true, "can_recover_incompatible": true,
+		"episode_state": "BLOCKED", "conflict_port": 8000, "conflict_version": "4.0.2",
+		"conflict_owner_type": "plugin", "conflict_instance_id": "",
+	})
+	assert_eq(lifecycle.recover_calls, 0)
+	plugin._lifecycle = null
+	plugin.free()
+
+
+func test_post_update_owned_instance_round_trips_through_the_update_record() -> void:
+	## The record the installer swaps is copied by the activation runner and
+	## read back by the reloaded plugin: the owned id, and whether one was
+	## recorded at all, must survive both steps.
+	var Runner := preload("res://addons/godot_ai/utils/update_activation_runner.gd")
+	var record := {
+		"from_version": "4.1.0", "to_version": "4.1.1",
+		"manifest_sha256": "0".repeat(64), "expected_tree_sha256": "0".repeat(64),
+		"editor_nonce": "n", "replace_owned_mismatches": false,
+		"owned_server_instance_id": "inst-owned", "unrelated": "dropped",
+	}
+	var copied: Dictionary = Runner.copy_record(record)
+	assert_eq(str(copied.get("owned_server_instance_id", "")), "inst-owned")
+	assert_false(copied.has("unrelated"), "only the swap record's own fields travel")
+	var plugin := Plugin.new()
+	var outcome := copied.duplicate()
+	outcome["outcome"] = "success"
+	plugin._adopt_post_update_identity(outcome)
+	assert_eq(plugin._post_update_owned_instance_id, "inst-owned")
+	assert_true(plugin._post_update_owned_recorded)
+	assert_eq(plugin._post_update_replaced_version, "4.1.0")
+	record["owned_server_instance_id"] = ""
+	plugin._adopt_post_update_identity(Runner.copy_record(record))
+	assert_true(plugin._post_update_owned_recorded, "an empty id is a record that this editor owned none")
+	record.erase("owned_server_instance_id")
+	plugin._adopt_post_update_identity(Runner.copy_record(record))
+	assert_false(plugin._post_update_owned_recorded, "an older plugin's record says nothing")
+	plugin._lifecycle = null
+	plugin.free()
+
+
+func test_post_update_never_replaces_a_shared_attach_backend_it_only_adopted() -> void:
+	## Review of #1370: editors A and B both adopted a bridge backend. A
+	## updates owning no server; the backend that still serves B is left
+	## for the Restart confirmation, not replaced silently.
+	var plugin := Plugin.new()
+	var attach := {
+		"conflict_version": "4.1.0", "conflict_owner_type": "attach", "conflict_instance_id": "shared",
+	}
+	plugin._adopt_post_update_identity({"from_version": "4.1.0", "owned_server_instance_id": ""})
+	assert_false(plugin._update_may_replace(attach), "this editor owned nothing before the update")
+	plugin._adopt_post_update_identity({"from_version": "4.1.0", "owned_server_instance_id": "mine"})
+	assert_true(plugin._update_may_replace(attach), "this editor held the port; a bridge respawned on it")
+	plugin._adopt_post_update_identity({"from_version": "4.1.0"})
+	assert_true(plugin._update_may_replace(attach), "an older plugin's record keeps the earlier rule")
 	plugin._lifecycle = null
 	plugin.free()
 
@@ -504,7 +707,7 @@ func _assert_post_update_retry_presentation(reason: String, pending_proof: Strin
 	dock.present_lifecycle_snapshot(plugin._lifecycle_snapshot_for_dock())
 	dock._update_status()
 	assert_eq(bool(dock._lifecycle_snapshot.get("handoff_retry_pending", false)), amber)
-	assert_eq(dock._status_icon.color, Dock.COLOR_AMBER if amber else Color.RED)
+	assert_eq(dock._status_icon.color, Dock.Palette.warning if amber else Dock.Palette.error)
 	if amber:
 		assert_eq(dock._status_label.text, "Recovering after update…")
 	assert_true(manager.is_connection_blocked(), "presentation cannot authorize transport")
@@ -615,7 +818,7 @@ func test_deferred_clients_do_not_block_startup_and_are_named_for_configure() ->
 	assert_eq(dock._update_status_label.text, "Installed — client setup needed")
 	assert_eq(dock._update_label.text, label, "the client-specific failure remains visible")
 	assert_true(dock._update_label.has_theme_color_override("font_color"))
-	assert_eq(dock._update_label.get_theme_color("font_color"), Dock._UPDATE_LABEL_COLOR,
+	assert_eq(dock._update_label.get_theme_color("font_color"), Dock.Palette.accent,
 		"deferred migrations must not display green success")
 	plugin._post_update_deferred = []
 	assert_false(plugin._post_update_complete_label().contains("Not migrated"))
@@ -626,6 +829,182 @@ func test_deferred_clients_do_not_block_startup_and_are_named_for_configure() ->
 	dock.free()
 	plugin._lifecycle = null
 	plugin.free()
+
+
+class _ReadyLifecycle:
+	extends RefCounted
+	var blocked := false
+
+	func is_connection_blocked() -> bool:
+		return blocked
+
+
+func _post_update_banner_fixture(deferred_ids: Array) -> Dictionary:
+	var plugin := Plugin.new()
+	plugin._post_update_outcome = {"outcome": "success", "from_version": "4.3.1", "to_version": "4.5.3"}
+	plugin._post_update_deferred = []
+	for id in deferred_ids:
+		plugin._post_update_deferred.append({"id": id, "reason": "its godot-ai entry differs from what Configure wrote before the update"})
+	var lifecycle := _ReadyLifecycle.new()
+	plugin._lifecycle = lifecycle
+	var dock := Dock.new()
+	dock._build_ui()
+	plugin._dock = dock
+	plugin._present_post_update_complete()
+	return {"plugin": plugin, "dock": dock, "lifecycle": lifecycle}
+
+
+func _free_post_update_banner_fixture(fixture: Dictionary) -> void:
+	fixture.plugin._dock = null
+	fixture.dock.free()
+	fixture.plugin._lifecycle = null
+	fixture.plugin.free()
+
+
+func test_configuring_a_deferred_client_drops_it_from_the_post_update_banner() -> void:
+	## The audit's stale banner: Claude Desktop was configured from the dock
+	## after the update, yet "Not migrated: Claude Desktop" stayed up.
+	var fixture := _post_update_banner_fixture(["claude_desktop", "cursor"])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	fixture.lifecycle.blocked = true
+	assert_eq(dock._update_status_label.text, "Installed — client setup needed")
+	plugin._on_client_action_completed("claude_desktop", "configure", {"status": "ok"}, {})
+	assert_false(dock._update_label.text.contains("Claude Desktop"), dock._update_label.text)
+	assert_true(dock._update_label.text.contains("Cursor"), "the client still to configure stays named")
+	assert_eq(dock._update_status_label.text, "Installed — client setup needed")
+	## Negative outcomes route without the dock (no manual-command fallback).
+	plugin._dock = null
+	plugin._on_client_action_completed("cursor", "configure", {"status": "error", "message": "x"}, {})
+	plugin._on_client_action_completed("cursor", "remove", {"status": "error", "message": "x"}, {})
+	plugin._dock = dock
+	assert_eq(plugin._post_update_deferred.size(), 1, "a failed action settles nothing")
+	plugin._on_client_action_completed("cursor", "configure", {"status": "ok"}, {})
+	assert_false(dock._update_label.text.contains("Not migrated"), dock._update_label.text)
+	assert_eq(dock._update_status_label.text, "Godot AI installed", "the grey line follows the list")
+	assert_true(dock._update_banner.visible, "the server is not ready yet, so the banner stays")
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_post_update_banner_keeps_its_versions_after_the_outcome_is_fanned_out() -> void:
+	## CodeRabbit #1370: `_fan_post_update_outcome` clears the outcome right
+	## after the banner is first shown; a later Configure must not rebuild the
+	## text from that empty dictionary ("use v.").
+	var fixture := _post_update_banner_fixture(["claude_desktop", "cursor"])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	fixture.lifecycle.blocked = true
+	plugin._post_update_outcome = {}
+	plugin._on_client_action_completed("claude_desktop", "configure", {"status": "ok"}, {})
+	var text: String = dock._update_label.text
+	assert_true(text.begins_with("AI clients already using v4.3.1 can reconnect to v4.5.3"), text)
+	assert_false(text.contains("v."), text)
+	assert_true(text.contains("Cursor"), text)
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_post_update_banner_withdraws_once_nothing_is_left_and_the_server_is_ready() -> void:
+	var fixture := _post_update_banner_fixture(["claude_desktop"])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	var ready := {"connection_blocked": false}
+	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._refresh_post_update_banner(ready)
+	assert_true(dock._update_banner.visible, "a client is still to configure")
+	plugin._drop_post_update_deferred("claude_desktop")
+	assert_false(dock._update_banner.visible, "nothing left and the server is ready")
+	assert_false(dock._update_status_label.visible, "the grey status line goes with it")
+	assert_false(plugin._post_update_banner_active)
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_post_update_banner_waits_for_a_ready_server_and_a_readable_moment() -> void:
+	var fixture := _post_update_banner_fixture([])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	plugin._refresh_post_update_banner({"connection_blocked": true})
+	assert_true(dock._update_banner.visible, "a blocked server keeps the banner")
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_true(dock._update_banner.visible, "the reconnect advice stays readable for a moment")
+	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_false(dock._update_banner.visible)
+	_free_post_update_banner_fixture(fixture)
+
+
+class _FakeTimer:
+	extends RefCounted
+	signal timeout
+
+
+func test_post_update_banner_withdraws_when_its_readable_minimum_ends() -> void:
+	## The young banner schedules one recheck for the rest of the minimum;
+	## when that fires with the server ready and nothing left, it withdraws.
+	var fixture := _post_update_banner_fixture([])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	var scheduled: Array = []
+	var timer := _FakeTimer.new()
+	plugin.banner_timer_factory = func(seconds: float) -> Variant:
+		scheduled.append(seconds)
+		return timer
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_eq(scheduled.size(), 1, "one pending recheck, not one per snapshot")
+	assert_true(float(scheduled[0]) > 0.0 and float(scheduled[0]) <= Plugin.POST_UPDATE_BANNER_MIN_MSEC / 1000.0)
+	assert_true(dock._update_banner.visible)
+	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	timer.timeout.emit()
+	assert_false(dock._update_banner.visible, "the recheck withdraws the banner")
+	assert_false(plugin._post_update_banner_recheck_pending)
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_refreshing_the_banner_does_not_restart_the_update_progress() -> void:
+	## Review of #1370: re-rendering the banner for a settled client must not
+	## re-arm "Finishing update — starting server…".
+	var fixture := _post_update_banner_fixture(["claude_desktop", "cursor"])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	fixture.lifecycle.blocked = true
+	dock._post_update_server_pending = false
+	plugin._on_client_action_completed("claude_desktop", "configure", {"status": "ok"}, {})
+	assert_false(dock._post_update_server_pending, "the server's own progress decides that line")
+	assert_false(dock._update_label.text.contains("Claude Desktop"))
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_deferred_clients_settle_on_remove_and_on_a_status_read() -> void:
+	## Review of #1370: Remove leaves nothing to migrate, and a client the
+	## user fixed or removed by hand reads as configured or absent.
+	var fixture := _post_update_banner_fixture(["claude_desktop", "cursor", "codex", "zed"])
+	var plugin = fixture.plugin
+	fixture.lifecycle.blocked = true
+	plugin._dock = null
+	plugin._on_client_action_completed("claude_desktop", "remove", {"status": "ok"}, {})
+	plugin._on_client_status_refresh_completed({
+		"cursor": {"status": McpClient.Status.CONFIGURED},
+		"codex": {"status": McpClient.Status.NOT_CONFIGURED},
+		"zed": {"status": McpClient.Status.CONFIGURED_MISMATCH},
+	})
+	plugin._dock = fixture.dock
+	var left: Array = []
+	for entry in plugin._post_update_deferred:
+		left.append(str(entry.id))
+	assert_eq(left, ["zed"], "only the client still drifting stays named")
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_post_update_banner_never_withdraws_a_newer_update_offer() -> void:
+	var fixture := _post_update_banner_fixture([])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	plugin._on_update_check_completed({"version": "4.6.0", "label_text": "Update available: v4.6.0"})
+	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_true(dock._update_banner.visible)
+	assert_eq(dock._update_label.text, "Update available: v4.6.0")
+	_free_post_update_banner_fixture(fixture)
 
 
 func test_major_endpoint_activation_publishes_one_pair_before_repin() -> void:

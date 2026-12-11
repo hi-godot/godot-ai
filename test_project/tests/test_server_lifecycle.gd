@@ -467,6 +467,23 @@ func test_generic_restart_never_escalates_to_unowned_replacement() -> void:
 	assert_false(manager.request_replacement(), "explicit replacement authority is spend-once")
 
 
+func test_replacement_refuses_a_server_the_user_did_not_confirm() -> void:
+	## CodeRabbit #1370: the confirmation names one server; if another
+	## replaceable server took the port before the intent arrived, the
+	## lifecycle refuses it instead of stopping a server nobody saw.
+	var manager := _manager()
+	var effects: Array[String] = []
+	manager.effect_requested.connect(func(_id: int, kind: String, _payload: Dictionary):
+		effects.append(kind)
+	)
+	_block_replaceable(manager)
+	var other := {"instance_id": "another-instance", "version": "4.0.1", "port": 8000}
+	assert_false(manager.request_replacement(other))
+	assert_false(effects.has(Lifecycle.REPLACE))
+	assert_true(manager.request_replacement({"instance_id": INSTANCE, "version": "4.0.1", "port": 8000}))
+	assert_eq(effects.count(Lifecycle.REPLACE), 1)
+
+
 func test_successful_replacement_continues_same_episode_lineage() -> void:
 	var manager := _manager()
 	_block_replaceable(manager)

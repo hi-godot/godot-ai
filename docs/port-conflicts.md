@@ -7,8 +7,9 @@ Django, `python -m http.server`, and other development servers.
 When a foreign process owns either port, Godot AI does not kill or reuse it.
 The dock reports the conflict and suggests free replacements, for example:
 
-> Port 8000 is occupied by an incompatible server. Choose both ports below,
-> click Apply + Reload, then Configure your AI clients to use the new pair.
+> Port 8000 is in use by an incompatible server. Choose both ports below,
+> click Apply and Restart Server, then Configure your AI clients to use the new
+> pair.
 
 This guide covers that foreign-process case. If the dock identifies a stale
 Godot AI process that it can prove belongs to the same local account, use the
@@ -26,7 +27,8 @@ simpler when another tool owns the same pair.
 ## 2. Apply the ports in the dock
 
 1. In the conflict panel, choose distinct HTTP and WebSocket ports.
-2. Click **Apply + Reload**. The plugin saves the effective pair and reloads.
+2. Click **Apply and Restart Server**. The plugin saves the effective pair and
+   reloads, which restarts its server on the new ports.
 3. Reconfigure your clients as described below.
 
 For manual changes in **Editor → Editor Settings**, a migrated installation's
@@ -45,9 +47,12 @@ client launches the `godot-ai attach` stdio bridge, which obtains and rotates
 private local capabilities at runtime. The generated command still includes
 both port numbers, so a port change requires regeneration.
 
-In the dock, click **Configure** for each client (or **Configure all**). This
-rewrites the existing entry with the current exact package version, HTTP and
-WebSocket ports, excluded domains, and telemetry preference.
+Open **Clients & Tools** to rewrite existing client entries with the
+current exact package version, HTTP and WebSocket ports, excluded
+domains, and telemetry preference. Use the button on each client's row to
+update the entry. Click **Reconfigure** if nothing runs on the old port.
+If another editor is using the old port, click **Use With This Editor**
+instead to move the client away from that editor.
 
 If you maintain an attach entry by hand, change the values after `--port` and
 `--ws-port`. Its relevant argv should look like:
