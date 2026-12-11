@@ -3032,6 +3032,50 @@ func test_a_server_that_took_the_port_after_approval_is_shown_for_confirmation()
 	dock.free()
 
 
+func test_the_new_server_can_be_confirmed_after_a_refused_replace() -> void:
+	## CodeRabbit on #1380: in the editor the dispatch waits for button
+	## feedback, the approved server keeps showing meanwhile, and the restart
+	## stays busy until a result. Off-tree the dispatch is synchronous, so the
+	## in-editor busy state is set by hand (a real in-tree dock would open a
+	## modal dialog inside the editor running these tests).
+	var dock := _ReplaceRecordingDock.new()
+	var named := {
+		"state": McpServerState.INCOMPATIBLE, "conflict_port": 8310,
+		"conflict_version": "4.1.0", "conflict_instance_id": "aaaa",
+	}
+	dock.present_lifecycle_snapshot(named)
+	dock._on_restart_stale_server()
+	dock._on_replace_confirm_action(&"replace")
+	assert_eq(dock.actions.size(), 1)
+	dock._server_restart_in_progress = true
+	dock.present_lifecycle_snapshot(named)
+	assert_false(dock._replace_awaiting_target.is_empty(), "the approved server still showing is not a result")
+	dock.present_lifecycle_snapshot({"state": McpServerState.STOPPING})
+	var other := named.duplicate()
+	other["conflict_instance_id"] = "cccc"
+	dock.present_lifecycle_snapshot(other)
+	assert_contains(dock._replace_confirm.dialog_text, "cccc")
+	assert_false(dock._server_restart_in_progress, "the refused restart is over")
+	dock._on_replace_confirm_action(&"replace")
+	assert_eq(dock.actions.size(), 2, "confirming the new server starts its replacement")
+	assert_eq(str(dock._confirmed_replacement.get("instance_id", "")), "cccc")
+	dock.free()
+
+
+func test_a_restart_that_turns_incompatible_before_dispatch_asks_first() -> void:
+	## dsarno on #1380: a plain Restart click, then the state turns
+	## incompatible during the feedback delay. Replacing still needs a yes.
+	var dock := _ReplaceRecordingDock.new()
+	dock.present_lifecycle_snapshot({
+		"state": McpServerState.INCOMPATIBLE, "conflict_port": 8310,
+		"conflict_version": "4.1.0", "conflict_instance_id": "aaaa",
+	})
+	assert_false(dock._dispatch_stale_server_restart())
+	assert_eq(dock.actions.size(), 0, "nothing replaced without a confirmation")
+	assert_contains(dock._replace_confirm.dialog_text, "aaaa")
+	dock.free()
+
+
 func test_a_confirmed_replacement_that_succeeds_asks_nothing_more() -> void:
 	var dock := _ReplaceRecordingDock.new()
 	dock.present_lifecycle_snapshot({

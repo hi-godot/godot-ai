@@ -303,12 +303,16 @@ func _follow_confirmed_replacement() -> void:
 	var state := int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED))
 	if state in [ServerStateScript.SPAWNING, ServerStateScript.STOPPING, ServerStateScript.UNINITIALIZED]:
 		return
-	var awaited := _replace_awaiting_target
+	## The approved server keeps showing until the replacement starts (the
+	## dispatch waits a moment for button feedback), so keep waiting.
+	if state == ServerStateScript.INCOMPATIBLE and _replace_target_identity(_lifecycle_snapshot) == _replace_awaiting_target:
+		return
 	_replace_awaiting_target = ""
 	if state != ServerStateScript.INCOMPATIBLE:
 		return
-	if _replace_target_identity(_lifecycle_snapshot) == awaited:
-		return
+	## That restart is over; leave Restart and the next approval usable.
+	_server_restart_in_progress = false
+	_refresh_server_version_label()
 	_replace_confirm_note = "The server on this port changed since this was shown."
 	_present_replace_confirm()
 
@@ -1633,6 +1637,11 @@ func _restart_stale_server_after_feedback() -> void:
 
 func _dispatch_stale_server_restart() -> bool:
 	if int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED)) == ServerStateScript.INCOMPATIBLE:
+		## The state can turn incompatible during the feedback delay after a
+		## plain Restart click; replacing then still needs the user's yes.
+		if _confirmed_replacement.is_empty():
+			_present_replace_confirm()
+			return false
 		lifecycle_action_requested.emit(LifecycleAction.RECOVER_INCOMPATIBLE)
 		return true
 	if not bool(_lifecycle_snapshot.get("can_restart_managed", false)):
@@ -1752,7 +1761,7 @@ func _refresh_setup_status() -> void:
 		server_row.add_child(_setup_server_label)
 		_version_restart_btn = Button.new()
 		_version_restart_btn.text = "Restart"
-		_version_restart_btn.tooltip_text = "Kill the server on port %d and respawn with the plugin's bundled version" % ClientConfigurator.http_port()
+		_version_restart_btn.tooltip_text = "Restart the server on port %d with this plugin's bundled version. Asks first before replacing an incompatible server." % ClientConfigurator.http_port()
 		_version_restart_btn.pressed.connect(_on_restart_stale_server)
 		_version_restart_btn.visible = false
 		server_row.add_child(_version_restart_btn)

@@ -1599,7 +1599,13 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 		"MCP | replacing the v%s server left on port %d by the update"
 		% [version, int(snapshot.get("conflict_port", 0))]
 	)
-	if not _lifecycle.request_replacement():
+	## Name the server just judged, so the lifecycle replaces exactly that one.
+	var judged := {
+		"instance_id": str(snapshot.get("conflict_instance_id", "")),
+		"version": version,
+		"port": int(snapshot.get("conflict_port", 0)),
+	}
+	if not _lifecycle.request_replacement(judged):
 		push_warning(
 			"MCP | could not replace the v%s server automatically; use Restart Server in the dock"
 			% version

@@ -82,6 +82,7 @@ class FakeLifecycleActions:
 	var restart_calls := 0
 	var recover_calls := 0
 	var stop_calls := 0
+	var replacement_expected: Array = []
 
 	func start_server() -> void:
 		start_calls += 1
@@ -90,8 +91,9 @@ class FakeLifecycleActions:
 		restart_calls += 1
 		return true
 
-	func request_replacement(_expected := {}) -> bool:
+	func request_replacement(expected := {}) -> bool:
 		recover_calls += 1
+		replacement_expected.append(expected.duplicate())
 		return true
 
 	func has_managed_server() -> bool:
@@ -621,6 +623,11 @@ func test_post_update_never_replaces_another_editors_server() -> void:
 		{"conflict_owner_type": "plugin", "conflict_instance_id": "a".repeat(32)}, true
 	))
 	assert_eq(lifecycle.recover_calls, 1, "the exact server this editor owned before the update")
+	assert_eq(
+		lifecycle.replacement_expected,
+		[{"instance_id": "a".repeat(32), "version": "4.0.2", "port": 8000}],
+		"dsarno on #1380: the lifecycle is told which server was judged",
+	)
 	plugin._lifecycle = null
 	plugin.free()
 
