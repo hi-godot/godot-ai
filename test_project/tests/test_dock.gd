@@ -3062,6 +3062,30 @@ func test_the_new_server_can_be_confirmed_after_a_refused_replace() -> void:
 	dock.free()
 
 
+func test_a_refused_replace_that_returns_to_the_same_server_frees_restart() -> void:
+	## CodeRabbit on #1380: the attempt ran (a stopping state was shown) and the
+	## re-probe found the same server; Restart must not stay disabled.
+	var dock := _ReplaceRecordingDock.new()
+	var named := {
+		"state": McpServerState.INCOMPATIBLE, "conflict_port": 8310,
+		"conflict_version": "4.1.0", "conflict_instance_id": "aaaa",
+	}
+	dock.present_lifecycle_snapshot(named)
+	dock._on_restart_stale_server()
+	dock._on_replace_confirm_action(&"replace")
+	dock._server_restart_in_progress = true
+	dock.present_lifecycle_snapshot(named)
+	assert_true(dock._server_restart_in_progress, "the dispatch delay is not a result")
+	dock.present_lifecycle_snapshot({"state": McpServerState.STOPPING})
+	dock.present_lifecycle_snapshot({"state": McpServerState.SPAWNING})
+	dock._replace_confirm.dialog_text = ""
+	dock.present_lifecycle_snapshot(named)
+	assert_false(dock._server_restart_in_progress, "the finished attempt frees Restart")
+	assert_eq(dock._replace_awaiting_target, "")
+	assert_eq(dock._replace_confirm.dialog_text, "", "the same server is not asked about again unprompted")
+	dock.free()
+
+
 func test_a_restart_that_turns_incompatible_before_dispatch_asks_first() -> void:
 	## dsarno on #1380: a plain Restart click, then the state turns
 	## incompatible during the feedback delay. Replacing still needs a yes.

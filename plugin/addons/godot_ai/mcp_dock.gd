@@ -134,6 +134,10 @@ var _confirmed_replacement := {}
 ## Identity of the server a confirmed replacement named, until the next
 ## settled lifecycle snapshot; a different server there reopens the dialog.
 var _replace_awaiting_target := ""
+## Set once the lifecycle shows that replacement under way (it publishes a
+## stopping state first), so the approved server showing again afterwards
+## reads as a finished attempt, not the dispatch delay.
+var _replace_saw_progress := false
 var _port_picker_requested := false
 var _update_candidate_version := ""
 var _repair_toggle: CheckButton
@@ -301,18 +305,25 @@ func _follow_confirmed_replacement() -> void:
 	if _replace_awaiting_target.is_empty():
 		return
 	var state := int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED))
-	if state in [ServerStateScript.SPAWNING, ServerStateScript.STOPPING, ServerStateScript.UNINITIALIZED]:
+	if state in [ServerStateScript.SPAWNING, ServerStateScript.STOPPING]:
+		_replace_saw_progress = true
 		return
-	## The approved server keeps showing until the replacement starts (the
+	if state == ServerStateScript.UNINITIALIZED:
+		return
+	var same_server := _replace_target_identity(_lifecycle_snapshot) == _replace_awaiting_target
+	## Before the replacement starts the approved server keeps showing (the
 	## dispatch waits a moment for button feedback), so keep waiting.
-	if state == ServerStateScript.INCOMPATIBLE and _replace_target_identity(_lifecycle_snapshot) == _replace_awaiting_target:
+	if state == ServerStateScript.INCOMPATIBLE and same_server and not _replace_saw_progress:
 		return
 	_replace_awaiting_target = ""
+	_replace_saw_progress = false
 	if state != ServerStateScript.INCOMPATIBLE:
 		return
 	## That restart is over; leave Restart and the next approval usable.
 	_server_restart_in_progress = false
 	_refresh_server_version_label()
+	if same_server:
+		return
 	_replace_confirm_note = "The server on this port changed since this was shown."
 	_present_replace_confirm()
 
@@ -1600,6 +1611,7 @@ func _on_replace_confirm_action(action: StringName) -> void:
 		"port": int(_lifecycle_snapshot.get("conflict_port", 0)),
 	}
 	_replace_awaiting_target = _replace_confirm_target
+	_replace_saw_progress = false
 	_begin_stale_server_restart()
 
 
