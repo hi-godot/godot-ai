@@ -982,6 +982,9 @@ func _run_status_refresh(
 ## `hold` marks the other stale entries the sweep cannot place safely: a port
 ## the listener check could not answer (`unchecked`), a server on another
 ## machine (`remote`), or an endpoint Godot AI does not write (`unknown`).
+## A row the probe already explains (`error_msg`, such as a CLI entry in
+## another scope) keeps its own words: if another program serves its port,
+## it is held (`elsewhere`) rather than shown as in use there.
 ## Auto-repair and the drift banner's Reconfigure leave both kinds alone;
 ## the row's own button still moves them. One listener check per sweep, on
 ## the status worker.
@@ -990,8 +993,6 @@ static func _mark_other_endpoints(results: Dictionary, endpoints: Dictionary, ou
 	for client_id in endpoints:
 		var row: Dictionary = results[client_id]
 		if int(row.get("status", -1)) != Client.Status.CONFIGURED_MISMATCH:
-			continue
-		if not str(row.get("error_msg", "")).is_empty():
 			continue
 		var endpoint: Dictionary = endpoints[client_id]
 		var port := int(endpoint.get("port", 0))
@@ -1008,7 +1009,11 @@ static func _mark_other_endpoints(results: Dictionary, endpoints: Dictionary, ou
 		var port := int(local_ports[client_id])
 		match int(occupancy.get(port, PortResolver.PortOccupancy.UNKNOWN)):
 			PortResolver.PortOccupancy.OCCUPIED:
-				(results[client_id] as Dictionary)["elsewhere_port"] = port
+				var row: Dictionary = results[client_id]
+				if str(row.get("error_msg", "")).is_empty():
+					row["elsewhere_port"] = port
+				else:
+					row["hold"] = {"reason": "elsewhere", "port": port}
 			PortResolver.PortOccupancy.UNKNOWN:
 				(results[client_id] as Dictionary)["hold"] = {"reason": "unchecked", "port": port}
 

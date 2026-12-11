@@ -94,7 +94,8 @@ static func ports_occupancy(ports: Array) -> Dictionary:
 		elif bool(snapshot.get("known", false)):
 			result[port] = PortOccupancy.OCCUPIED if (snapshot["listeners"] as Dictionary).has(port) else PortOccupancy.FREE
 		else:
-			result[port] = scrape_occupancy(port)
+			## The Linux snapshot above already failed; do not re-read it per port.
+			result[port] = scrape_occupancy(port, OS.get_name() == "Linux")
 	return result
 
 
@@ -102,8 +103,8 @@ static func ports_occupancy(ports: Array) -> Dictionary:
 ## exiting 1 with nothing printed, or `ss` listing no listener. A tool that is
 ## missing or fails says nothing, so the port is UNKNOWN unless it cannot be
 ## bound (then it is OCCUPIED).
-static func scrape_occupancy(port: int) -> PortOccupancy:
-	if OS.get_name() == "Linux":
+static func scrape_occupancy(port: int, linux_snapshot_failed := false) -> PortOccupancy:
+	if OS.get_name() == "Linux" and not linux_snapshot_failed:
 		var linux := LinuxProc.listener_snapshot()
 		if linux.known:
 			return PortOccupancy.OCCUPIED if linux.listeners.has(port) else PortOccupancy.FREE

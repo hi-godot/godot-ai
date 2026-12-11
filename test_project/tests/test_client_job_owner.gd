@@ -326,4 +326,7 @@ func test_sweep_marks_entries_served_elsewhere_or_not_placeable() -> void:
 	assert_eq(results.remote.get("hold"), {"reason": "remote", "host": "studio.example.com", "port": 8443})
 	assert_eq(results.unknown.get("hold"), {"reason": "unknown"})
 	assert_false(results.explained.has("elsewhere_port"), "a row the probe explains keeps its own words")
+	## dsarno on #1370: it is still held, so auto-repair and Reconfigure
+	## leave another program's port alone.
+	assert_eq(results.explained.get("hold"), {"reason": "elsewhere", "port": busy})
 	assert_false(results.current.has("elsewhere_port"), "only stale entries are marked")
