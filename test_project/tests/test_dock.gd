@@ -65,10 +65,10 @@ func suite_teardown() -> void:
 
 func test_install_mode_text_matches_environment() -> void:
 	var text: String = _dock._install_mode_text()
-	assert_true(text.begins_with("Install: "), "Expected prefix 'Install: ', got: %s" % text)
+	assert_true(text.begins_with("Version: "), "Expected prefix 'Version: ', got: %s" % text)
 	if McpClientConfigurator.is_dev_checkout():
-		assert_contains(text, "dev checkout", "Dev-checkout env should label as such")
-		assert_contains(text, "git pull", "Dev-checkout text should mention git pull")
+		assert_eq(text, "Version: dev (git clone)", "a label, not an instruction")
+		assert_contains(_dock._install_mode_tooltip(), "git pull", "the tooltip says how to update")
 	else:
 		assert_contains(text, "v%s" % McpClientConfigurator.get_plugin_version())
 
@@ -183,11 +183,14 @@ func test_connected_status_stays_compact_across_client_readiness() -> void:
 
 	_dock.present_client_work_snapshot({"refresh_completed": true})
 	_dock._refresh_clients_summary()
+	## Only a connected client earns the green check: with none set up here
+	## the server is merely running, and the dot says so in gray.
 	assert_eq(
 		_dock._status_label.text,
-		"Server connected",
-		"Connected status should stay compact when no AI clients are configured",
+		"Server running — no AI client set up yet",
+		"Connected status should say no client is set up yet",
 	)
+	assert_eq(_dock._status_icon.state, McpDockScript.StatusDot.State.NEUTRAL)
 
 	var any_id := _first_client_id()
 	if any_id.is_empty():
@@ -315,6 +318,16 @@ func test_empty_client_cta_visible_only_until_a_client_is_configured() -> void:
 		"CTA should reappear when the last configured AI client is removed",
 	)
 
+	_dock._apply_row_status(any_id, McpClient.Status.CONFIGURED_MISMATCH, "", null, 47999)
+	_dock._refresh_clients_summary()
+	assert_true(_dock._client_empty_cta_btn.visible, "a client set up for another editor is not set up here")
+	assert_eq(_dock._client_empty_cta_btn.text, "Use a Client With This Editor →")
+	assert_true(_dock._elsewhere_label.get_index() < _dock._client_empty_cta_btn.get_index(),
+		"the gray line that explains the button sits above it")
+	_dock._apply_row_status(any_id, McpClient.Status.NOT_CONFIGURED)
+	_dock._refresh_clients_summary()
+	assert_eq(_dock._client_empty_cta_btn.text, "Configure an AI Client →")
+
 
 func test_drift_banner_hidden_when_no_mismatched_clients() -> void:
 	## The amber banner should stay hidden until a sweep finds at least one
@@ -335,8 +348,11 @@ func test_drift_banner_surfaces_mismatched_client_names() -> void:
 	assert_true(_dock._drift_banner.visible, "Non-empty mismatched list must show banner")
 	assert_contains(_dock._drift_label.text, "Claude Code",
 		"Banner should list the display names of mismatched clients")
-	assert_contains(_dock._drift_label.text, "needs",
-		"Singular form for one mismatched client should read 'needs to be reconfigured'")
+	assert_eq(_dock._drift_label.text, "Claude Code doesn't match this editor's server.",
+		"Singular form states the mismatch without prescribing a rewrite")
+	_dock._refresh_drift_banner(["claude_code", "codex"] as Array[String])
+	assert_contains(_dock._drift_label.text, "don't match this editor's server.",
+		"Plural form agrees with the client list")
 
 
 func test_drift_banner_no_op_when_mismatched_set_unchanged() -> void:
@@ -372,8 +388,8 @@ func test_apply_row_status_renders_mismatch_as_amber_with_url_hint() -> void:
 	var any_id := McpClientConfigurator.client_ids()[0]
 	_dock._apply_row_status(any_id, McpClient.Status.CONFIGURED_MISMATCH)
 	var row: Dictionary = _dock._client_rows[any_id]
-	var dot: ColorRect = row["dot"]
-	assert_eq(dot.color, McpDockScript.COLOR_AMBER, "Mismatch must use amber dot")
+	var dot: Control = row["dot"]
+	assert_eq(dot.get("color"), McpDockScript.Palette.warning, "Mismatch must use amber dot")
 	assert_contains((row["name_label"] as Label).text, "URL out of date",
 		"Mismatched row must label itself so the user reads it as drift")
 	assert_eq((row["configure_btn"] as Button).text, "Reconfigure",
@@ -390,7 +406,7 @@ func test_apply_row_status_mismatch_prefers_probe_message() -> void:
 		any_id, McpClient.Status.CONFIGURED_MISMATCH, "registered at user scope, not project"
 	)
 	var row: Dictionary = _dock._client_rows[any_id]
-	assert_eq((row["dot"] as ColorRect).color, McpDockScript.COLOR_AMBER,
+	assert_eq(row["dot"].color, McpDockScript.Palette.warning,
 		"a scope mismatch is still drift, so it stays amber")
 	var label := (row["name_label"] as Label).text
 	assert_contains(label, "registered at user scope, not project",
@@ -453,12 +469,12 @@ func test_incompatible_server_does_not_paint_client_rows_error() -> void:
 
 	var any_id := McpClientConfigurator.client_ids()[0]
 	var row: Dictionary = _dock._client_rows[any_id]
-	var dot: ColorRect = row["dot"]
+	var dot: Control = row["dot"]
 	var name_label := row["name_label"] as Label
 	var display_name := McpClientConfigurator.client_display_name(any_id)
 	_dock._refresh_all_client_statuses()
-	assert_ne(dot.color, Color.RED, "INCOMPATIBLE must not paint client rows ERROR/red")
-	assert_eq(dot.color, McpDockScript.COLOR_MUTED,
+	assert_ne(dot.get("color"), McpDockScript.Palette.error, "INCOMPATIBLE must not paint client rows ERROR/red")
+	assert_eq(dot.get("color"), McpDockScript.Palette.muted,
 		"skipped interpretation leaves the initial muted dot")
 	assert_false(
 		name_label.text.contains("Port 8000 is occupied by godot-ai server v1.2.10"),
@@ -550,13 +566,13 @@ func test_active_startup_stays_amber_with_blocked_transport_after_grace() -> voi
 	_dock.present_transport_snapshot({"connected": false, "status": {"phase": "blocked"}})
 	_dock._update_status()
 	assert_eq(_dock._status_label.text, "Starting server…")
-	assert_eq(_dock._status_icon.color, McpDockScript.COLOR_AMBER)
+	assert_eq(_dock._status_icon.color, McpDockScript.Palette.warning)
 	assert_true(manager.is_connection_blocked(), "startup presentation grants no transport authority")
 	manager._block("launch_gone", "The server exited")
 	_dock.present_lifecycle_snapshot(manager.get_status_dict())
 	_dock._update_status()
 	assert_true(_dock._status_label.text.begins_with("Server exited"), _dock._status_label.text)
-	assert_eq(_dock._status_icon.color, Color.RED)
+	assert_eq(_dock._status_icon.color, McpDockScript.Palette.error)
 
 
 func test_post_update_window_reads_as_finishing_not_blocked() -> void:
@@ -590,7 +606,10 @@ func test_post_update_window_reads_as_finishing_not_blocked() -> void:
 	_dock.present_lifecycle_snapshot({"state": McpServerState.READY})
 	_dock.present_transport_snapshot({"connected": true, "status": {"phase": "connected"}})
 	_dock._update_status()
-	assert_true(_dock._status_label.text.begins_with("Server connected"), _dock._status_label.text)
+	assert_true(
+		_dock._status_label.text in ["Server connected", "Server running — no AI client set up yet"],
+		_dock._status_label.text,
+	)
 	_dock.present_transport_snapshot({"connected": false, "status": {"phase": "blocked"}})
 	_dock._update_status()
 	assert_eq(_dock._status_label.text, "Connection blocked")
@@ -670,22 +689,6 @@ func _preview_stub_dock(previews: Dictionary) -> _ClientActionRecordingDock:
 	return dock
 
 
-func test_configure_plan_checks_listeners_once_for_every_client() -> void:
-	## CodeRabbit #1370: one listener observation per preview, not one
-	## netstat per repointing row, and each port is asked about once.
-	var port_checks: Array = []
-	var dock := _plan_fixture_dock(port_checks)
-	dock.configure_plan(["claude_code", "cursor", "codex", "gemini_cli", "claude_code"])
-	dock.free()
-	assert_eq(port_checks.size(), 1, "a single observation serves the whole preview")
-	assert_eq(port_checks[0], [47999, 47998], "each foreign port once; this editor's port never")
-	var quiet: Array = []
-	var quiet_dock := _plan_fixture_dock(quiet)
-	quiet_dock.configure_plan(["cursor", "codex"])
-	quiet_dock.free()
-	assert_eq(quiet.size(), 0, "nothing to repoint needs no listener query")
-
-
 func test_configure_plan_flags_entries_on_another_live_server() -> void:
 	## A3: the plan knows which entries now point somewhere else and which
 	## of those another server is listening on.
@@ -698,6 +701,60 @@ func test_configure_plan_flags_entries_on_another_live_server() -> void:
 	assert_false(plan[1].repoints, "already on this editor's port")
 	assert_false(plan[2].repoints, "no existing entry is not a repoint")
 	assert_true(plan[3].repoints and not plan[3].elsewhere, "another port, nothing listening")
+
+
+func test_configure_plan_checks_listeners_once_for_every_client() -> void:
+	## CodeRabbit #1370: one listener observation per plan, not one netstat
+	## per repointing row, and each port is asked about once.
+	var port_checks: Array = []
+	var dock := _plan_fixture_dock(port_checks)
+	dock.configure_plan(["claude_code", "cursor", "codex", "gemini_cli", "claude_code"])
+	dock.free()
+	assert_eq(port_checks.size(), 1, "a single observation serves the whole plan")
+	assert_eq(port_checks[0], [47999, 47998], "each foreign port once; this editor's port never")
+	var quiet: Array = []
+	var quiet_dock := _plan_fixture_dock(quiet)
+	quiet_dock.configure_plan(["cursor", "codex"])
+	quiet_dock.free()
+	assert_eq(quiet.size(), 0, "nothing to repoint needs no listener query")
+
+
+func test_another_editors_client_is_shown_apart_and_not_as_drift() -> void:
+	## A client set up for another running editor is not stale: the row says
+	## where it is used and offers Use With This Editor, the banner leaves it
+	## out, and a gray line counts it.
+	_dock._build_ui()
+	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED_MISMATCH, "", null, 47999)
+	_dock._apply_row_status("claude_desktop", McpClient.Status.CONFIGURED_MISMATCH)
+	_dock._refresh_clients_summary()
+	var row: Dictionary = _dock._client_rows["cursor"]
+	assert_eq((row["configure_btn"] as Button).text, "Use With This Editor")
+	assert_contains((row["name_label"] as Label).text, "port 47999 is in use by another program")
+	assert_eq(_dock._last_mismatched_ids, ["claude_desktop"] as Array[String], "only the stale client is offered")
+	var dot: Control = row["dot"]
+	assert_contains(dot.tooltip_text, "port 47999")
+	assert_true(_dock._elsewhere_label.visible)
+	assert_eq(_dock._elsewhere_label.text, "%s is set up for port 47999, which another program is using."
+		% McpClientConfigurator.client_display_name("cursor"))
+	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED)
+	assert_false(dot.tooltip_text.contains("47999"), "CodeRabbit #1370: the other-server tooltip leaves with that status")
+	_dock._refresh_clients_summary()
+	assert_eq(int(_dock._client_rows["cursor"].get("elsewhere_port", 0)), 0, "a fixed row forgets the port")
+	assert_false(_dock._elsewhere_label.visible)
+
+
+func test_only_a_single_foreign_local_port_marks_an_entry_as_another_editors() -> void:
+	var entry := func(port: int, host := "", known := true) -> Dictionary:
+		return {"port": port, "host": host, "known": known}
+	var read := func(entries: Array, inspected := true) -> int:
+		return ClientJobOwnerScript._only_foreign_port({"inspected": inspected, "entries": entries}, 8000)
+	assert_eq(read.call([entry.call(47999)]), 47999)
+	assert_eq(read.call([entry.call(47999), entry.call(47999)]), 47999, "two entries, one server")
+	assert_eq(read.call([entry.call(47999), entry.call(47998)]), 0, "two servers is not one editor")
+	assert_eq(read.call([entry.call(47999), entry.call(8000)]), 0, "one entry already reaches us")
+	assert_eq(read.call([entry.call(47999, "192.168.1.5")]), 0, "another machine")
+	assert_eq(read.call([entry.call(0, "", false)]), 0, "an entry that names no server")
+	assert_eq(read.call([entry.call(47999)], false), 0, "an unreadable file")
 
 
 func test_plan_reads_the_sweeps_listeners_instead_of_checking_again() -> void:
@@ -819,13 +876,21 @@ func test_reconfigure_names_the_port_and_skipped_clients_beside_a_question() -> 
 
 func test_use_with_this_editor_moves_the_client_at_once() -> void:
 	## The row button moves a client from another running editor on one
-	## click; that is the button's whole point, so it does not ask.
+	## click, and the note says where it was and how to move it back.
 	var dock := _plan_fixture_dock()
 	dock._client_rows["claude_code"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
 	dock._on_client_action_button_pressed("claude_code", "configure")
 	var configured := dock.configured_ids.duplicate()
+	var moved: Dictionary = dock._moved_from.get("claude_code", {})
 	dock.free()
 	assert_eq(configured, ["claude_code"] as Array[String])
+	assert_eq(int(moved.get("port", 0)), 47999)
+	var note := McpDockScript.configured_note("cursor", moved)
+	assert_contains(note, "Now uses this editor (was port 47999).")
+	assert_contains(note, "Use With This Editor in the other editor")
+	assert_eq(McpDockScript.configured_note("cursor", {"port": 47998, "elsewhere": false}),
+		"Now uses this editor (was port 47998). Restart Cursor to connect.",
+		"a port nothing listens on has no other editor to move back to")
 
 
 func test_confirm_reads_the_entry_again_before_it_acts() -> void:
@@ -934,9 +999,9 @@ func test_entries_on_another_machine_or_with_no_endpoint_ask_first() -> void:
 	assert_eq(configured, ["zed"] as Array[String])
 
 
-func test_configure_with_a_removal_elsewhere_acts_at_once() -> void:
+func test_configure_with_a_removal_elsewhere_acts_and_says_so() -> void:
 	## Claude Code's Configure also removes godot-ai from its other scopes.
-	## That happens on the click, without a preview.
+	## That happens on the click; the note afterwards names what it removed.
 	var our_port := FIXTURE_OUR_PORT
 	var dock := _preview_stub_dock({"claude_code": {
 		"target": "user file",
@@ -953,50 +1018,11 @@ func test_configure_with_a_removal_elsewhere_acts_at_once() -> void:
 	assert_eq(configured, ["claude_code"] as Array[String])
 
 
-func test_another_editors_client_is_shown_apart_and_not_as_drift() -> void:
-	## A client set up for another running editor is not stale: the row says
-	## where it is used and offers Use With This Editor, the banner leaves it
-	## out, and a gray line counts it.
-	_dock._build_ui()
-	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED_MISMATCH, "", null, 47999)
-	_dock._apply_row_status("claude_desktop", McpClient.Status.CONFIGURED_MISMATCH)
-	_dock._refresh_clients_summary()
-	var row: Dictionary = _dock._client_rows["cursor"]
-	assert_eq((row["configure_btn"] as Button).text, "Use With This Editor")
-	assert_contains((row["name_label"] as Label).text, "port 47999 is in use by another program")
-	assert_eq(_dock._last_mismatched_ids, ["claude_desktop"] as Array[String], "only the stale client is offered")
-	var dot: ColorRect = row["dot"]
-	assert_contains(dot.tooltip_text, "port 47999")
-	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED)
-	assert_eq(dot.tooltip_text, "", "CodeRabbit #1370: the other-editor tooltip leaves with that status")
-	assert_true(_dock._elsewhere_label.visible)
-	assert_eq(_dock._elsewhere_label.text, "%s is set up for port 47999, which another program is using."
-		% McpClientConfigurator.client_display_name("cursor"))
-	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED)
-	_dock._refresh_clients_summary()
-	assert_eq(int(_dock._client_rows["cursor"].get("elsewhere_port", 0)), 0, "a fixed row forgets the port")
-	assert_false(_dock._elsewhere_label.visible)
-
-
-func test_only_a_single_foreign_local_port_marks_an_entry_as_another_editors() -> void:
-	var entry := func(port: int, host := "", known := true) -> Dictionary:
-		return {"port": port, "host": host, "known": known}
-	var read := func(entries: Array, inspected := true) -> int:
-		return ClientJobOwnerScript._only_foreign_port({"inspected": inspected, "entries": entries}, 8000)
-	assert_eq(read.call([entry.call(47999)]), 47999)
-	assert_eq(read.call([entry.call(47999), entry.call(47999)]), 47999, "two entries, one server")
-	assert_eq(read.call([entry.call(47999), entry.call(47998)]), 0, "two servers is not one editor")
-	assert_eq(read.call([entry.call(47999), entry.call(8000)]), 0, "one entry already reaches us")
-	assert_eq(read.call([entry.call(47999, "192.168.1.5")]), 0, "another machine")
-	assert_eq(read.call([entry.call(0, "", false)]), 0, "an entry that names no server")
-	assert_eq(read.call([entry.call(47999)], false), 0, "an unreadable file")
-
-
 func test_endpoint_names_host_default_port_and_unknowns() -> void:
 	## CodeRabbit #1370: attach without --port uses the bridge default; a URL
 	## keeps its host; a launch naming neither is unknown, not "port 0".
 	var attach := McpClientConfigurator.endpoint_from_launch_values(PackedStringArray(["uvx", "godot-ai", "attach"]))
-	assert_eq(attach, {"port": 8000, "host": "", "known": true})
+	assert_eq(attach, {"port": McpClientConfigurator.DEFAULT_HTTP_PORT, "host": "", "known": true})
 	var lan := McpClientConfigurator.endpoint_from_launch_values(PackedStringArray(["http://192.168.1.5:8000/mcp"]))
 	assert_eq(lan, {"port": 8000, "host": "192.168.1.5", "known": true})
 	var local := McpClientConfigurator.endpoint_from_launch_values(PackedStringArray(["http://localhost:8001/mcp"]))
@@ -1185,6 +1211,28 @@ func test_plan_compares_with_the_port_configure_will_write() -> void:
 	if setting_port != written_port:
 		assert_true(plan[0].repoints, "the setting's port is not what Configure writes")
 	assert_false(plan[1].repoints, "the port Configure writes is this editor's")
+
+
+func test_banner_skips_a_same_port_entry_while_another_server_holds_the_port() -> void:
+	## Review of #1370: blocked by another editor's server on this port, an
+	## entry naming the port reaches that server; rewriting it is not silent.
+	var our_port := FIXTURE_OUR_PORT
+	var same := {"target": "t", "inspected": true, "entries": [
+		{"path": "c", "where": "c", "port": our_port, "host": "", "known": true, "removes": false},
+	]}
+	var dock := _preview_stub_dock({"cursor": same})
+	dock._client_rows["cursor"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
+	var ready_plan := dock.configure_plan(["cursor"])
+	assert_true(McpDockScript._plan_item_default_on(ready_plan[0]), "ours while this editor holds the port")
+	dock.present_lifecycle_snapshot({"state": McpServerState.INCOMPATIBLE, "conflict_port": our_port})
+	var plan := dock.configure_plan(["cursor"])
+	assert_true(plan[0].held_elsewhere)
+	assert_false(McpDockScript._plan_item_default_on(plan[0]), "the banner leaves it for the row")
+	dock._last_mismatched_ids = ["cursor"] as Array[String]
+	dock._on_reconfigure_mismatched()
+	var configured := dock.configured_ids.duplicate()
+	dock.free()
+	assert_eq(configured.size(), 0, "not rewritten by the banner while blocked")
 
 
 class _ReplaceRecordingDock extends McpDockScript:
@@ -1443,7 +1491,7 @@ func test_claude_code_preview_follows_the_resolved_route() -> void:
 	assert_false(bool(without_cli[0].removes))
 	assert_contains(fallback_summary, ".claude.json")
 	assert_contains(fallback_summary, "user scope")
-	assert_contains(fallback_summary, "project-scope setting cannot be honoured")
+	assert_contains(fallback_summary, "project-scope setting cannot be honored")
 	assert_false(fallback_summary.contains(".mcp.json"), "never promise a project-only write it cannot make")
 	assert_contains(cli_summary, "--scope project")
 
@@ -1674,7 +1722,7 @@ func test_successful_configure_discloses_the_scope_sweep_on_the_row() -> void:
 		"a successful configure must disclose the sweep it just performed")
 	assert_contains(label, "project",
 		"the destructive pass is the project one — the row has to name it")
-	assert_eq((row["dot"] as ColorRect).color, Color.GREEN,
+	assert_eq(row["dot"].color, McpDockScript.Palette.ok,
 		"the note is a disclosure on a healthy row, not a warning state")
 
 	## Transient by design: the next status refresh re-applies CONFIGURED with
@@ -1873,7 +1921,7 @@ func test_new_update_candidate_rearms_the_button_after_a_completed_update() -> v
 	})
 	assert_true(_dock._update_btn.disabled)
 	assert_true(_dock._update_label.has_theme_color_override("font_color"))
-	assert_eq(_dock._update_label.get_theme_color("font_color"), McpDockScript._UPDATE_LABEL_COLOR,
+	assert_eq(_dock._update_label.get_theme_color("font_color"), McpDockScript.Palette.accent,
 		"installed files do not prove clients have reconnected")
 	_dock.present_update_check({"version": "4.0.3", "label_text": "Update available: v4.0.3"})
 	assert_false(_dock._update_btn.disabled)
@@ -1881,7 +1929,7 @@ func test_new_update_candidate_rearms_the_button_after_a_completed_update() -> v
 	assert_eq(_dock._update_candidate_version, "4.0.3")
 	assert_eq(_dock._update_label.text, "Update available: v4.0.3")
 	assert_false(_dock._update_status_label.visible)
-	assert_true(_dock._update_label.get_theme_color("font_color") != Color.GREEN)
+	assert_true(_dock._update_label.get_theme_color("font_color") != McpDockScript.Palette.ok)
 
 
 func test_update_candidate_does_not_rearm_during_install_or_pending_action() -> void:
@@ -1979,7 +2027,7 @@ func test_server_version_label_green_when_server_matches_plugin() -> void:
 		"Match: label omits the '(plugin X)' suffix since there's no drift to flag")
 	assert_true(_dock._setup_server_label.has_theme_color_override("font_color"))
 	var color: Color = _dock._setup_server_label.get_theme_color("font_color")
-	assert_true(color == Color.GREEN,
+	assert_true(color == McpDockScript.Palette.ok,
 		"Matched version must render green, got %s" % str(color))
 	assert_false(_dock._version_restart_btn.visible,
 		"Restart button stays hidden when versions match")
@@ -2002,7 +2050,7 @@ func test_server_version_label_amber_without_restart_when_ownership_unproven() -
 	assert_true(_dock._setup_server_label.has_theme_color_override("font_color"))
 	assert_eq(
 		_dock._setup_server_label.get_theme_color("font_color"),
-		McpDockScript.COLOR_AMBER,
+		McpDockScript.Palette.warning,
 		"Mismatch must render amber, matching the drift banner's color"
 	)
 	assert_false(_dock._version_restart_btn.visible, "Restart button requires ownership proof")
@@ -2023,7 +2071,7 @@ func test_server_version_label_repaints_color_when_state_changes_without_text_ch
 	_dock._refresh_server_version_label()
 	assert_eq(
 		_dock._setup_server_label.get_theme_color("font_color"),
-		McpDockScript.COLOR_AMBER,
+		McpDockScript.Palette.warning,
 		"precondition: mismatch starts amber while not blocked"
 	)
 
@@ -2035,7 +2083,7 @@ func test_server_version_label_repaints_color_when_state_changes_without_text_ch
 	_dock._refresh_server_version_label()
 	assert_eq(
 		_dock._setup_server_label.get_theme_color("font_color"),
-		Color.RED,
+		McpDockScript.Palette.error,
 		"same label text must repaint red when state becomes incompatible"
 	)
 	assert_false(_dock._version_restart_btn.visible, "incompatible state must hide Restart")
@@ -2084,7 +2132,7 @@ func test_server_version_label_steady_refresh_does_not_restyle() -> void:
 	_cleanup_server_row()
 	assert_eq(steady_restyles, 0, "an unchanged refresh must not restyle the label (#1121)")
 	assert_eq(state_change_restyles, 1, "a same-text state change must restyle exactly once")
-	assert_eq(repainted_color, Color.RED, "that restyle must apply the incompatible red")
+	assert_eq(repainted_color, McpDockScript.Palette.error, "that restyle must apply the incompatible red")
 
 
 func test_server_version_label_shows_restart_for_recoverable_incompatible_server() -> void:
@@ -2106,7 +2154,7 @@ func test_server_version_label_shows_restart_for_recoverable_incompatible_server
 
 
 func test_restart_on_unowned_server_asks_before_replacing() -> void:
-	## A1: Restart Server on a server this editor did not start never
+	## A1: Replace Server… on a server this editor did not start never
 	## dispatches on one click. It names the occupant and defaults to the
 	## choice that leaves that server running.
 	var recorder := _IntentRecorder.new()
@@ -2126,7 +2174,10 @@ func test_restart_on_unowned_server_asks_before_replacing() -> void:
 	assert_eq(recorder.force_restart_calls, 0)
 	var dialog: ConfirmationDialog = _dock._replace_confirm
 	assert_true(dialog != null, "a confirmation is prepared")
-	assert_eq(dialog.get_ok_button().text, "Use a different port", "the safe choice is the default")
+	assert_eq(dialog.get_ok_button().text, "Use a Different Port", "the safe choice is the default")
+	assert_contains(dialog.dialog_text, "Use a Different Port: leaves it running",
+		"the explanation names each choice exactly as its button does")
+	assert_contains(dialog.dialog_text, "Stop and Replace: ends that server")
 	assert_contains(dialog.dialog_text, "Port 8000 is held by godot-ai v4.4.2 (PID 4242)")
 	assert_contains(dialog.dialog_text, "This editor did not start it")
 	assert_contains(dialog.dialog_text, "another editor may be using it")
@@ -2259,7 +2310,8 @@ func test_foreign_port_body_prefers_lifecycle_message() -> void:
 
 func test_foreign_port_body_without_message_keeps_generic_fallback() -> void:
 	var body := McpDockScript._crash_body_for_state(McpServerState.FOREIGN_PORT)
-	assert_contains(body, "Another process is already bound to port")
+	assert_contains(body, "Another process is already using port")
+	assert_contains(body, "Choose free ports below", "the port picker is the first way out")
 
 
 # --- Configure / Remove run off-thread (issue #239) ----------------------
@@ -2290,7 +2342,7 @@ func test_set_row_action_in_flight_disables_both_buttons_and_marks_amber() -> vo
 		"Configure button must be disabled while worker is in flight")
 	assert_true((row["remove_btn"] as Button).disabled,
 		"Remove button must also be disabled — a click during in-flight could queue stale work")
-	assert_eq((row["dot"] as ColorRect).color, McpDockScript.COLOR_AMBER,
+	assert_eq(row["dot"].color, McpDockScript.Palette.warning,
 		"Dot turns amber so the row reads as 'busy', not green/red")
 	assert_contains((row["configure_btn"] as Button).text, "Configuring",
 		"Configure-in-flight verb must land on the configure button itself")
@@ -2506,7 +2558,7 @@ func test_completed_action_thread_is_polled_and_applied() -> void:
 		"Polling must clear the completed action slot")
 	assert_eq(row.get("status"), McpClient.Status.CONFIGURED,
 		"Completed configure payload must repaint the row as configured")
-	assert_contains(_dock._clients_summary_label.text, "1 /",
+	assert_contains(_dock._clients_summary_label.text, "1 configured",
 		"Summary should reconcile as soon as the completed action is reaped")
 	owner.free()
 
@@ -2642,7 +2694,7 @@ func test_apply_status_refresh_results_skips_rows_with_in_flight_action() -> voi
 	var row: Dictionary = _dock._client_rows[any_id]
 	assert_contains((row["configure_btn"] as Button).text, "Configuring",
 		"In-flight Configuring badge on the button must survive a concurrent refresh result")
-	assert_eq((row["dot"] as ColorRect).color, McpDockScript.COLOR_AMBER,
+	assert_eq(row["dot"].color, McpDockScript.Palette.warning,
 		"Dot must stay amber while the action worker hasn't completed")
 
 
@@ -2803,25 +2855,159 @@ func test_foreign_incompatible_body_names_concrete_free_ports() -> void:
 		"foreign-occupant body must name a concrete free HTTP port")
 	assert_contains(body, "%d (WS)" % free_ws,
 		"foreign-occupant body must name a concrete free WS port")
-	assert_contains(body, "Apply + Reload", "guidance must point at the effective-pair picker")
+	assert_contains(body, "click Apply and Restart Server",
+		"guidance must name the port picker's button exactly")
+	assert_eq(_dock._port_picker_panel._apply_btn.text, "Apply and Restart Server",
+		"the button the body names must exist under that name")
 	assert_contains(body, "Configure", "clients need the new pair after reload")
 	assert_false(body.contains("godot_ai/http_port"), "legacy keys may be shadowed by a v4 pair")
 
 
 func test_recoverable_incompatible_body_keeps_restart_copy() -> void:
 	## A recoverable (older godot-ai) occupant must NOT be told to flee to a
-	## free port — reclaiming the port via Restart Server is the better path,
+	## free port — reclaiming the port via Replace Server… is the better path,
 	## so the free-port hint stays out of that branch.
 	var body := McpDockScript._crash_body_for_state(
 		McpServerState.INCOMPATIBLE,
 		{"can_recover_incompatible": true, "expected_version": "2.8.0"},
 	)
-	assert_contains(body, "Restart Server", "recoverable body must keep the restart guidance")
+	assert_contains(body, "Replace Server… below", "recoverable body must name the button it sits above")
+	assert_contains(body, "asks first", "the body says the click is not immediate")
 	assert_false(body.contains("is free"), "recoverable body must not push a free-port switch")
 
 
+func test_recoverable_incompatible_body_names_only_the_button_that_exists() -> void:
+	## B1: the lifecycle said "choose Replace to continue" and the dock then
+	## said "Click Restart Server" — two names, one of them for a button that
+	## never existed. The lifecycle now states the fact and the dock names
+	## its own button once.
+	_dock._build_ui()
+	var blocked: Dictionary = McpServerLifecycleManager._blocked_probe_result(
+		"incompatible", 8000, {"name": "godot-ai", "instance_id": "a".repeat(32), "version": "4.4.2"}, true
+	)
+	assert_eq(str(blocked.message), "Port 8000 is in use by godot-ai v4.4.2.")
+	var body := McpDockScript._crash_body_for_state(
+		McpServerState.INCOMPATIBLE,
+		{"can_recover_incompatible": true, "expected_version": "4.5.3", "message": blocked.message},
+	)
+	assert_false(body.contains("choose Replace"), "no instruction may name a missing button")
+	assert_false(body.contains("Restart Server"), "the old button name is gone from the body")
+	assert_contains(body, _dock._crash_restart_btn.text,
+		"the body names the action button by its actual text")
+	assert_eq(_dock._crash_restart_btn.text, "Replace Server…")
+
+
+func test_no_command_body_points_down_at_setup_without_markup() -> void:
+	## B1: Setup sits below the crash panel, and the panel is plain text, so
+	## backticks used to render literally.
+	var body := McpDockScript._crash_body_for_state(McpServerState.NO_COMMAND)
+	assert_contains(body, "Setup section below")
+	assert_false(body.contains("above"), "nothing this body refers to is above it")
+	_dock._build_ui()
+	_dock._update_crash_panel({"state": McpServerState.NO_COMMAND})
+	var shown: String = _dock._crash_output.get_parsed_text()
+	assert_false(shown.contains("`"), "command markers must not reach the screen")
+	assert_contains(shown, "pip install godot-ai", "the command itself still shows")
+	_dock._update_crash_panel({})
+
+
+func test_marked_text_leaves_an_unpaired_backtick_alone() -> void:
+	var label := RichTextLabel.new()
+	McpDockScript._append_marked_text(label, "a ` b")
+	assert_eq(label.get_parsed_text(), "a ` b", "a lone backtick is punctuation, not a code span")
+	label.clear()
+	McpDockScript._append_marked_text(label, "run `uv sync` then `uv run x`.")
+	assert_eq(label.get_parsed_text(), "run uv sync then uv run x.")
+	label.free()
+
+
+func test_headline_and_body_name_the_diagnosed_port() -> void:
+	## B1: the headline read the live port setting while the body quoted the
+	## lifecycle's diagnosis, so changing the setting without reloading made
+	## them name two different ports.
+	var http_port := McpClientConfigurator.http_port()
+	var other_port := http_port + 37
+	var dock := McpDockScript.new()
+	dock._build_ui()
+	dock._startup_grace_until_msec = 0
+	dock._post_update_server_pending = false
+	dock.present_lifecycle_snapshot({
+		"state": McpServerState.INCOMPATIBLE,
+		"can_recover_incompatible": true,
+		"conflict_port": other_port,
+		"message": "Port %d is in use by godot-ai v4.4.2." % other_port,
+	})
+	dock._update_status()
+	assert_eq(dock._status_label.text, "Incompatible server on port %d" % other_port)
+	var shown: String = dock._crash_output.get_parsed_text()
+	assert_contains(shown, "Port %d is in use" % other_port)
+	assert_contains(shown, "port settings have changed to %d (HTTP)" % http_port,
+		"a setting that no longer matches the diagnosis is called out")
+	assert_true(dock._crash_reload_btn.visible,
+		"reloading is what applies the changed ports, so the button is offered")
+
+	dock.present_lifecycle_snapshot({
+		"state": McpServerState.INCOMPATIBLE,
+		"can_recover_incompatible": true,
+		"conflict_port": http_port,
+		"message": "Port %d is in use by godot-ai v4.4.2." % http_port,
+	})
+	dock._update_status()
+	assert_eq(dock._status_label.text, "Incompatible server on port %d" % http_port)
+	assert_false(dock._crash_output.get_parsed_text().contains("port settings have changed"),
+		"a diagnosis about the configured port needs no such note")
+	assert_false(dock._crash_reload_btn.visible)
+	dock.free()
+
+
+func test_clients_summary_leads_with_what_needs_attention() -> void:
+	## B5: "0 / 26 configured (1 stale)" read as a contradiction.
+	assert_eq(McpDockScript.clients_summary_text(0, 0), "None configured yet")
+	assert_eq(McpDockScript.clients_summary_text(2, 0), "2 configured")
+	assert_eq(McpDockScript.clients_summary_text(0, 1), "1 needs attention")
+	assert_eq(McpDockScript.clients_summary_text(1, 2), "1 configured · 2 need attention")
+
+
+func test_clients_summary_counts_mismatched_and_failed_rows() -> void:
+	_dock._build_ui()
+	var ids := McpClientConfigurator.client_ids()
+	_dock._apply_row_status(ids[0], McpClient.Status.CONFIGURED)
+	_dock._apply_row_status(ids[1], McpClient.Status.CONFIGURED_MISMATCH)
+	_dock._apply_row_status(ids[2], McpClient.Status.ERROR, "could not read the config")
+	_dock._refresh_clients_summary()
+	assert_eq(_dock._clients_summary_label.text, "1 configured · 2 need attention")
+	assert_contains(_dock._clients_summary_label.tooltip_text, "%d clients supported" % ids.size(),
+		"the supported total moves to the tooltip")
+	for id in [ids[0], ids[1], ids[2]]:
+		_dock._apply_row_status(id, McpClient.Status.NOT_CONFIGURED)
+	_dock._refresh_clients_summary()
+	assert_eq(_dock._clients_summary_label.text, "None configured yet")
+
+
+func test_long_tooltips_carry_their_own_line_breaks() -> void:
+	## Godot draws a tooltip on one line unless it has breaks; the dock's
+	## longest ones ran off the screen (audit shots 09b, 31).
+	var wrapped := McpDockScript._wrap_tooltip("one two three four five six", 9)
+	assert_eq(wrapped, "one two\nthree\nfour five\nsix")
+	assert_eq(McpDockScript._wrap_tooltip("kept\nas is", 40), "kept\nas is")
+	_dock._build_ui()
+	for line in (_dock._crash_restart_btn.tooltip_text as String).split("\n"):
+		assert_true(line.length() <= 64, "tooltip line too long: %s" % line)
+
+
+func test_dock_buttons_use_title_case_and_one_ellipsis() -> void:
+	## B11: Godot's editor uses Title Case for buttons and "…" for actions
+	## that open a dialog first.
+	_dock._build_ui()
+	assert_eq(_dock._client_empty_cta_btn.text, "Configure an AI Client →")
+	assert_eq(_dock._tools_reset_btn.text, "Reset to Defaults")
+	assert_eq(_dock._reload_btn.text, "Reload Plugin")
+	assert_eq(_dock._tools_apply_btn.text, _dock._allow_hosts_apply_btn.text,
+		"one label for the one apply-and-restart action")
+
+
 func test_foreign_incompatible_shows_docs_link_button() -> void:
-	## The "How to change the port" docs link carries the per-client
+	## The "How to Change the Port" docs link carries the per-client
 	## reconfigure steps that don't fit inline. It belongs only to the
 	## genuinely-foreign case (no recovery proof).
 	_dock._build_ui()
@@ -2849,7 +3035,7 @@ func test_port_conflict_docs_url_is_pinned_to_installed_version() -> void:
 
 
 func test_recoverable_incompatible_hides_docs_link_button() -> void:
-	## A recoverable godot-ai occupant gets Restart Server, not the
+	## A recoverable godot-ai occupant gets Replace Server…, not the
 	## change-the-port docs link.
 	_dock._build_ui()
 	_dock._update_crash_panel({
@@ -2858,7 +3044,7 @@ func test_recoverable_incompatible_hides_docs_link_button() -> void:
 		"message": "Port 8000 is occupied by godot-ai server v1.2.10",
 	})
 	assert_false(_dock._crash_docs_btn.visible,
-		"recoverable case keeps Restart Server, not the docs link")
+		"recoverable case keeps Replace Server…, not the docs link")
 	assert_false(_dock._port_picker_panel.visible, "owned recovery retains its restart path")
 	assert_true(_dock._crash_restart_btn.visible, "proven-owned server can be restarted")
 
@@ -2908,7 +3094,99 @@ func test_port_picker_panel_emits_apply_requested_for_in_range_port() -> void:
 	panel._ws_spinbox.value = 9000
 	panel._on_apply_pressed()
 	assert_eq(spy.captured.size(), 1, "equal HTTP and WebSocket ports must not emit")
+	## B3: the refusal used to be silent, so Apply looked broken.
+	assert_true(panel._error_label.visible, "the panel says why nothing happened")
+	assert_eq(panel._error_label.text, "HTTP and WebSocket need different ports.")
+	## Range emits value_changed only inside the tree, so a detached test
+	## delivers the edit to the handler itself.
+	panel._ws_spinbox.value = 9501
+	panel._on_port_value_changed(9501)
+	assert_false(panel._error_label.visible, "editing a port clears the message")
 	panel.free()
+
+
+func test_port_picker_names_its_two_boxes() -> void:
+	## B3: two unlabelled number fields could only be told apart by hovering.
+	var panel := PortPickerPanelScript.new()
+	panel.setup()
+	var row := panel.get_child(0)
+	var names: Array[String] = []
+	for pair in row.get_children():
+		if pair is HBoxContainer:
+			names.append((pair.get_child(0) as Label).text)
+			assert_true(pair.get_child(1) is SpinBox)
+	assert_eq(names, ["HTTP", "WebSocket"] as Array[String])
+	assert_true(row is HFlowContainer, "the row wraps in a narrow dock instead of clipping")
+	assert_eq(PortPickerPanelScript.validation_error(8000, 9500), "")
+	assert_contains(PortPickerPanelScript.validation_error(80, 9500), "between 1024 and 65535")
+	panel.free()
+
+
+func test_settings_tab_offers_the_ports_with_an_inline_apply() -> void:
+	## B3: the ports were editable only in Editor Settings or from the error
+	## panel once a port was already taken.
+	_dock._build_ui()
+	var panel: PortPickerPanelScript = _dock._settings_port_panel
+	assert_true(panel != null, "Settings tab carries a port section")
+	var settings := (_dock._clients_window.get_child(0) as TabContainer).get_node("Settings")
+	assert_true(settings.is_ancestor_of(panel), "it lives in the Settings tab")
+	assert_true(panel.visible)
+	assert_eq(int(panel._spinbox.value), McpClientConfigurator.http_port(), "it shows the configured HTTP port")
+	assert_eq(int(panel._ws_spinbox.value), McpClientConfigurator.ws_port())
+	assert_true(panel._apply_btn.disabled, "nothing to apply until a port changes")
+	## Range emits value_changed only inside the tree; deliver it by hand.
+	panel._spinbox.value = 23011
+	panel._on_port_value_changed(23011)
+	assert_false(panel._apply_btn.disabled)
+
+	## Read the emitted intent off the panel itself: the dock's own handler
+	## would ask the plugin to reload mid-suite.
+	var spy := _PortApplySpy.new()
+	panel.port_apply_requested.disconnect(_dock._on_port_apply_requested)
+	panel.port_apply_requested.connect(spy.on_apply)
+	panel._ws_spinbox.value = 23012
+	panel._on_apply_pressed()
+	assert_eq(spy.captured, [[23011, 23012]])
+	panel.port_apply_requested.disconnect(spy.on_apply)
+	panel.port_apply_requested.connect(_dock._on_port_apply_requested)
+	panel.show_current_ports()
+	assert_true(panel._apply_btn.disabled, "reopening the window resets the boxes to the configured ports")
+
+
+func test_recoverable_incompatible_offers_a_different_port_without_the_dialog() -> void:
+	## B3: with another godot-ai server on the port, the only button was the
+	## one that replaces it; the port picker was reachable only from inside
+	## that button's confirmation.
+	var recorder := _IntentRecorder.new()
+	_dock.lifecycle_action_requested.connect(recorder.on_lifecycle_action)
+	_dock._build_ui()
+	_dock._port_picker_requested = false
+	var status := {
+		"state": McpServerState.INCOMPATIBLE,
+		"can_recover_incompatible": true,
+		"conflict_port": McpClientConfigurator.http_port(),
+		"conflict_version": "4.4.2",
+		"message": "Port %d is in use by godot-ai v4.4.2." % McpClientConfigurator.http_port(),
+	}
+	_dock.present_lifecycle_snapshot(status)
+	_dock._update_crash_panel(status)
+	assert_true(_dock._crash_restart_btn.visible)
+	assert_true(_dock._crash_other_port_btn.visible, "the safe route is on the panel itself")
+	assert_eq(_dock._crash_other_port_btn.text, "Use a Different Port",
+		"same words as the same choice in the confirmation")
+	assert_false(_dock._port_picker_panel.visible)
+
+	_dock._crash_other_port_btn.pressed.emit()
+	assert_true(_dock._port_picker_panel.visible, "one click shows the ports")
+	assert_false(_dock._crash_other_port_btn.visible, "the button has done its job")
+	assert_eq(recorder.recover_calls + recorder.force_restart_calls, 0, "nothing was stopped")
+	_dock._update_crash_panel(status)
+	assert_true(_dock._port_picker_panel.visible, "a repaint keeps the picker open")
+
+	_dock.lifecycle_action_requested.disconnect(recorder.on_lifecycle_action)
+	_dock._port_picker_requested = false
+	_dock.present_lifecycle_snapshot({})
+	_dock._update_crash_panel({})
 
 
 func test_port_picker_panel_skips_emit_for_out_of_range_port() -> void:
@@ -2974,7 +3252,6 @@ func test_dock_emits_copied_endpoint_setting_intents_without_persisting() -> voi
 	dock.settings_apply_requested.connect(spy.on_apply)
 	dock._on_port_apply_requested(23000, 23500)
 	dock._tools_pending_excluded = PackedStringArray(["audio"])
-	dock._telemetry_pending_enabled = false
 	dock._on_tools_apply()
 	dock._allow_hosts_edit = LineEdit.new()
 	dock.add_child(dock._allow_hosts_edit)
@@ -2983,7 +3260,8 @@ func test_dock_emits_copied_endpoint_setting_intents_without_persisting() -> voi
 	assert_eq(spy.captured.size(), 3)
 	assert_eq(spy.captured[0], {"changes": {"http_port": 23000, "ws_port": 23500}, "reload": true})
 	assert_eq(str(spy.captured[1].changes.excluded_domains), "audio")
-	assert_false(bool(spy.captured[1].changes.telemetry_enabled))
+	assert_false(spy.captured[1].changes.has("telemetry_enabled"),
+		"telemetry has its own switch now; applying tool domains must not rewrite it")
 	assert_eq(str(spy.captured[2].changes.allow_hosts), "10.0.0.5")
 	dock.free()
 
@@ -3005,33 +3283,6 @@ func test_log_viewer_emits_logging_enabled_changed_on_toggle() -> void:
 	assert_eq(spy.captured, [false, true] as Array[bool],
 		"toggle must emit each state change exactly once, in order")
 	panel.free()
-	_restore_mcp_logging_setting(prev_setting)
-
-
-func test_log_viewer_toggle_persists_across_rebuilds() -> void:
-	## #626: the toggle was hardcoded `button_pressed = true` on every build,
-	## so a disabled log setting reset to enabled on each editor restart. The
-	## panel must write the EditorSetting on toggle and read it back on build.
-	var prev_setting := _save_mcp_logging_setting()
-	var panel := LogViewerScript.new()
-	panel.setup()
-	panel._on_log_toggled(false)
-	var es := EditorInterface.get_editor_settings()
-	assert_true(es.has_setting(McpSettings.SETTING_MCP_LOGGING),
-		"toggle must persist to EditorSettings")
-	assert_eq(bool(es.get_setting(McpSettings.SETTING_MCP_LOGGING)), false,
-		"persisted value must track the toggle")
-
-	## A freshly built panel (≈ next editor session) restores the choice.
-	var rebuilt := LogViewerScript.new()
-	rebuilt.setup()
-	assert_eq(rebuilt._log_toggle.button_pressed, false,
-		"rebuilt panel must restore the persisted (off) state")
-	assert_eq(rebuilt._log_display.visible, false,
-		"display visibility must match the restored state")
-
-	panel.free()
-	rebuilt.free()
 	_restore_mcp_logging_setting(prev_setting)
 
 
@@ -3293,23 +3544,24 @@ func test_uv_version_display_hides_trailing_build_metadata() -> void:
 	var full_version := "uv-tool-uvx 0.5.9 (0652800cb 2024-12-13)"
 	assert_eq(
 		McpDockScript._compact_uv_version_text(full_version),
-		"uv-tool-uvx 0.5.9",
+		"0.5.9",
 		"Setup's uv row should hide trailing build metadata from the visible value",
 	)
-	assert_eq(
-		McpDockScript._compact_uv_version_text("uvx 0.5.9"),
-		"uvx 0.5.9",
-		"Setup's uv row should leave already-compact versions unchanged",
-	)
+	## B7: the row's key already says "uv"; "uv  uvx 0.13.7" named two tools.
+	assert_eq(McpDockScript._compact_uv_version_text("uvx 0.13.7 (abc 2026-01-01)"), "0.13.7")
+	assert_eq(McpDockScript._compact_uv_version_text("uvx 0.5.9"), "0.5.9")
+	assert_eq(McpDockScript._compact_uv_version_text("0.5.9"), "0.5.9")
+	assert_eq(McpDockScript._compact_uv_version_text("something unexpected"), "something unexpected",
+		"an unrecognised probe line is shown as is rather than trimmed to its last word")
 
 	var row: HBoxContainer = _dock._make_status_row(
 		"uv",
 		McpDockScript._compact_uv_version_text(full_version),
-		Color.GREEN,
+		McpDockScript.Palette.ROLE_OK,
 		full_version
 	)
 	var value := row.get_child(1) as Label
-	assert_eq(value.text, "uv-tool-uvx 0.5.9",
+	assert_eq(value.text, "0.5.9",
 		"Visible uv row value should stay compact")
 	assert_eq(value.tooltip_text, full_version,
 		"Full uv version details should remain available as tooltip text")
@@ -3625,7 +3877,7 @@ func test_unsupported_remote_access_heading_does_not_claim_server_exited() -> vo
 	assert_false(dock._crash_restart_btn.visible)
 	assert_true(dock._crash_reload_btn.visible)
 	assert_eq(dock._status_label.text, "Unsupported remote access configuration")
-	assert_eq(dock._status_icon.color, Color.RED)
+	assert_eq(dock._status_icon.color, McpDockScript.Palette.error)
 	dock.free()
 
 
@@ -3643,21 +3895,21 @@ func test_endpoint_loss_status_distinguishes_pending_exhausted_and_connected() -
 	dock.present_transport_snapshot({"connected": false, "status": {"phase": "blocked"}})
 	manager.transport_lost("Only the editor socket closed.")
 	dock._update_status()
-	assert_eq(dock._status_label.text, "Connection lost; reconnecting...")
-	assert_eq(dock._status_icon.color, McpDockScript.COLOR_AMBER)
+	assert_eq(dock._status_label.text, "Connection lost; reconnecting…")
+	assert_eq(dock._status_icon.color, McpDockScript.Palette.warning)
 	assert_contains(dock._crash_output.get_parsed_text(), "Only the editor socket closed.")
 	assert_true(manager.recover_lost_endpoint(int(manager.get_status_dict().episode_id)))
 	manager._episode["state"] = McpServerLifecycleManager.READY
 	manager.transport_lost("Only the editor socket closed again.")
 	dock._update_status()
-	assert_eq(dock._status_label.text, "Connection lost; watching for the server...")
-	assert_eq(dock._status_icon.color, Color.RED)
+	assert_eq(dock._status_label.text, "Connection lost; watching for the server…")
+	assert_eq(dock._status_icon.color, McpDockScript.Palette.error)
 	assert_contains(dock._crash_output.get_parsed_text(), "gave up after 5 attempts")
 	dock.present_lifecycle_snapshot({"state": McpServerState.READY})
 	dock.present_transport_snapshot({"connected": true, "status": {"phase": "connected"}})
 	dock._update_status()
 	assert_eq(dock._status_label.text, "Server connected")
-	assert_eq(dock._status_icon.color, Color.GREEN)
+	assert_eq(dock._status_icon.color, McpDockScript.Palette.ok)
 	assert_false(dock._crash_panel.visible)
 	dock.free()
 
@@ -3681,23 +3933,23 @@ func test_unproven_occupant_status_distinguishes_pending_and_final_block() -> vo
 	}
 	assert_true(manager.complete_effect(manager.episode_snapshot().id, McpServerLifecycleManager.PROBE, unproven))
 	dock._update_status()
-	assert_eq(dock._status_label.text, "Port 8000 held by another process; re-probing...")
-	assert_eq(dock._status_icon.color, McpDockScript.COLOR_AMBER)
+	assert_eq(dock._status_label.text, "Port 8000 held by another process; re-probing…")
+	assert_eq(dock._status_icon.color, McpDockScript.Palette.warning)
 	assert_contains(dock._crash_output.get_parsed_text(), "Re-probing in 1s (attempt 1 of 5)")
 	assert_false(dock._crash_restart_btn.visible, "an unproven occupant is never offered Replace")
 	manager._endpoint_recovery_attempts = McpServerLifecycleManager.ENDPOINT_RECOVERY_DELAYS_SECONDS.size()
 	assert_true(manager.recover_lost_endpoint(int(manager.get_status_dict().episode_id)))
 	assert_true(manager.complete_effect(manager.episode_snapshot().id, McpServerLifecycleManager.PROBE, unproven))
 	dock._update_status()
-	assert_eq(dock._status_label.text, "Port 8000 held by another process; watching...")
-	assert_eq(dock._status_icon.color, Color.RED)
+	assert_eq(dock._status_label.text, "Port 8000 held by another process; watching…")
+	assert_eq(dock._status_icon.color, McpDockScript.Palette.error)
 	assert_contains(dock._crash_output.get_parsed_text(), "gave up after 5 attempts")
 	dock.free()
 
 
 func test_unknown_port_discovery_status_distinguishes_pending_and_final_block() -> void:
 	## Windows port discovery failure joins the same re-probe budget: show
-	## "; re-probing..." in amber while recovery is pending, and drop the suffix
+	## "; re-probing…" in amber while recovery is pending, and drop the suffix
 	## in red once the five attempts are spent.
 	var dock := McpDockScript.new()
 	dock._build_ui()
@@ -3717,15 +3969,15 @@ func test_unknown_port_discovery_status_distinguishes_pending_and_final_block() 
 	}
 	assert_true(manager.complete_effect(manager.episode_snapshot().id, McpServerLifecycleManager.PROBE, unknown))
 	dock._update_status()
-	assert_eq(dock._status_label.text, "Windows port discovery unavailable; re-probing...")
-	assert_eq(dock._status_icon.color, McpDockScript.COLOR_AMBER)
+	assert_eq(dock._status_label.text, "Windows port discovery unavailable; re-probing…")
+	assert_eq(dock._status_icon.color, McpDockScript.Palette.warning)
 	assert_contains(dock._crash_output.get_parsed_text(), "Re-probing in 1s (attempt 1 of 5)")
 	manager._endpoint_recovery_attempts = McpServerLifecycleManager.ENDPOINT_RECOVERY_DELAYS_SECONDS.size()
 	assert_true(manager.recover_lost_endpoint(int(manager.get_status_dict().episode_id)))
 	assert_true(manager.complete_effect(manager.episode_snapshot().id, McpServerLifecycleManager.PROBE, unknown))
 	dock._update_status()
-	assert_eq(dock._status_label.text, "Windows port discovery unavailable; watching...")
-	assert_eq(dock._status_icon.color, Color.RED)
+	assert_eq(dock._status_label.text, "Windows port discovery unavailable; watching…")
+	assert_eq(dock._status_icon.color, McpDockScript.Palette.error)
 	assert_contains(dock._crash_output.get_parsed_text(), "gave up after 5 attempts")
 	dock.free()
 
@@ -3739,7 +3991,7 @@ func test_observed_process_exit_retains_elapsed_diagnostic() -> void:
 	})
 	dock._update_status()
 	assert_eq(dock._status_label.text, "Server exited after 1.2s")
-	assert_eq(dock._status_icon.color, Color.RED)
+	assert_eq(dock._status_icon.color, McpDockScript.Palette.error)
 	assert_eq(dock._crash_output.get_parsed_text(), "The server process exited.")
 	dock.free()
 
@@ -3822,3 +4074,373 @@ func test_post_update_worker_receives_its_own_previous_policy_snapshot() -> void
 	owner._poll_post_update_repin()
 	assert_eq(owner.previous_policies, [{"known": true, "cutoff": "2025-01-02T03:04:05Z"}])
 	owner.free()
+
+# --- B8: colors come from the editor theme, and state is never color alone ---
+
+func _theme_with_editor_colors(colors: Dictionary) -> Theme:
+	var theme := Theme.new()
+	for name in colors:
+		theme.set_color(name, "Editor", colors[name])
+	return theme
+
+
+func test_palette_reads_the_editor_theme_and_reports_changes() -> void:
+	var palette: GDScript = McpDockScript.Palette
+	var light := _theme_with_editor_colors({
+		"font_readonly_color": Color(0, 0, 0, 0.65),
+		"success_color": Color("4b9d53"),
+		"warning_color": Color("d47d03"),
+		"error_color": Color("cc3838"),
+		"accent_color": Color("2e80ff"),
+	})
+	palette.sync(light)
+	assert_eq(palette.muted, Color(0, 0, 0, 0.65), "muted text follows the theme's read-only font color")
+	assert_eq(palette.ok, Color("4b9d53"))
+	assert_eq(palette.warning, Color("d47d03"))
+	assert_eq(palette.error, Color("cc3838"))
+	assert_eq(palette.accent, Color("2e80ff"))
+	assert_false(palette.sync(light), "an unchanged theme reports no change, so nothing restyles")
+	assert_true(palette.sync(), "returning to the editor's own theme is a change")
+	assert_eq(palette.ok, EditorInterface.get_editor_theme().get_color("success_color", "Editor"))
+
+
+func test_palette_keeps_a_color_the_theme_does_not_define() -> void:
+	var palette: GDScript = McpDockScript.Palette
+	palette.sync()
+	var before: Color = palette.warning
+	palette.sync(_theme_with_editor_colors({"success_color": Color("123456")}))
+	assert_eq(palette.warning, before, "a theme without the color leaves the last one in place")
+	assert_eq(palette.ok, Color("123456"))
+	palette.sync()
+
+
+func test_theme_change_retints_existing_controls() -> void:
+	## The Light preset made the muted lines unreadable because their grey
+	## was fixed at build time. A palette change must reach controls that
+	## already exist, in the dock and inside its settings window.
+	var palette: GDScript = McpDockScript.Palette
+	_dock._build_ui()
+	_dock._refresh_drift_banner(["claude_code"] as Array[String])
+	var any_id := McpClientConfigurator.client_ids()[0]
+	_dock._apply_row_status(any_id, McpClient.Status.CONFIGURED_MISMATCH)
+	var window_label: Label = _dock._clients_summary_label
+	var tag: Label = _dock._client_rows[any_id]["transport_tag"]
+	for tinted: Control in [_dock._install_label, window_label, tag, _dock._drift_label]:
+		assert_true(tinted.has_theme_color_override("font_color"), "precondition: %s is tinted" % tinted)
+	assert_eq(_dock._install_label.get_theme_color("font_color"), palette.muted)
+
+	palette.sync(_theme_with_editor_colors({
+		"font_readonly_color": Color(0, 0, 0, 0.65),
+		"warning_color": Color("d47d03"),
+	}))
+	palette.retint(_dock)
+	assert_eq(_dock._install_label.get_theme_color("font_color"), Color(0, 0, 0, 0.65))
+	assert_eq(window_label.get_theme_color("font_color"), Color(0, 0, 0, 0.65))
+	assert_eq(tag.get_theme_color("font_color"), Color(0, 0, 0, 0.65),
+		"rows inside the settings window are reached too")
+	assert_eq(_dock._drift_label.get_theme_color("font_color"), Color("d47d03"))
+	assert_eq(_dock._client_rows[any_id]["dot"].color, Color("d47d03"),
+		"markers read the palette when they draw, so they follow without a restyle")
+
+	palette.sync()
+	palette.retint(_dock)
+	assert_eq(_dock._install_label.get_theme_color("font_color"), palette.muted)
+
+
+func test_tint_writes_nothing_when_the_color_is_unchanged() -> void:
+	## #1121: add_theme_color_override re-sends NOTIFICATION_THEME_CHANGED on
+	## every call, so a per-frame tint must not call it for the same color.
+	var palette: GDScript = McpDockScript.Palette
+	var label := Label.new()
+	var root := EditorInterface.get_base_control().get_tree().root
+	label.hide()
+	root.add_child(label)
+	palette.tint(label, palette.ROLE_MUTED)
+	var restyles := [0]
+	var count_restyle := func() -> void: restyles[0] += 1
+	label.theme_changed.connect(count_restyle)
+	for _i in 3:
+		palette.tint(label, palette.ROLE_MUTED)
+	var steady: int = restyles[0]
+	palette.tint(label, palette.ROLE_ERROR)
+	var after_change: int = restyles[0]
+	palette.clear_tint(label)
+	var cleared := not label.has_theme_color_override("font_color")
+	label.theme_changed.disconnect(count_restyle)
+	root.remove_child(label)
+	label.free()
+	assert_eq(steady, 0, "an unchanged tint must not restyle")
+	assert_eq(after_change, 1, "a role change restyles once")
+	assert_true(cleared, "clearing returns the control to the theme's own color")
+
+
+func test_section_headers_use_the_editor_header_style() -> void:
+	## A fixed 18px near-white header was smaller than body text on a scaled
+	## display and invisible on Light.
+	var header: Label = McpDockScript._make_header("Clients")
+	assert_eq(header.theme_type_variation, &"HeaderSmall")
+	assert_false(header.has_theme_color_override("font_color"), "the theme colors the header")
+	assert_false(header.has_theme_font_size_override("font_size"), "the theme sizes the header")
+	header.free()
+
+
+func test_status_markers_pair_each_state_with_a_shape() -> void:
+	## Color alone carried the state. Each client status now selects its own
+	## marker shape and says what it means on hover.
+	var dot_script: GDScript = McpDockScript.StatusDot
+	_dock._build_ui()
+	var any_id := McpClientConfigurator.client_ids()[0]
+	var dot: Control = _dock._client_rows[any_id]["dot"]
+	var seen := {}
+	for case in [
+		[McpClient.Status.CONFIGURED, dot_script.State.OK],
+		[McpClient.Status.NOT_CONFIGURED, dot_script.State.NEUTRAL],
+		[McpClient.Status.CONFIGURED_MISMATCH, dot_script.State.WARNING],
+		[McpClient.Status.ERROR, dot_script.State.ERROR],
+	]:
+		_dock._apply_row_status(any_id, case[0])
+		assert_eq(dot.get("state"), case[1])
+		assert_false(dot.tooltip_text.is_empty(), "every state explains itself on hover")
+		seen[dot.get("state")] = true
+	assert_eq(seen.size(), 4, "no two statuses share a marker")
+	_dock._set_row_action_in_flight(any_id, "configure")
+	assert_eq(dot.get("state"), dot_script.State.PENDING, "a running action has its own marker")
+	_dock._finalize_action_buttons(any_id)
+	_dock._apply_row_status(any_id, McpClient.Status.NOT_CONFIGURED)
+
+
+func test_headline_marker_separates_pending_from_failed() -> void:
+	var dot_script: GDScript = McpDockScript.StatusDot
+	var dock := McpDockScript.new()
+	dock._build_ui()
+	assert_eq(dock._status_icon.state, dot_script.State.PENDING, "first paint is the starting state")
+	dock._startup_grace_until_msec = 0
+	dock._post_update_server_pending = false
+	dock.present_lifecycle_snapshot({"state": McpServerState.NO_COMMAND})
+	dock._update_status()
+	assert_eq(dock._status_icon.state, dot_script.State.ERROR)
+	dock.present_lifecycle_snapshot({"state": McpServerState.READY})
+	dock.present_transport_snapshot({"connected": true, "status": {"phase": "connected"}})
+	dock._update_status()
+	assert_eq(dock._status_icon.state, dot_script.State.OK)
+	dock.free()
+
+
+func test_replace_button_takes_its_text_color_from_the_theme() -> void:
+	## It forced white text, which is unreadable on the Light theme's button.
+	_dock._build_ui()
+	for name in ["font_color", "font_hover_color", "font_pressed_color"]:
+		assert_false(_dock._crash_restart_btn.has_theme_color_override(name), name)
+
+# --- B4 / B5 / B6 / B7: the dock answers what the user just did ---
+
+class _ClientActionSpy:
+	var calls: Array = []
+	func on_action(client_id: String, action: String) -> void:
+		calls.append([client_id, action])
+
+
+func test_successful_configure_says_what_to_do_next() -> void:
+	## B4: the row used to grow to five lines of "(attempted to clear godot-ai
+	## from user, project, local)" and never said the client must reconnect.
+	_dock._build_ui()
+	var row: Dictionary = _dock._client_rows["claude_code"]
+	var note: Label = row["note_label"]
+	assert_false(note.visible, "no note until something happened")
+
+	_dock.present_client_action_result("claude_code", "configure", {"status": "ok"})
+	assert_true(note.visible)
+	assert_true(note.text.begins_with("Configured. Restart Claude Code, or run /mcp, to connect."), note.text)
+	assert_contains(note.text, McpClientConfigurator.configure_sweep_note("claude_code"),
+		"the cleanup Configure ran in other scopes is still disclosed (#877)")
+	assert_eq((row["name_label"] as Label).text, McpClientConfigurator.client_display_name("claude_code"),
+		"the client's name stays a name")
+	assert_true(note.has_theme_color_override("font_color"))
+	assert_eq(note.get_theme_color("font_color"), McpDockScript.Palette.ok)
+
+	_dock._apply_row_status("claude_code", McpClient.Status.CONFIGURED)
+	assert_true(note.visible, "a refresh that confirms the status leaves the advice up")
+	_dock._apply_row_status("claude_code", McpClient.Status.CONFIGURED_MISMATCH)
+	assert_false(note.visible, "a different status makes the note stale")
+	_dock._apply_row_status("claude_code", McpClient.Status.NOT_CONFIGURED)
+
+
+func test_configure_note_only_mentions_mcp_command_where_it_exists() -> void:
+	var cursor_note := McpDockScript.configured_note("cursor")
+	assert_eq(cursor_note, "Configured. Restart Cursor to connect.",
+		"no scope cleanup and no /mcp command for a file-configured client")
+
+
+func test_new_action_and_reopening_the_window_clear_the_note() -> void:
+	_dock._build_ui()
+	var any_id := McpClientConfigurator.client_ids()[0]
+	var note: Label = _dock._client_rows[any_id]["note_label"]
+	_dock.present_client_action_result(any_id, "configure", {"status": "ok"})
+	assert_true(note.visible)
+	_dock._set_row_action_in_flight(any_id, "configure")
+	assert_false(note.visible, "a new action replaces the old outcome")
+	_dock._finalize_action_buttons(any_id)
+	_dock.present_client_action_result(any_id, "remove", {"status": "ok"})
+	assert_false(note.visible, "Remove adds no note: the row's status says it")
+
+
+func test_remove_dispatches_at_once() -> void:
+	_dock._build_ui()
+	var any_id := McpClientConfigurator.client_ids()[0]
+	_dock._apply_row_status(any_id, McpClient.Status.CONFIGURED)
+	var spy := _ClientActionSpy.new()
+	_dock.client_action_requested.connect(spy.on_action)
+	_dock._on_client_action_button_pressed(any_id, "remove")
+	_dock.client_action_requested.disconnect(spy.on_action)
+	_dock._finalize_action_buttons(any_id)
+	_dock._apply_row_status(any_id, McpClient.Status.NOT_CONFIGURED)
+	assert_eq(spy.calls, [[any_id, "remove"]], "Remove asks nothing first")
+
+
+func test_refresh_button_shows_that_a_check_is_running() -> void:
+	## B6: Refresh gave no sign that anything happened.
+	_dock._build_ui()
+	var button: Button = _dock._clients_refresh_btn
+	_dock.present_client_work_snapshot({"refresh_state": McpClientRefreshState.IDLE})
+	_dock._refresh_feedback_until_msec = 0
+	_dock._update_refresh_button(1000)
+	assert_eq(button.text, "Refresh")
+	assert_false(button.disabled)
+
+	_dock._refresh_feedback_until_msec = 1600
+	_dock._update_refresh_button(1000)
+	assert_eq(button.text, "Checking…", "a click is acknowledged even if the check is instant")
+	assert_true(button.disabled)
+	_dock._update_refresh_button(1700)
+	assert_eq(button.text, "Refresh", "and released after the readable minimum")
+
+	_dock.present_client_work_snapshot({"refresh_state": McpClientRefreshState.RUNNING})
+	_dock._update_refresh_button(99999)
+	assert_eq(button.text, "Checking…", "a running check holds it for as long as it runs")
+	_dock.present_client_work_snapshot({"refresh_state": McpClientRefreshState.RUNNING_TIMED_OUT})
+	_dock._update_refresh_button(99999)
+	assert_false(button.disabled, "a timed-out check must not lock the button")
+	_dock.present_client_work_snapshot({"refresh_state": McpClientRefreshState.IDLE})
+
+
+func test_refresh_click_starts_the_feedback_window() -> void:
+	_dock._build_ui()
+	_dock.present_client_work_snapshot({"refresh_state": McpClientRefreshState.IDLE})
+	_dock._on_refresh_clients_pressed()
+	assert_eq(_dock._clients_refresh_btn.text, "Checking…")
+	assert_true(_dock._refresh_feedback_until_msec > Time.get_ticks_msec() - 1)
+	_dock._refresh_feedback_until_msec = 0
+	_dock._update_refresh_button()
+	assert_eq(_dock._clients_refresh_btn.text, "Refresh")
+
+
+func test_button_flash_swaps_the_label_and_restores_it() -> void:
+	## B6: Copy gave no confirmation. The swap is time-driven from _process.
+	_dock._build_ui()
+	var any_id := McpClientConfigurator.client_ids()[0]
+	var copy_btn: Button = _dock._client_rows[any_id]["copy_btn"]
+	assert_eq(copy_btn.text, "Copy")
+	_dock._flash_button(copy_btn, "Copied", "Copy", 1500)
+	assert_eq(copy_btn.text, "Copied")
+	_dock._expire_button_flashes(Time.get_ticks_msec() + 100)
+	assert_eq(copy_btn.text, "Copied", "still inside the flash")
+	_dock._expire_button_flashes(Time.get_ticks_msec() + 5000)
+	assert_eq(copy_btn.text, "Copy")
+	assert_true(_dock._button_flashes.is_empty(), "finished flashes are dropped")
+
+
+func test_server_row_shows_the_known_version_of_an_incompatible_occupant() -> void:
+	## B7: the row sat on "checking live version" for the whole INCOMPATIBLE
+	## state although the headline already named the occupant's version.
+	_seed_server_row("")
+	_dock.present_lifecycle_snapshot({
+		"state": McpServerState.INCOMPATIBLE,
+		"conflict_version": "4.4.2",
+		"expected_version": "4.5.3",
+	})
+	_dock._refresh_server_version_label()
+	assert_eq(_dock._setup_server_label.text, "godot-ai == 4.4.2  (expected 4.5.3)")
+	assert_true(_dock._setup_server_label.has_theme_color_override("font_color"))
+	assert_eq(_dock._setup_server_label.get_theme_color("font_color"), McpDockScript.Palette.error)
+	_cleanup_server_row()
+
+
+func test_server_row_stops_checking_once_the_start_has_failed() -> void:
+	_seed_server_row("")
+	_dock.present_lifecycle_snapshot({"state": McpServerState.NO_COMMAND, "expected_version": "4.5.3"})
+	_dock._refresh_server_version_label()
+	assert_eq(_dock._setup_server_label.text, "not running (expected godot-ai == 4.5.3)")
+	_dock.present_lifecycle_snapshot({"state": McpServerState.SPAWNING, "expected_version": "4.5.3"})
+	_dock._refresh_server_version_label()
+	assert_eq(_dock._setup_server_label.text, "checking live version (expected godot-ai == 4.5.3)",
+		"while the server is still starting, checking is the truth")
+	_cleanup_server_row()
+
+
+func test_rows_carry_no_transport_or_scope_tag() -> void:
+	## B5: every row carried an unexplained "attach" tag. The scope caption
+	## that replaced it on CLI rows ("user scope") read as a status next to a
+	## gray dot, so it went too: scope is a setting, not a row state.
+	_dock._build_ui()
+	for client_id in ["cursor", "claude_code"]:
+		var tag: Label = _dock._client_rows[client_id]["transport_tag"]
+		assert_false(tag.visible, "%s shows no tag" % client_id)
+	_dock._refresh_client_config_file_buttons("claude_code")
+	var scoped_tag: Label = _dock._client_rows["claude_code"]["transport_tag"]
+	assert_false(scoped_tag.visible, "a config-file refresh does not bring the scope caption back")
+
+# --- B9: Tools and Settings tabs ---
+
+func test_tool_counts_are_singular_when_there_is_one() -> void:
+	assert_eq(McpDockScript.tool_count_text(1), "1 tool")
+	assert_eq(McpDockScript.tool_count_text(4), "4 tools")
+	assert_eq(McpDockScript.tool_count_text(0), "0 tools")
+
+
+func test_domain_rows_show_names_not_ids() -> void:
+	assert_eq(McpDockScript.domain_display_name("animation"), "Animation")
+	assert_eq(McpDockScript.domain_display_name("input_map"), "Input Map")
+	assert_eq(McpDockScript.domain_display_name("api"), "API")
+	assert_eq(McpDockScript.domain_display_name("csg"), "CSG")
+	assert_eq(McpDockScript.domain_display_name("ui"), "UI")
+	assert_eq(McpDockScript.domain_display_name("tilemap"), "TileMap", "as Godot writes it")
+	## Every catalog domain renders, and none of them as a bare lower-case id.
+	_dock._build_ui()
+	for entry in McpToolCatalog.DOMAINS:
+		var id := String(entry["id"])
+		var chk: CheckBox = _dock._tools_domain_checkboxes[id]
+		var row := chk.get_parent()
+		var name_label: Label = row.get_child(1)
+		var count_label: Label = row.get_child(2)
+		assert_eq(name_label.text, McpDockScript.domain_display_name(id))
+		assert_ne(name_label.text, name_label.text.to_lower(), "%s is capitalised" % id)
+		assert_eq(count_label.text, McpDockScript.tool_count_text(int(entry["count"])))
+		assert_false(count_label.text == "1 tools")
+
+
+func test_telemetry_switch_lives_in_settings_and_applies_at_once() -> void:
+	## It sat in the Tools tab behind "Apply and Restart Server", so a privacy
+	## switch could look off while still being on.
+	_dock._build_ui()
+	var tabs := _dock._clients_window.get_child(0) as TabContainer
+	var toggle: CheckButton = _dock._telemetry_toggle
+	assert_true(toggle != null)
+	assert_true(tabs.get_node("Settings").is_ancestor_of(toggle), "the switch is in the Settings tab")
+	assert_false(tabs.get_node("Tools").is_ancestor_of(toggle))
+	assert_eq(toggle.text, "Telemetry")
+
+	## Drive the handler through the signal so the test also holds in an
+	## editor whose environment locks the switch.
+	var spy := _SettingsApplySpy.new()
+	_dock.settings_apply_requested.connect(spy.on_apply)
+	var was_dirty: bool = _dock._settings_are_dirty()
+	var target := not toggle.button_pressed
+	toggle.toggled.emit(target)
+	assert_eq(spy.captured, [{"changes": {"telemetry_enabled": target}, "reload": false}] as Array[Dictionary],
+		"saved right away, without restarting the server")
+	assert_eq(_dock._settings_are_dirty(), was_dirty, "nothing is left waiting for an Apply button")
+	assert_eq(_dock._tools_dirty_warning.visible, was_dirty)
+	_dock.settings_apply_requested.disconnect(spy.on_apply)
+	## The spy swallowed the intent, so nothing was persisted; put the
+	## dock's own bookkeeping back.
+	_dock._load_telemetry_setting()

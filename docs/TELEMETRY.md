@@ -99,10 +99,12 @@ events to the maintainers' endpoint. There are two ways to opt out:
 
 ### Via the editor UI
 
-Open the "Clients & Settings" popup from the Godot AI dock, go to the
-"Settings" tab, and uncheck the "Telemetry" checkbox. Click "Apply &
-Restart Server" to apply the change. The preference is persisted in
-EditorSettings and survives across editor restarts.
+Click "Clients & Tools" in the Godot AI dock, open the "Settings" tab, and
+switch "Telemetry" off. The change is saved as soon as you flip the switch;
+there is no Apply button. Turning it off reaches the running server right
+away (see below). Turning it back on takes effect the next time the server
+starts. The preference is persisted in EditorSettings and survives across
+editor restarts.
 
 The preference reaches both server-spawn paths: plugin-spawned servers get
 `GODOT_AI_DISABLE_TELEMETRY` injected into their environment at spawn time,
@@ -117,7 +119,7 @@ with the current preference.
 Spawn-time environment injection only covers servers the plugin started. A
 server it *adopted* — a hand-started dev server, a CI backend, an attach-owned
 process — never saw the env var, and the editor cannot write another process's
-environment. Applying the checkbox therefore also sends a `telemetry_opt_out`
+environment. Switching it off therefore also sends a `telemetry_opt_out`
 event over the WebSocket the plugin is already authenticated on (issue #913).
 The receiving server stops sending immediately.
 

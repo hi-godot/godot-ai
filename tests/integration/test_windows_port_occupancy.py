@@ -283,7 +283,7 @@ def test_windows_listener_feedback_regressions(tmp_path: Path) -> None:
     assert result["restart_status"]["episode_reason"] == "port_occupancy_unknown", result
     assert result["restart_status"]["recovery_pending"] is True, result
     assert result["pending_preserved"] is True, result
-    assert result["dock_heading"] == "Windows port discovery unavailable; re-probing...", result
+    assert result["dock_heading"] == "Windows port discovery unavailable; re-probing…", result
     assert "Windows could not query listening ports" in result["dock_body"], result
     assert "occupied by another process" not in result["dock_body"], result
     assert result["upgrade_queries"] == 2, result

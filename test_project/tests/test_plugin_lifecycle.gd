@@ -596,7 +596,7 @@ func test_post_update_never_replaces_another_editors_server() -> void:
 	## server of our major holds the port. Only the exact server this editor
 	## owned before the update may go without a click; any other editor's
 	## (owner_type "plugin"), a hand-started one, or one that does not say
-	## stays until the user chooses Restart Server.
+	## stays until the user chooses Replace Server….
 	var plugin := Plugin.new()
 	var lifecycle := FakeLifecycleActions.new()
 	plugin._lifecycle = lifecycle
@@ -707,7 +707,7 @@ func _assert_post_update_retry_presentation(reason: String, pending_proof: Strin
 	dock.present_lifecycle_snapshot(plugin._lifecycle_snapshot_for_dock())
 	dock._update_status()
 	assert_eq(bool(dock._lifecycle_snapshot.get("handoff_retry_pending", false)), amber)
-	assert_eq(dock._status_icon.color, Dock.COLOR_AMBER if amber else Color.RED)
+	assert_eq(dock._status_icon.color, Dock.Palette.warning if amber else Dock.Palette.error)
 	if amber:
 		assert_eq(dock._status_label.text, "Recovering after update…")
 	assert_true(manager.is_connection_blocked(), "presentation cannot authorize transport")
@@ -818,7 +818,7 @@ func test_deferred_clients_do_not_block_startup_and_are_named_for_configure() ->
 	assert_eq(dock._update_status_label.text, "Installed — client setup needed")
 	assert_eq(dock._update_label.text, label, "the client-specific failure remains visible")
 	assert_true(dock._update_label.has_theme_color_override("font_color"))
-	assert_eq(dock._update_label.get_theme_color("font_color"), Dock._UPDATE_LABEL_COLOR,
+	assert_eq(dock._update_label.get_theme_color("font_color"), Dock.Palette.accent,
 		"deferred migrations must not display green success")
 	plugin._post_update_deferred = []
 	assert_false(plugin._post_update_complete_label().contains("Not migrated"))

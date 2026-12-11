@@ -51,7 +51,7 @@ func run() -> void:
 	results["scheduled"] = {
 		"episode": scheduled_episode,
 		"remaining": fixture.plugin._post_update_reprobes_left,
-		"amber": fixture.dock._status_icon.color == Dock.COLOR_AMBER,
+		"amber": fixture.dock._status_icon.color == Dock.Palette.warning,
 		"transport": fixture.manager.authority_snapshot().transport,
 		"blocked": fixture.manager.is_connection_blocked(),
 	}
@@ -67,7 +67,7 @@ func run() -> void:
 	var exhausted: Dictionary = fixture.manager.episode_snapshot()
 	results["exhausted"] = {
 		"episode": fixture.plugin._post_update_retry_episode,
-		"red": fixture.dock._status_icon.color == Color.RED,
+		"red": fixture.dock._status_icon.color == Dock.Palette.error,
 		"state": fixture.manager.get_status_dict().episode_state,
 	}
 	await get_tree().create_timer(1.1).timeout

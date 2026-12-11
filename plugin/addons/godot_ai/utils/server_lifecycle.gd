@@ -2112,7 +2112,9 @@ static func _blocked_probe_result(
 	if reason == "port_occupancy_unknown":
 		message = "Windows could not query listening ports; retry when port discovery is available."
 	elif replaceable:
-		message = "Port %d is occupied by godot-ai v%s; choose Replace to continue." % [port, version]
+		## States the fact only. The dock appends the action, named after the
+		## button it actually shows; "choose Replace" named one that never existed.
+		message = "Port %d is in use by godot-ai v%s." % [port, version]
 	return {
 		"outcome": "blocked",
 		"reason": reason,
@@ -2422,7 +2424,7 @@ static func stale_pre_v4_message(port: int, version: String) -> String:
 		"Port %d is held by a Godot AI %s server that an AI client attached before the update "
 		+ "keeps alive. Quit and relaunch that client (restarting its MCP server is not enough); "
 		+ "the old server exits on its own within about three minutes, and the editor retries "
-		+ "meanwhile. Otherwise click Restart Server afterwards."
+		+ "meanwhile. Otherwise click Replace Server… afterwards."
 	) % [port, version]
 
 
