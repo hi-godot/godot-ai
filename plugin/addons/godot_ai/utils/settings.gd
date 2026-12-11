@@ -117,10 +117,11 @@ static func telemetry_enabled() -> bool:
 	return true
 
 
-## Whether each MCP request is logged ([recv]/[send]). Follows Developer
-## mode, so a normal user's Output panel shows only lifecycle lines (#626)
-## and the log panel needs no switch of its own. Read at plugin startup to
-## set the dispatcher; the dock re-applies it on each toggle.
+## Whether the bracketed MCP log lines (per-request [recv]/[send], [event],
+## [debug]) print to the Output panel. Follows Developer mode, so a normal
+## user's Output panel shows only lifecycle lines (#626); the ring records
+## every line either way. Read at plugin startup to set the log buffer's
+## detail echo; the dock re-applies it on each toggle.
 static func mcp_logging_enabled() -> bool:
 	var es := EditorInterface.get_editor_settings()
 	if es != null and es.has_setting(SETTING_DEV_MODE):

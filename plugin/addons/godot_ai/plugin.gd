@@ -268,8 +268,9 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	_log_buffer = LogBuffer.new()
 	## Lifecycle lines ("plugin loaded", "started server", connection state)
 	## always reach the Output panel. Developer mode adds the bracketed detail
-	## lines here and the per-request [recv]/[send] lines on the dispatcher
-	## below (#626).
+	## lines, including the dispatcher's per-request [recv]/[send] (#626). The
+	## ring records every line either way, so the log panel and get_logs keep
+	## the history from before Developer mode was turned on.
 	_log_buffer.detail_echo = McpSettings.mcp_logging_enabled()
 
 	## Capture desired endpoint settings without probing the OS. WS reservation
@@ -306,7 +307,6 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	_surfaced_error_tracker = SurfacedErrorTracker.new(_editor_log_buffer, _game_log_buffer)
 	_attach_editor_logger()
 	_dispatcher = Dispatcher.new(_log_buffer, _surfaced_error_tracker)
-	_dispatcher.mcp_logging = McpSettings.mcp_logging_enabled()
 	_startup_trace_phase("core_objects")
 
 	_connection = Connection.new()
@@ -875,8 +875,6 @@ func _on_dock_dev_server_action_requested(action: int) -> void:
 
 
 func _on_dock_mcp_logging_changed(enabled: bool) -> void:
-	if _dispatcher != null:
-		_dispatcher.mcp_logging = enabled
 	if _log_buffer != null:
 		_log_buffer.detail_echo = enabled
 

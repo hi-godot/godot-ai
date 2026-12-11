@@ -1114,11 +1114,10 @@ static func _port_conflict_docs_url() -> String:
 
 
 ## Called when Developer mode changes; the dock owns logging routing. The
-## root applies it to BOTH the dispatcher (gates [recv]/[send] recording) and
-## the log buffer's detail echo: the connection and debugger log bracketed
-## [event]/[debug]/[send] lines straight to the buffer, bypassing the
-## dispatcher (#626). Lifecycle lines always echo, and the ring records
-## everything, so the dock's log panel keeps working.
+## root applies it to the log buffer's detail echo, which mutes every
+## bracketed line in the Output panel: the dispatcher's [recv]/[send] and the
+## [event]/[debug]/[send] lines the connection and debugger log directly
+## (#626). Lifecycle lines always echo, and the ring records everything.
 func _on_log_logging_enabled_changed(enabled: bool) -> void:
 	mcp_logging_changed.emit(enabled)
 

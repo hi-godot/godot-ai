@@ -2168,10 +2168,11 @@ func test_developer_mode_switches_mcp_logging() -> void:
 	assert_true(on_logging and not off_logging, "logging follows Developer mode")
 
 
-func test_root_routes_dock_log_toggle_to_dispatcher_only() -> void:
-	## #626: the root must route the Dock intent to `dispatcher.mcp_logging`,
-	## which gates [recv]/[send] lines. Lifecycle and connection lines keep
-	## echoing: self-update and support logs read "MCP | plugin loaded".
+func test_root_routes_developer_mode_to_the_console_echo_only() -> void:
+	## #626: Developer mode mutes the bracketed lines in the Output panel,
+	## including the dispatcher's [recv]/[send]. Lifecycle lines keep echoing
+	## (self-update and support logs read "MCP | plugin loaded"), and every
+	## request is still recorded (CodeRabbit #1374).
 	var dock := McpDockScript.new()
 	var buffer := McpLogBuffer.new()
 	var plugin := GodotAiPlugin.new()
@@ -2181,8 +2182,7 @@ func test_root_routes_dock_log_toggle_to_dispatcher_only() -> void:
 	dock._on_log_logging_enabled_changed(false)
 	assert_eq(buffer.enabled, true, "lifecycle lines keep reaching the Output panel")
 	assert_false(buffer.detail_echo, "dsarno on #1374: detail lines follow Developer mode too")
-	assert_eq(plugin._dispatcher.mcp_logging, false,
-		"toggle off must also gate dispatcher [recv]/[send] logging")
+	assert_true(plugin._dispatcher.mcp_logging, "requests are recorded with Developer mode off")
 	var prev_echo: bool = McpLogBuffer.console_echo
 	McpLogBuffer.console_echo = false
 	buffer.log("[event] readiness -> importing")
@@ -2192,8 +2192,7 @@ func test_root_routes_dock_log_toggle_to_dispatcher_only() -> void:
 	dock._on_log_logging_enabled_changed(true)
 	assert_eq(buffer.enabled, true)
 	assert_true(buffer.detail_echo)
-	assert_eq(plugin._dispatcher.mcp_logging, true,
-		"toggle on must restore dispatcher [recv]/[send] logging")
+	assert_true(plugin._dispatcher.mcp_logging)
 	dock.free()
 	plugin.free()
 
