@@ -76,7 +76,10 @@ def test_stale_server_requires_a_fresh_explicit_replacement_action() -> None:
     request = get_func_block(source, "func request_replacement(expected := {}) -> bool:")
 
     assert "request_replacement" not in start
-    assert "authorize_replacement(now, REPLACEMENT_TTL_MS, expected) and replace_authorized(now)" in request
+    assert (
+        "authorize_replacement(now, REPLACEMENT_TTL_MS, expected) and replace_authorized(now)"
+        in request
+    )
     for deleted_loop_state in (
         "_stale_recovery_budget",
         "_refresh_retried",

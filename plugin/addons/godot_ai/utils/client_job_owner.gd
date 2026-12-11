@@ -1079,6 +1079,12 @@ func _finish_refresh(
 	if _refresh_state != RefreshState.SHUTTING_DOWN:
 		_refresh_state = RefreshState.IDLE
 	if not _client_health_blocked and _refresh_state != RefreshState.SHUTTING_DOWN:
+		## Each row says when its sweep started, so a reader waiting for an
+		## observation newer than some moment can tell this sweep's from one
+		## that was already running.
+		for client_id in results:
+			if results[client_id] is Dictionary:
+				(results[client_id] as Dictionary)["sweep_started_msec"] = _refresh_started_msec
 		status_refresh_completed.emit(results.duplicate(true))
 		_complete_mcp_status_waiters(results, completed_generation, mcp_error)
 		_queue_repairs(results)

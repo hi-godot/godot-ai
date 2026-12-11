@@ -521,6 +521,40 @@ func test_a_blocked_probe_that_finds_the_owned_process_gone_retires_its_identity
 	assert_eq(manager.owned_server_instance_id(), "", "the owned process is gone: its identity goes with it")
 
 
+func test_an_adoption_watch_probe_that_finds_the_owned_process_gone_retires_its_identity() -> void:
+	## CodeRabbit #1370: the adoption watch's probes bypass the start probe's
+	## handling; a gone result there must clear the identity too.
+	var manager := _manual_lifecycle()
+	manager.start_server()
+	var grant := Authority.OwnedProcessGrant.new(424242, "fixture-fingerprint", 1)
+	manager._process_grant = grant
+	manager.complete_effect(manager.episode_snapshot().id, Lifecycle.PROBE, {
+		"outcome": "compatible",
+		"owned_disposition": "owned",
+		"version": VERSION,
+		"transport": Authority.TransportAuthority.new(8000, 9500, INSTANCE, HTTP, WS),
+	})
+	manager.transport_lost()
+	manager._complete_adoption_watch_probe({"outcome": "blocked", "owned_disposition": "gone"})
+	manager._process_grant = grant
+	assert_eq(manager.owned_server_instance_id(), "")
+
+
+func test_an_update_records_ownership_only_while_the_process_proves_it() -> void:
+	## CodeRabbit #1370: a cached id is not proof. A dead process, or a live
+	## one that no longer holds the port, records no ownership.
+	assert_false(Lifecycle.owned_identity_still_proven({}))
+	var dead := Authority.OwnedProcessGrant.new(999999, "fixture-fingerprint", 1)
+	assert_false(Lifecycle.owned_identity_still_proven({"instance_id": INSTANCE, "grant": dead, "port": 8000}))
+	var pid := OS.get_process_id()
+	var fingerprint := McpPortResolver.process_fingerprint(pid)
+	if fingerprint.is_empty():
+		return
+	var live := Authority.OwnedProcessGrant.new(pid, fingerprint, 1)
+	assert_false(Lifecycle.owned_identity_still_proven({"instance_id": INSTANCE, "grant": live, "port": 1}),
+		"alive and the same process, but not listening on the port")
+
+
 func test_capability_pair_is_distinct_for_dev_and_managed_spawns() -> void:
 	var pair := Lifecycle.generate_capability_pair()
 	assert_eq(str(pair.http).length(), 64)

@@ -1719,6 +1719,26 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 ## hand-started one ("external"), one that does not say, and any newer server
 ## stay put: the dock's Restart Server, with its confirmation, decides there.
 ## owner_type is self-reported, so it only ever narrows this rule.
+## The owned server's instance id if its process is still alive, is the same
+## process, and still holds the port; "" otherwise, so a server that started
+## on the port after the owned one died is never recorded as this editor's.
+## The check runs on a worker; the editor keeps drawing while it waits.
+func _proven_owned_instance_id() -> String:
+	if _lifecycle == null or not _lifecycle.has_method("owned_identity_evidence"):
+		return ""
+	var evidence: Dictionary = _lifecycle.owned_identity_evidence()
+	if evidence.is_empty():
+		return ""
+	var proven := [false]
+	var task := WorkerThreadPool.add_task(func() -> void:
+		proven[0] = ServerLifecycleManager.owned_identity_still_proven(evidence)
+	)
+	while is_inside_tree() and not WorkerThreadPool.is_task_completed(task):
+		await get_tree().process_frame
+	WorkerThreadPool.wait_for_task_completion(task)
+	return str(evidence.get("instance_id", "")) if bool(proven[0]) else ""
+
+
 func _update_may_replace(snapshot: Dictionary) -> bool:
 	var conflict_version := str(snapshot.get("conflict_version", ""))
 	if conflict_version.is_empty():
@@ -1928,9 +1948,8 @@ func install_downloaded_update(package: Dictionary) -> void:
 			return
 	## Remember which server this editor owns before quiescing stops or
 	## detaches it; the reloaded plugin replaces only that exact instance.
-	_pre_update_owned_instance_id = (
-		_lifecycle.owned_server_instance_id() if _lifecycle != null else ""
-	)
+	## The id is recorded only if the process still proves it now.
+	_pre_update_owned_instance_id = await _proven_owned_instance_id()
 	var script_quiesced := prepare_for_update_reload()
 	if not bool(script_quiesced.get("ok", false)):
 		UpdateInstaller.discard_stage()

@@ -1463,6 +1463,9 @@ static func _preview_entry(path: String, where: String, launch: PackedStringArra
 		"host": str(endpoint.host),
 		"known": bool(endpoint.known),
 		"removes": removes,
+		## The whole launch, so a confirmation is not reused for an entry
+		## whose path or arguments changed on the same host and port.
+		"launch_key": "\u001f".join(launch),
 	}
 
 
@@ -1635,7 +1638,13 @@ static func _dsh_block_names_config(lines: PackedStringArray, block: Dictionary)
 		var stripped := lines[i].strip_edges()
 		if stripped.begins_with("#"):
 			continue
-		if stripped.begins_with("config") and stripped.trim_prefix("config").strip_edges().begins_with(":"):
+		if not stripped.contains(":"):
+			continue
+		## `config:`, `"config":` and `'config':` all name it.
+		var key := stripped.get_slice(":", 0).strip_edges()
+		if key.length() >= 2 and key[0] == key[key.length() - 1] and key[0] in ["\"", "'"]:
+			key = key.substr(1, key.length() - 2)
+		if key == "config":
 			return true
 	return false
 

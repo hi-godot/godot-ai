@@ -140,9 +140,17 @@ var _configure_confirm_client := ""
 ## meanwhile asks again instead of acting on the old answer.
 var _configure_confirm_signature := ""
 var _reconfigure_skip_notice: AcceptDialog
-## Reconfigure waits for a fresh status sweep, so its listener results are
-## minutes newer than the last periodic one, not as old as the window.
+## Reconfigure waits for a status sweep that started after the click and
+## writes from that sweep's listener results alone, never from an older
+## sweep, a busy row's leftovers, or a sweep that timed out.
 var _reconfigure_after_sweep := false
+var _reconfigure_requested_msec := 0
+## Set only while the bulk Reconfigure plans: `{port: PortOccupancy}` from
+## the fresh sweep. A port it did not report is UNKNOWN.
+var _fresh_live_ports: Variant = null
+## A sweep is bounded by the job owner's 30 s timeout; a queued one follows
+## the running one. Past this, Reconfigure acts with nothing proven free.
+const RECONFIGURE_SWEEP_WAIT_SECONDS := 75.0
 ## The launch context Configure compares with; tests pin it.
 var launch_context_lookup: Callable
 var client_preview_lookup: Callable = Callable(ClientConfigurator, "configure_preview")
@@ -2027,7 +2035,7 @@ func _on_client_action_button_pressed(client_id: String, action: String) -> void
 ## One entry per client Configure would touch: where it writes and every
 ## existing godot-ai entry it rewrites or removes, with the port each names.
 ## `elsewhere` marks an entry on another port that something is listening on,
-## most likely another Godot editor's server; `unreadable` marks a client
+## possibly another Godot editor's server; `unreadable` marks a client
 ## whose current entry could not be inspected. Neither is moved unasked.
 func configure_plan(client_ids: Array) -> Array[Dictionary]:
 	## The worker writes the port from this same captured context (the
@@ -2121,17 +2129,19 @@ func configure_plan(client_ids: Array) -> Array[Dictionary]:
 
 ## Entries Reconfigure on the banner moves without asking: nothing on another
 ## machine, nothing unreadable, and nothing another running editor uses.
-## What the last status sweep saw on `ports`, as PortOccupancy. A port it did
-## not check (the entry changed since) is UNKNOWN: Reconfigure leaves that
-## client for its row, and the next sweep settles it.
+## What the status sweeps saw on `ports`, as PortOccupancy: the bulk
+## Reconfigure's fresh sweep alone while it plans, else every row's last
+## observation. A port not seen (the entry changed since) is UNKNOWN:
+## Reconfigure leaves that client for its row, and the next sweep settles it.
 func _ports_seen(ports: Array) -> Dictionary:
 	var seen := {}
-	for row in _client_rows.values():
-		var live: Dictionary = (row as Dictionary).get("live_ports", {})
-		for port in live:
-			var value := int(live[port])
-			if not seen.has(int(port)) or value == PortResolver.PortOccupancy.OCCUPIED:
-				seen[int(port)] = value
+	if _fresh_live_ports is Dictionary:
+		seen = _fresh_live_ports
+	else:
+		for row in _client_rows.values():
+			var live: Dictionary = (row as Dictionary).get("live_ports", {})
+			for port in live:
+				seen[int(port)] = _stronger_occupancy(seen.get(int(port), null), int(live[port]))
 	var result := {}
 	for raw in ports:
 		result[int(raw)] = int(seen.get(int(raw), PortResolver.PortOccupancy.UNKNOWN))
@@ -2200,6 +2210,12 @@ func _on_configure_confirmed() -> void:
 		if not question.is_empty():
 			_present_configure_confirm(client_id, question, plan[0])
 			return
+		## The answer was about another entry. Act only if the new one needs
+		## no decision at all; one that now reaches another program (another
+		## editor took it meanwhile) is that editor's until the user moves it.
+		if not _plan_item_default_on(plan[0]):
+			_refresh_all_client_statuses()
+			return
 	_on_configure_client(client_id)
 
 
@@ -2211,6 +2227,7 @@ static func _plan_item_signature(item: Dictionary) -> String:
 		parts.append([
 			str(entry.get("path", "")), int(entry.get("port", 0)), str(entry.get("host", "")),
 			bool(entry.get("known", true)), bool(entry.get("removes", false)),
+			str(entry.get("launch_key", "")),
 		])
 	return JSON.stringify(parts)
 
@@ -3101,13 +3118,17 @@ func _request_client_status_refresh(force: bool = false) -> bool:
 
 func present_client_status_refresh_results(results: Dictionary) -> void:
 	if _server_blocks_client_health():
-		_finish_pending_reconfigure()
+		_finish_pending_reconfigure({})
 		return
 	var busy := _busy_client_actions()
 	for client_id in results:
+		var result: Dictionary = results[client_id]
+		## The listener observation is kept even for a busy row, so its
+		## ports never read from a sweep older than the others'.
+		if _client_rows.has(String(client_id)):
+			_client_rows[String(client_id)]["live_ports"] = result.get("live_ports", {})
 		if busy.has(String(client_id)):
 			continue
-		var result: Dictionary = results[client_id]
 		_apply_row_status(
 			String(client_id),
 			result.get("status", Client.Status.NOT_CONFIGURED),
@@ -3115,10 +3136,8 @@ func present_client_status_refresh_results(results: Dictionary) -> void:
 			result.get("installed", false),
 			int(result.get("elsewhere_port", 0)),
 		)
-		if _client_rows.has(String(client_id)):
-			_client_rows[String(client_id)]["live_ports"] = result.get("live_ports", {})
 	_refresh_clients_summary()
-	_finish_pending_reconfigure()
+	_accept_reconfigure_sweep(results)
 
 
 ## The row's detail text: the probe's own message, else the env overrides of
@@ -3191,36 +3210,75 @@ func _refresh_elsewhere_line(elsewhere_ids: Array[String]) -> void:
 	for port in ports:
 		port_texts.append(str(port))
 	var who := names[0] if names.size() == 1 else "%d clients" % names.size()
-	_elsewhere_label.text = "%s %s set up for %s (port%s %s)." % [
+	## A listener proves a program on the port, not that it is Godot AI.
+	_elsewhere_label.text = "%s %s set up for port%s %s, which %s using." % [
 		who,
 		"is" if names.size() == 1 else "are",
-		"another running server" if ports.size() == 1 else "other running servers",
 		"" if ports.size() == 1 else "s",
 		", ".join(port_texts),
+		"another program is" if ports.size() == 1 else "other programs are",
 	]
 	_elsewhere_label.tooltip_text = (
-		", ".join(names) + ". Most likely another Godot editor's server."
+		", ".join(names) + ". Possibly another Godot editor."
 		+ " In Clients & Tools, Use With This Editor moves a client here."
 	)
 	_elsewhere_label.visible = true
 
 
-## Reconfigure first asks for a fresh status sweep: its listener check runs
-## on the worker, so the bulk write never relies on an old observation of a
-## port another editor may have taken since. It acts when the sweep reports.
+## Reconfigure first asks for a status sweep: its listener check runs on the
+## worker, so the bulk write never relies on an observation older than the
+## click of a port another editor may have taken since.
 func _on_reconfigure_mismatched() -> void:
 	if _reconfigure_after_sweep:
 		return
-	if _request_client_status_refresh(true):
-		_reconfigure_after_sweep = true
-		if _drift_btn != null:
-			_drift_btn.disabled = true
-			_drift_btn.text = "Checking…"
+	_reconfigure_requested_msec = Time.get_ticks_msec()
+	_reconfigure_after_sweep = true
+	if _drift_btn != null:
+		_drift_btn.disabled = true
+		_drift_btn.text = "Checking…"
+	if not _request_client_status_refresh(true):
+		## No sweep can run now: act with nothing proven free, so only
+		## entries that need no listener check move.
+		_finish_pending_reconfigure({})
 		return
-	_reconfigure_mismatched_now()
+	_reconfigure_wait_limit(_reconfigure_requested_msec)
 
 
-func _finish_pending_reconfigure() -> void:
+## Results from a sweep that started after the click release the wait;
+## an older sweep's do not (the forced one is queued behind it). An empty
+## result is a sweep that timed out: it proves nothing free.
+func _accept_reconfigure_sweep(results: Dictionary) -> void:
+	if not _reconfigure_after_sweep:
+		return
+	if not results.is_empty():
+		var fresh := false
+		for result in results.values():
+			if result is Dictionary and int((result as Dictionary).get("sweep_started_msec", -1)) >= _reconfigure_requested_msec:
+				fresh = true
+				break
+		if not fresh:
+			return
+	var live := {}
+	for result in results.values():
+		if not (result is Dictionary):
+			continue
+		var ports: Dictionary = (result as Dictionary).get("live_ports", {})
+		for port in ports:
+			live[int(port)] = _stronger_occupancy(live.get(int(port), null), int(ports[port]))
+	_finish_pending_reconfigure(live)
+
+
+## If no sweep ever reports (one that never started, say), the button does
+## not stay on "Checking…": Reconfigure acts with nothing proven free.
+func _reconfigure_wait_limit(requested_msec: int) -> void:
+	if not is_inside_tree():
+		return
+	await get_tree().create_timer(RECONFIGURE_SWEEP_WAIT_SECONDS).timeout
+	if is_instance_valid(self) and _reconfigure_after_sweep and _reconfigure_requested_msec == requested_msec:
+		_finish_pending_reconfigure({})
+
+
+func _finish_pending_reconfigure(fresh_live_ports: Dictionary) -> void:
 	if not _reconfigure_after_sweep:
 		return
 	_reconfigure_after_sweep = false
@@ -3228,7 +3286,22 @@ func _finish_pending_reconfigure() -> void:
 		_drift_btn.disabled = false
 		var count := _last_mismatched_ids.size()
 		_drift_btn.text = "Reconfigure" if count == 1 else "Reconfigure %d clients" % count
+	_fresh_live_ports = fresh_live_ports
 	_reconfigure_mismatched_now()
+	_fresh_live_ports = null
+
+
+## OCCUPIED over UNKNOWN over FREE: one observation that a port is busy, or
+## that it could not be checked, is never masked by another that saw it free.
+static func _stronger_occupancy(current: Variant, seen: int) -> int:
+	if current == null:
+		return seen
+	var rank := {
+		PortResolver.PortOccupancy.FREE: 0,
+		PortResolver.PortOccupancy.UNKNOWN: 1,
+		PortResolver.PortOccupancy.OCCUPIED: 2,
+	}
+	return seen if int(rank.get(seen, 1)) > int(rank.get(int(current), 1)) else int(current)
 
 
 func _reconfigure_mismatched_now() -> void:
@@ -3265,6 +3338,11 @@ func _reconfigure_mismatched_now() -> void:
 	_refresh_clients_summary()
 	_refresh_all_client_statuses()
 	if not question.is_empty():
+		## The skipped clients are named in the same dialog, so asking about
+		## one client never hides why the others were left alone.
+		if not skipped.is_empty():
+			question = question.duplicate()
+			question["text"] = str(question.get("text", "")) + "\n\nNot changed:\n" + "\n".join(skipped)
 		_present_configure_confirm(question_for, question, question_item)
 	elif not skipped.is_empty():
 		_present_reconfigure_skip_notice("\n\n".join(skipped))
@@ -3274,7 +3352,7 @@ func _reconfigure_mismatched_now() -> void:
 ## button never appears to do nothing.
 static func reconfigure_skip_reason(item: Dictionary) -> String:
 	var client_name := str(item.get("name", ""))
-	var port := int(item.get("current_port", 0))
+	var port := _skip_port(item)
 	if bool(item.get("held_elsewhere", false)):
 		return (
 			"%s wasn't changed: another server holds this editor's port. Fix that first"
@@ -3282,7 +3360,7 @@ static func reconfigure_skip_reason(item: Dictionary) -> String:
 		) % client_name
 	if bool(item.get("elsewhere", false)):
 		return (
-			"%s wasn't changed: another server is running on port %d, most likely another"
+			"%s wasn't changed: another program is listening on port %d, possibly another"
 			+ " Godot editor. Use With This Editor on its row moves it here."
 		) % [client_name, port]
 	if bool(item.get("unchecked", false)):
@@ -3291,6 +3369,16 @@ static func reconfigure_skip_reason(item: Dictionary) -> String:
 			+ " Reconfigure on its row moves it here."
 		) % [client_name, port]
 	return "%s wasn't changed. Use the button on its row." % client_name
+
+
+## The port that held the client back: the first entry another program
+## listens on, else the first that could not be checked.
+static func _skip_port(item: Dictionary) -> int:
+	for flag in ["elsewhere", "unchecked"]:
+		for entry in item.get("entries", []):
+			if bool(entry.get(flag, false)):
+				return int(entry.get("port", 0))
+	return int(item.get("current_port", 0))
 
 
 func _present_reconfigure_skip_notice(text: String) -> void:
@@ -3347,14 +3435,14 @@ func _apply_row_status(
 			name_label.text = base_name if installed else "%s  (not detected)" % base_name
 		Client.Status.CONFIGURED_MISMATCH when elsewhere_port > 0:
 			dot.color = COLOR_MUTED
-			## A listener on the port proves a server, not which one: most
-			## likely another Godot editor, so the button still says so.
+			## A listener on the port proves a program, not which one: possibly
+			## another Godot editor, so the button still says so.
 			dot.tooltip_text = (
-				"Set up for another server running on port %d, most likely another Godot editor" % elsewhere_port
+				"Set up for port %d, where another program is listening (possibly another Godot editor)" % elsewhere_port
 			)
 			configure_btn.text = "Use With This Editor"
 			remove_btn.visible = true
-			name_label.text = "%s — uses another server (port %d)" % [base_name, elsewhere_port]
+			name_label.text = "%s — port %d is in use by another program" % [base_name, elsewhere_port]
 		Client.Status.CONFIGURED_MISMATCH:
 			## Amber matches the dock-level drift banner so a glance at the
 			## row + the banner read as the same condition.

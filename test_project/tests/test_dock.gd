@@ -715,6 +715,8 @@ func test_plan_reads_the_sweeps_listeners_instead_of_checking_again() -> void:
 	dock.free()
 	assert_true(plan[0].elsewhere, "the sweep saw 47999 listening")
 	assert_false(plan[1].elsewhere or plan[1].unchecked, "the sweep saw nothing on 47998")
+	assert_eq(McpDockScript._stronger_occupancy(McpPortResolver.PortOccupancy.FREE, McpPortResolver.PortOccupancy.UNKNOWN),
+		McpPortResolver.PortOccupancy.UNKNOWN, "CodeRabbit #1370: a stale free reading never masks an unknown one")
 	assert_true(unseen[0].unchecked and not unseen[0].elsewhere,
 		"a port the sweep did not check is unknown, not another editor's")
 	assert_true(failed[0].unchecked and not failed[0].elsewhere,
@@ -742,7 +744,7 @@ func test_reconfigure_mismatched_leaves_another_editors_client_alone() -> void:
 	var before := dock.configured_ids.duplicate()
 	dock._on_reconfigure_mismatched()
 	var sweeps_before_write := sweeps.duplicate()
-	dock._finish_pending_reconfigure()
+	dock._finish_pending_reconfigure({})
 	var configured := dock.configured_ids.duplicate()
 	var asked := dock._configure_confirm != null and not dock._configure_confirm_client.is_empty()
 	var notice := dock._reconfigure_skip_notice.dialog_text if dock._reconfigure_skip_notice != null else ""
@@ -753,6 +755,66 @@ func test_reconfigure_mismatched_leaves_another_editors_client_alone() -> void:
 	assert_false(asked, "another editor's client is left as it is, not asked about")
 	assert_contains(notice, "Claude Code wasn't changed", "CodeRabbit #1370: the skipped client is explained")
 	assert_contains(notice, "Use With This Editor")
+
+
+func test_reconfigure_writes_only_from_a_sweep_that_started_after_the_click() -> void:
+	## CodeRabbit #1370: a sweep already running at the click, a busy row's
+	## leftovers, or a timed-out sweep never prove a port free.
+	var FREE := McpPortResolver.PortOccupancy.FREE
+	var OCCUPIED := McpPortResolver.PortOccupancy.OCCUPIED
+	var dock := _plan_fixture_dock()
+	dock.endpoint_ports_in_use = Callable()
+	for id in ["claude_code", "gemini_cli"]:
+		dock._client_rows[id] = {"status": McpClient.Status.CONFIGURED_MISMATCH, "live_ports": {47999: FREE, 47998: FREE}}
+	dock._last_mismatched_ids = ["claude_code", "gemini_cli"] as Array[String]
+	dock._on_reconfigure_mismatched()
+	var clicked := dock._reconfigure_requested_msec
+	dock._accept_reconfigure_sweep({"claude_code": {"live_ports": {47999: FREE}, "sweep_started_msec": clicked - 1}})
+	var after_old_sweep := dock.configured_ids.duplicate()
+	var still_waiting := dock._reconfigure_after_sweep
+	dock._accept_reconfigure_sweep({
+		"claude_code": {"live_ports": {47999: OCCUPIED}, "sweep_started_msec": clicked},
+		"gemini_cli": {"live_ports": {47998: FREE}, "sweep_started_msec": clicked},
+	})
+	var after_fresh_sweep := dock.configured_ids.duplicate()
+	dock.configured_ids.clear()
+	dock._on_reconfigure_mismatched()
+	dock._accept_reconfigure_sweep({})
+	var after_timeout := dock.configured_ids.duplicate()
+	var notice := dock._reconfigure_skip_notice.dialog_text if dock._reconfigure_skip_notice != null else ""
+	dock.free()
+	assert_eq(after_old_sweep.size(), 0, "a sweep that started before the click is not the answer")
+	assert_true(still_waiting)
+	assert_eq(after_fresh_sweep, ["gemini_cli"] as Array[String], "the fresh sweep saw 47999 taken")
+	assert_eq(after_timeout.size(), 0, "a timed-out sweep proves nothing free, whatever the rows remember")
+	assert_contains(notice, "couldn't check whether port")
+
+
+func test_reconfigure_names_the_port_and_skipped_clients_beside_a_question() -> void:
+	## CodeRabbit #1370: the notice names the port that held a client back,
+	## and a question about one client does not hide the others.
+	var item := {"name": "OpenCode", "current_port": 47998, "elsewhere": true, "entries": [
+		{"port": 47998}, {"port": 47999, "elsewhere": true},
+	]}
+	assert_contains(McpDockScript.reconfigure_skip_reason(item), "port 47999")
+	var dock := _preview_stub_dock({
+		"vscode": {"target": "t", "inspected": true, "entries": [
+			{"path": "v", "where": "v", "port": 8000, "host": "192.168.1.5", "known": true, "removes": false},
+		]},
+		"cursor": {"target": "t", "inspected": true, "entries": [
+			{"path": "c", "where": "c", "port": 47999, "host": "", "known": true, "removes": false},
+		]},
+	})
+	for id in ["vscode", "cursor"]:
+		dock._client_rows[id] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
+	dock._last_mismatched_ids = ["cursor", "vscode"] as Array[String]
+	dock._reconfigure_after_sweep = true
+	dock._finish_pending_reconfigure({})
+	var text := dock._configure_confirm.dialog_text
+	dock.free()
+	assert_contains(text, "another machine")
+	assert_contains(text, "Not changed:")
+	assert_contains(text, "Cursor wasn't changed")
 
 
 func test_use_with_this_editor_moves_the_client_at_once() -> void:
@@ -788,6 +850,28 @@ func test_confirm_reads_the_entry_again_before_it_acts() -> void:
 	assert_eq(changed.size(), 0, "a changed entry is asked about again")
 	assert_contains(asked_again, "another machine")
 	assert_eq(configured, ["cursor"] as Array[String], "an answer to the current entry acts")
+
+
+func test_confirm_does_not_move_an_entry_another_editor_took_meanwhile() -> void:
+	## CodeRabbit #1370: the user answered about a remote entry; if it now
+	## names a local port another program listens on, nothing is written.
+	var previews := {"cursor": {"target": "t", "inspected": true, "entries": [
+		{"path": "c", "where": "c", "port": 8000, "host": "192.168.1.5", "known": true, "removes": false},
+	]}}
+	var dock := _preview_stub_dock(previews)
+	dock._client_rows["cursor"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
+	dock._on_client_action_button_pressed("cursor", "configure")
+	previews["cursor"] = {"target": "t", "inspected": true, "entries": [
+		{"path": "c", "where": "c", "port": 47999, "host": "", "known": true, "removes": false},
+	]}
+	dock._configure_confirm.confirmed.emit()
+	var configured := dock.configured_ids.duplicate()
+	dock.free()
+	assert_eq(configured.size(), 0)
+	var a := {"entries": [{"path": "c", "port": 8000, "host": "h", "launch_key": "http://h:8000/mcp"}]}
+	var b := {"entries": [{"path": "c", "port": 8000, "host": "h", "launch_key": "http://h:8000/other/mcp"}]}
+	assert_ne(McpDockScript._plan_item_signature(a), McpDockScript._plan_item_signature(b),
+		"a changed path on the same host and port is a changed entry")
 
 
 func test_an_entry_that_could_not_be_read_asks_before_it_is_replaced() -> void:
@@ -879,14 +963,14 @@ func test_another_editors_client_is_shown_apart_and_not_as_drift() -> void:
 	_dock._refresh_clients_summary()
 	var row: Dictionary = _dock._client_rows["cursor"]
 	assert_eq((row["configure_btn"] as Button).text, "Use With This Editor")
-	assert_contains((row["name_label"] as Label).text, "uses another server (port 47999)")
+	assert_contains((row["name_label"] as Label).text, "port 47999 is in use by another program")
 	assert_eq(_dock._last_mismatched_ids, ["claude_desktop"] as Array[String], "only the stale client is offered")
 	var dot: ColorRect = row["dot"]
 	assert_contains(dot.tooltip_text, "port 47999")
 	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED)
 	assert_eq(dot.tooltip_text, "", "CodeRabbit #1370: the other-editor tooltip leaves with that status")
 	assert_true(_dock._elsewhere_label.visible)
-	assert_eq(_dock._elsewhere_label.text, "%s is set up for another running server (port 47999)."
+	assert_eq(_dock._elsewhere_label.text, "%s is set up for port 47999, which another program is using."
 		% McpClientConfigurator.client_display_name("cursor"))
 	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED)
 	_dock._refresh_clients_summary()
@@ -979,6 +1063,13 @@ func test_dsh_row_with_an_unreadable_config_is_not_inert() -> void:
 	assert_true(McpClientConfigurator._preview_dsh_entries(client, entries))
 	assert_eq(entries.size(), 1)
 	assert_false(bool(entries[0].known), "an unread config stays unknown")
+	var quoted := PackedStringArray()
+	for line in lines:
+		quoted.append(line.replace("config:", "\"config\":") if line.strip_edges() == "config:" else line)
+	_write_text(path, "\n".join(quoted) + "\n")
+	entries.clear()
+	assert_true(McpClientConfigurator._preview_dsh_entries(client, entries))
+	assert_false(bool(entries[0].known), "CodeRabbit #1370: a quoted config key is still a config")
 	_write_text(path, lines[0] + "\n")
 	entries.clear()
 	assert_true(McpClientConfigurator._preview_dsh_entries(client, entries))

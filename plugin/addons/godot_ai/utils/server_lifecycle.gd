@@ -501,6 +501,7 @@ func _adoption_watch_after(delay_seconds: float, episode_id: int) -> void:
 ## owned again); every other outcome keeps the block exactly as it was and
 ## waits for the next check. Never launches.
 func _complete_adoption_watch_probe(result: Dictionary) -> void:
+	_retire_owned_identity_if_gone(result)
 	if str(result.get("outcome", "")) == "compatible":
 		var transport = result.get("transport")
 		var disposition := str(result.get("owned_disposition", ""))
@@ -582,11 +583,7 @@ func _complete_probe(result: Dictionary) -> void:
 			launch_plan["baseline_instance_id"] = str(result.get("baseline_instance_id", ""))
 			_request_effect(LAUNCH, launch_plan)
 		_:
-			## The owned process is gone or another took its place: whatever
-			## now holds the port is not the server this editor launched.
-			if str(result.get("owned_disposition", "")) in ["gone", "replaced"]:
-				_owned_instance_grant = null
-				_owned_instance_id = ""
+			_retire_owned_identity_if_gone(result)
 			## A start probe whose occupant is unproven says nothing final: the
 			## port may clear by itself (a peer server slow to answer, a listener
 			## table Windows could not read), so it is re-probed on the endpoint
@@ -2506,6 +2503,39 @@ func is_connection_blocked() -> bool:
 ## The id is kept with the process grant it was proven under, so a brief
 ## transport loss does not read as "owns nothing"; a new or dropped grant
 ## invalidates it.
+## A probe that finds the owned process gone or replaced proves that
+## whatever now holds the port is not the server this editor launched.
+func _retire_owned_identity_if_gone(result: Dictionary) -> void:
+	if str(result.get("owned_disposition", "")) in ["gone", "replaced"]:
+		_owned_instance_grant = null
+		_owned_instance_id = ""
+
+
+## The owned server's identity and what proves it, for
+## `owned_identity_still_proven` to check off the main thread before an
+## update records it. {} when this editor owns no server.
+func owned_identity_evidence() -> Dictionary:
+	var instance_id := owned_server_instance_id()
+	if instance_id.is_empty() or _process_grant == null:
+		return {}
+	return {"instance_id": instance_id, "grant": _process_grant, "port": int(_plan.get("http_port", 0))}
+
+
+## Worker-safe. The owned process is alive, is still the process the grant
+## names, and still listens on the port. A cached id alone (transport lost,
+## a probe not yet run) proves none of that.
+static func owned_identity_still_proven(evidence: Dictionary) -> bool:
+	var grant = evidence.get("grant")
+	if grant == null:
+		return false
+	var pid := int(grant.process_id())
+	var alive := PortResolver.pid_alive(pid)
+	var fingerprint := PortResolver.process_fingerprint(pid) if alive else ""
+	if _owned_process_disposition(grant, alive, fingerprint) != "owned":
+		return false
+	return PortResolver.find_all_pids_on_port(int(evidence.get("port", 0))).has(pid)
+
+
 func owned_server_instance_id() -> String:
 	if not has_managed_server():
 		return ""
