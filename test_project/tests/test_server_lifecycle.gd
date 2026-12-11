@@ -467,6 +467,23 @@ func test_generic_restart_never_escalates_to_unowned_replacement() -> void:
 	assert_false(manager.request_replacement(), "explicit replacement authority is spend-once")
 
 
+func test_replacement_refuses_a_server_the_user_did_not_confirm() -> void:
+	## CodeRabbit #1370: the confirmation names one server; if another
+	## replaceable server took the port before the intent arrived, the
+	## lifecycle refuses it instead of stopping a server nobody saw.
+	var manager := _manager()
+	var effects: Array[String] = []
+	manager.effect_requested.connect(func(_id: int, kind: String, _payload: Dictionary):
+		effects.append(kind)
+	)
+	_block_replaceable(manager)
+	var other := {"instance_id": "another-instance", "version": "4.0.1", "port": 8000}
+	assert_false(manager.request_replacement(other))
+	assert_false(effects.has(Lifecycle.REPLACE))
+	assert_true(manager.request_replacement({"instance_id": INSTANCE, "version": "4.0.1", "port": 8000}))
+	assert_eq(effects.count(Lifecycle.REPLACE), 1)
+
+
 func test_successful_replacement_continues_same_episode_lineage() -> void:
 	var manager := _manager()
 	_block_replaceable(manager)
@@ -477,6 +494,35 @@ func test_successful_replacement_continues_same_episode_lineage() -> void:
 	assert_eq(manager.episode_snapshot().id, episode_id)
 	assert_eq(manager.episode_snapshot().state, Lifecycle.STARTING)
 	assert_eq(manager.episode_snapshot().phase, Lifecycle.PROBE)
+
+
+func test_replacement_refused_for_a_changed_server_probes_again_not_crashes() -> void:
+	## CodeRabbit on #1380: another server took the port after the approval.
+	## The refusal stands, and the status must name that server, so probe again
+	## in the same episode instead of blocking as a crash.
+	var manager := _manager()
+	_block_replaceable(manager)
+	var episode_id := int(manager.episode_snapshot().id)
+	assert_true(manager.request_replacement())
+	assert_true(manager.complete_effect(episode_id, Lifecycle.REPLACE, {
+		"ok": false, "reason": "replacement_target_changed",
+		"message": "The authorized server changed before replacement.",
+	}))
+	assert_eq(manager.episode_snapshot().id, episode_id)
+	assert_eq(manager.episode_snapshot().state, Lifecycle.STARTING)
+	assert_eq(manager.episode_snapshot().phase, Lifecycle.PROBE)
+
+
+func test_other_replacement_failures_still_block() -> void:
+	var manager := _manager()
+	_block_replaceable(manager)
+	var episode_id := int(manager.episode_snapshot().id)
+	assert_true(manager.request_replacement())
+	assert_true(manager.complete_effect(episode_id, Lifecycle.REPLACE, {
+		"ok": false, "reason": "replacement_unproven", "message": "Could not be proven.",
+	}))
+	assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED)
+	assert_eq(str(manager.episode_snapshot().reason), "replacement_unproven")
 
 
 func test_replacement_effect_carries_a_launch_plan_that_waits_for_the_port() -> void:

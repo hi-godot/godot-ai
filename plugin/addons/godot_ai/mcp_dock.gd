@@ -121,6 +121,24 @@ var _tools_dirty_warning: Label
 var _tools_close_confirm: ConfirmationDialog
 ## Update saves the project and relaunches the editor; the user says so first.
 var _update_confirm: ConfirmationDialog
+## Restart Server on a server this editor did not start asks first (A1). The
+## default answer keeps that server running and offers this editor new ports.
+var _replace_confirm: ConfirmationDialog
+## Which blocking server the open confirmation named, and a note for the
+## next presentation when that changed before the user chose.
+var _replace_confirm_target := ""
+var _replace_confirm_note := ""
+## The server the user chose to replace, handed to the lifecycle with the
+## intent so it can refuse a different one that took the port meanwhile.
+var _confirmed_replacement := {}
+## Identity of the server a confirmed replacement named, until the next
+## settled lifecycle snapshot; a different server there reopens the dialog.
+var _replace_awaiting_target := ""
+## Set once the lifecycle shows that replacement under way (it publishes a
+## stopping state first), so the approved server showing again afterwards
+## reads as a finished attempt, not the dispatch delay.
+var _replace_saw_progress := false
+var _port_picker_requested := false
 var _update_candidate_version := ""
 var _repair_toggle: CheckButton
 var _telemetry_toggle: CheckButton
@@ -277,6 +295,37 @@ func present_transport_snapshot(snapshot: Dictionary) -> void:
 
 func present_lifecycle_snapshot(snapshot: Dictionary) -> void:
 	_lifecycle_snapshot = snapshot.duplicate(true)
+	_follow_confirmed_replacement()
+
+
+## After a confirmed replacement, a snapshot that settles on a different
+## incompatible server means another one took the port first: the lifecycle
+## refused to stop it, so ask about that one.
+func _follow_confirmed_replacement() -> void:
+	if _replace_awaiting_target.is_empty():
+		return
+	var state := int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED))
+	if state in [ServerStateScript.SPAWNING, ServerStateScript.STOPPING]:
+		_replace_saw_progress = true
+		return
+	if state == ServerStateScript.UNINITIALIZED:
+		return
+	var same_server := _replace_target_identity(_lifecycle_snapshot) == _replace_awaiting_target
+	## Before the replacement starts the approved server keeps showing (the
+	## dispatch waits a moment for button feedback), so keep waiting.
+	if state == ServerStateScript.INCOMPATIBLE and same_server and not _replace_saw_progress:
+		return
+	_replace_awaiting_target = ""
+	_replace_saw_progress = false
+	if state != ServerStateScript.INCOMPATIBLE:
+		return
+	## That restart is over; leave Restart and the next approval usable.
+	_server_restart_in_progress = false
+	_refresh_server_version_label()
+	if same_server:
+		return
+	_replace_confirm_note = "The server on this port changed since this was shown."
+	_present_replace_confirm()
 
 
 func present_live_server_probe_result(result: Dictionary) -> void:
@@ -444,7 +493,7 @@ func _build_ui() -> void:
 
 	_crash_restart_btn = Button.new()
 	_crash_restart_btn.text = "Restart Server"
-	_crash_restart_btn.tooltip_text = "Stop the old server on this port and start the bundled godot-ai server"
+	_crash_restart_btn.tooltip_text = "Replace the godot-ai server on this port with this plugin's server. Asks first, and offers a different port instead."
 	_crash_restart_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_crash_restart_btn.add_theme_color_override("font_color", Color.WHITE)
 	_crash_restart_btn.add_theme_color_override("font_hover_color", Color.WHITE)
@@ -965,6 +1014,7 @@ func _update_status() -> void:
 func _update_crash_panel(server_status: Dictionary) -> void:
 	var state: int = int(server_status.get("state", ServerStateScript.UNINITIALIZED))
 	if not ServerStateScript.is_terminal_diagnosis(state):
+		_port_picker_requested = false
 		if _crash_panel.visible:
 			_crash_panel.visible = false
 			_last_server_status = {}
@@ -1005,7 +1055,8 @@ func _update_crash_panel(server_status: Dictionary) -> void:
 	var port_picker_visible := (
 		state == ServerStateScript.PORT_EXCLUDED or state == ServerStateScript.FOREIGN_PORT
 		or (state == ServerStateScript.INCOMPATIBLE
-			and not bool(server_status.get("can_recover_incompatible", false)))
+			and (_port_picker_requested
+				or not bool(server_status.get("can_recover_incompatible", false))))
 	)
 	_port_picker_panel.visible = port_picker_visible
 	if port_picker_visible:
@@ -1419,6 +1470,17 @@ func _update_restart_button(visible: bool) -> void:
 func _on_restart_stale_server() -> void:
 	if _server_restart_in_progress:
 		return
+	## A server this editor did not start (adopted, another editor's, an AI
+	## client's, a hand-started one) is never replaced on one click.
+	if int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED)) == ServerStateScript.INCOMPATIBLE:
+		_present_replace_confirm()
+		return
+	_begin_stale_server_restart()
+
+
+func _begin_stale_server_restart() -> void:
+	if _server_restart_in_progress:
+		return
 	_server_restart_in_progress = true
 	_refresh_server_version_label()
 	if not is_inside_tree():
@@ -1427,6 +1489,155 @@ func _on_restart_stale_server() -> void:
 		_refresh_server_version_label()
 		return
 	call_deferred("_restart_stale_server_after_feedback")
+
+
+func _ensure_replace_confirm() -> ConfirmationDialog:
+	if _replace_confirm != null:
+		return _replace_confirm
+	_replace_confirm = ConfirmationDialog.new()
+	_replace_confirm.title = "Replace a server this editor did not start?"
+	## The safe choice is the default (OK / Enter); replacing is the
+	## deliberate extra button.
+	_replace_confirm.ok_button_text = "Use a different port"
+	_replace_confirm.cancel_button_text = "Cancel"
+	_replace_confirm.add_button("Stop it and replace", false, "replace")
+	_replace_confirm.dialog_autowrap = true
+	_replace_confirm.min_size = Vector2i(460, 0)
+	_replace_confirm.confirmed.connect(_on_replace_use_other_port)
+	_replace_confirm.custom_action.connect(_on_replace_confirm_action)
+	add_child(_replace_confirm)
+	return _replace_confirm
+
+
+func _present_replace_confirm() -> void:
+	var dialog := _ensure_replace_confirm()
+	_replace_confirm_target = _replace_target_identity(_lifecycle_snapshot)
+	dialog.title = (
+		"Replace this editor's server?"
+		if bool(_lifecycle_snapshot.get("can_restart_managed", false))
+		else "Replace a server this editor did not start?"
+	)
+	var port := int(_lifecycle_snapshot.get("conflict_port", 0))
+	if port <= 0:
+		port = ClientConfigurator.http_port()
+	## Who holds the contested port, as the lifecycle's probe saw it on its
+	## worker: wording only, never authority, and never a lookup on this
+	## thread. Replacement stays bound to the authenticated instance.
+	var pids: Array = []
+	var seen: Variant = _lifecycle_snapshot.get("conflict_pids", [])
+	if seen is Array:
+		pids = seen
+	dialog.dialog_text = replace_confirm_text(
+		_lifecycle_snapshot, ClientConfigurator.get_plugin_version(), port, pids
+	)
+	if not _replace_confirm_note.is_empty():
+		dialog.dialog_text = _replace_confirm_note + "\n\n" + dialog.dialog_text
+		_replace_confirm_note = ""
+	if is_inside_tree():
+		dialog.popup_centered()
+		dialog.get_ok_button().grab_focus.call_deferred()
+
+
+## Names the occupant and what replacing it costs. Everything here comes from
+## the occupant's own status (self-reported) or the OS port table: wording
+## only, never authority.
+static func replace_confirm_text(snapshot: Dictionary, plugin_version: String, port: int, pids: Array = []) -> String:
+	var version := str(snapshot.get("conflict_version", snapshot.get("actual_version", "")))
+	var occupant := "godot-ai v%s" % version if not version.is_empty() else "a godot-ai server"
+	var pid_text := ""
+	if pids.size() == 1:
+		pid_text = " (PID %d)" % int(pids[0])
+	elif pids.size() > 1:
+		var listed: Array[String] = []
+		for pid in pids:
+			listed.append(str(int(pid)))
+		pid_text = " (PIDs %s)" % ", ".join(listed)
+	var text := "Port %d is held by %s%s. %s" % [
+		port, occupant, pid_text,
+		(
+			"This editor started it, but it reports a version this plugin cannot use."
+			if bool(snapshot.get("can_restart_managed", false))
+			else "This editor did not start it."
+		),
+	]
+	match str(snapshot.get("conflict_owner_type", "")):
+		"plugin":
+			text += " It reports that a Godot editor launched it, so another editor may be using it."
+		"attach":
+			text += " It reports that an AI client's bridge launched it."
+		"external":
+			text += " It reports that it was started outside Godot (by hand or by a script)."
+	var instance_id := str(snapshot.get("conflict_instance_id", ""))
+	if not instance_id.is_empty():
+		text += "\nInstance: %s" % instance_id.left(12)
+	var occupant_tuple := McpServerVersionCheck.version_tuple(version)
+	var plugin_tuple := McpServerVersionCheck.version_tuple(plugin_version)
+	if (
+		not occupant_tuple.is_empty() and not plugin_tuple.is_empty()
+		and McpServerVersionCheck.compare(occupant_tuple, plugin_tuple) > 0
+	):
+		text += (
+			"\n\nWarning: that server is newer than this plugin (v%s). Replacing it" % plugin_version
+			+ " downgrades every editor and AI client that uses it."
+		)
+	text += (
+		"\n\nStop it and replace: ends that server and starts godot-ai v%s here." % plugin_version
+		+ " Any editor or AI client using it disconnects."
+		+ "\nUse a different port: leaves it running and picks free ports for this"
+		+ " editor. Reconfigure your AI clients afterwards."
+	)
+	return text
+
+
+func _on_replace_confirm_action(action: StringName) -> void:
+	if action != &"replace":
+		return
+	## The approval names one server. If the port is no longer blocked there
+	## is nothing to replace; if a different server now holds it, show that
+	## one instead of stopping it unseen.
+	if int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED)) != ServerStateScript.INCOMPATIBLE:
+		if _replace_confirm != null:
+			_replace_confirm.hide()
+		return
+	if _replace_target_identity(_lifecycle_snapshot) != _replace_confirm_target:
+		_replace_confirm_note = "The server on this port changed since this was shown."
+		_present_replace_confirm()
+		return
+	if _replace_confirm != null:
+		_replace_confirm.hide()
+	_confirmed_replacement = {
+		"instance_id": str(_lifecycle_snapshot.get("conflict_instance_id", "")),
+		"version": str(_lifecycle_snapshot.get("conflict_version", "")),
+		"port": int(_lifecycle_snapshot.get("conflict_port", 0)),
+	}
+	_replace_awaiting_target = _replace_confirm_target
+	_replace_saw_progress = false
+	_begin_stale_server_restart()
+
+
+## The confirmed server for one replacement intent; spent once.
+func take_confirmed_replacement() -> Dictionary:
+	var confirmed := _confirmed_replacement
+	_confirmed_replacement = {}
+	return confirmed
+
+
+static func _replace_target_identity(snapshot: Dictionary) -> String:
+	return "%s|%s|%d" % [
+		str(snapshot.get("conflict_instance_id", "")),
+		str(snapshot.get("conflict_version", "")),
+		int(snapshot.get("conflict_port", 0)),
+	]
+
+
+func _on_replace_use_other_port() -> void:
+	_port_picker_requested = true
+	if _port_picker_panel == null:
+		return
+	_port_picker_panel.visible = true
+	_port_picker_panel.seed_suggested_ports(int(_lifecycle_snapshot.get("conflict_port", 0)))
+	if _crash_panel != null:
+		_crash_panel.visible = true
 
 
 func _restart_stale_server_after_feedback() -> void:
@@ -1438,6 +1649,11 @@ func _restart_stale_server_after_feedback() -> void:
 
 func _dispatch_stale_server_restart() -> bool:
 	if int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED)) == ServerStateScript.INCOMPATIBLE:
+		## The state can turn incompatible during the feedback delay after a
+		## plain Restart click; replacing then still needs the user's yes.
+		if _confirmed_replacement.is_empty():
+			_present_replace_confirm()
+			return false
 		lifecycle_action_requested.emit(LifecycleAction.RECOVER_INCOMPATIBLE)
 		return true
 	if not bool(_lifecycle_snapshot.get("can_restart_managed", false)):
@@ -1557,7 +1773,7 @@ func _refresh_setup_status() -> void:
 		server_row.add_child(_setup_server_label)
 		_version_restart_btn = Button.new()
 		_version_restart_btn.text = "Restart"
-		_version_restart_btn.tooltip_text = "Kill the server on port %d and respawn with the plugin's bundled version" % ClientConfigurator.http_port()
+		_version_restart_btn.tooltip_text = "Restart the server on port %d with this plugin's bundled version. Asks first before replacing an incompatible server." % ClientConfigurator.http_port()
 		_version_restart_btn.pressed.connect(_on_restart_stale_server)
 		_version_restart_btn.visible = false
 		server_row.add_child(_version_restart_btn)
