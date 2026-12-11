@@ -33,7 +33,7 @@ const LogViewerScript := preload("res://addons/godot_ai/dock_panels/log_viewer.g
 const PortPickerPanelScript := preload("res://addons/godot_ai/dock_panels/port_picker_panel.gd")
 const VisionRoutingScript := preload("res://addons/godot_ai/vision_routing.gd")
 
-const DEV_MODE_SETTING := "godot_ai/dev_mode"
+const DEV_MODE_SETTING := McpSettings.SETTING_DEV_MODE
 ## "Change the port + reconfigure your clients" guide. Surfaced from the crash
 ## panel when a foreign process holds the HTTP port — the one piece of recovery
 ## (per-client config rewrite) that doesn't fit in the inline crash body.
@@ -720,7 +720,6 @@ func _build_ui() -> void:
 	# --- Log section (dev-only) ---
 	_log_viewer = LogViewerScript.new()
 	_log_viewer.setup()
-	_log_viewer.logging_enabled_changed.connect(_on_log_logging_enabled_changed)
 	_body.add_child(_log_viewer)
 
 	# Apply initial dev-mode visibility
@@ -1165,13 +1164,11 @@ static func _port_conflict_docs_url() -> String:
 	return "%s/%s/%s" % [REPO_BLOB_BASE, git_ref, PORT_CONFLICT_DOCS_PATH]
 
 
-## Signal handler for the extracted LogViewer — the panel owns its own
-## display visibility, the dock owns logging routing. Routes to BOTH the
-## dispatcher (gates [recv]/[send] recording) and the log buffer's console
-## echo — the connection logs [event]/[defer] lines directly to the buffer,
-## bypassing the dispatcher, so gating only `mcp_logging` left the console
-## spamming with the toggle off (#626). Ring recording is unaffected, so
-## the dock's log panel keeps working while the console stays quiet.
+## Called when Developer mode changes; the dock owns logging routing. The
+## root applies it to the log buffer's detail echo, which mutes every
+## bracketed line in the Output panel: the dispatcher's [recv]/[send] and the
+## [event]/[debug]/[send] lines the connection and debugger log directly
+## (#626). Lifecycle lines always echo, and the ring records everything.
 func _on_log_logging_enabled_changed(enabled: bool) -> void:
 	mcp_logging_changed.emit(enabled)
 
@@ -1322,6 +1319,8 @@ func _on_dev_mode_toggled(enabled: bool) -> void:
 	var es := EditorInterface.get_editor_settings()
 	if es != null:
 		es.set_setting(DEV_MODE_SETTING, enabled)
+	## Developer mode also turns MCP request logging on or off.
+	_on_log_logging_enabled_changed(enabled)
 	_apply_dev_mode_visibility()
 	_refresh_setup_status()
 

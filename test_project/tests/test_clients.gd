@@ -21,7 +21,7 @@ var _scratch_dir: String
 ## Presence is tracked alongside value for each key: a `null` snapshot means
 ## "no such setting", and writing the default back into it would leave the
 ## suite having *created* an EditorSetting it found absent. Same idiom as
-## test_allow_hosts.gd and test_dock.gd's `_restore_mcp_logging_setting`.
+## test_allow_hosts.gd and test_dock.gd's Developer mode test.
 var _had_http_port_setting := false
 var _saved_http_port: Variant = null
 var _had_ws_port_setting := false
@@ -963,6 +963,23 @@ func test_http_port_reads_configured_value() -> void:
 	es.set_setting(McpSettings.SETTING_HTTP_PORT, 8123)
 	assert_eq(McpClientConfigurator.http_port(), 8123)
 	_clear_port_settings()
+
+
+func test_the_old_log_setting_is_left_for_older_plugins() -> void:
+	## dsarno on #1374: EditorSettings are shared across projects, so a
+	## project still on an older plugin keeps its saved "off".
+	var es := EditorInterface.get_editor_settings()
+	assert_true(es != null, "EditorSettings unavailable")
+	var had := es.has_setting("godot_ai/mcp_logging")
+	var saved: Variant = es.get_setting("godot_ai/mcp_logging") if had else null
+	es.set_setting("godot_ai/mcp_logging", false)
+	McpClientConfigurator.ensure_settings_registered()
+	var kept := es.has_setting("godot_ai/mcp_logging")
+	if had:
+		es.set_setting("godot_ai/mcp_logging", saved)
+	else:
+		es.erase("godot_ai/mcp_logging")
+	assert_true(kept)
 
 
 func test_http_port_rejects_out_of_range() -> void:
