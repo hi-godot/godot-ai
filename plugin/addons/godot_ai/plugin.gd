@@ -856,7 +856,11 @@ func _on_dock_lifecycle_action_requested(action: int) -> void:
 	var accepted := false
 	match action:
 		Dock.LifecycleAction.RECOVER_INCOMPATIBLE:
-			accepted = bool(await recover_incompatible_server())
+			var confirmed: Dictionary = (
+				_dock.take_confirmed_replacement()
+				if _dock != null and _dock.has_method("take_confirmed_replacement") else {}
+			)
+			accepted = bool(await recover_incompatible_server(true, "", confirmed))
 		Dock.LifecycleAction.RESTART_SERVER:
 			accepted = force_restart_server()
 	if _dock != null:
@@ -1602,6 +1606,26 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 		)
 
 
+## The owned server's instance id if its process is still alive, is the same
+## process, and still holds the port; "" otherwise, so a server that started
+## on the port after the owned one died is never recorded as this editor's.
+## The check runs on a worker; the editor keeps drawing while it waits.
+func _proven_owned_instance_id() -> String:
+	if _lifecycle == null or not _lifecycle.has_method("owned_identity_evidence"):
+		return ""
+	var evidence: Dictionary = _lifecycle.owned_identity_evidence()
+	if evidence.is_empty():
+		return ""
+	var proven := [false]
+	var task := WorkerThreadPool.add_task(func() -> void:
+		proven[0] = ServerLifecycleManager.owned_identity_still_proven(evidence)
+	)
+	while is_inside_tree() and not WorkerThreadPool.is_task_completed(task):
+		await get_tree().process_frame
+	WorkerThreadPool.wait_for_task_completion(task)
+	return str(evidence.get("instance_id", "")) if bool(proven[0]) else ""
+
+
 ## Only two servers are ours to replace without a click:
 ## - the exact server this editor owned when it started the update (its
 ##   instance id is in the update marker), whatever its owner_type says;
@@ -1821,9 +1845,8 @@ func install_downloaded_update(package: Dictionary) -> void:
 			return
 	## Remember which server this editor owns before quiescing stops or
 	## detaches it; the reloaded plugin replaces only that exact instance.
-	_pre_update_owned_instance_id = (
-		_lifecycle.owned_server_instance_id() if _lifecycle != null else ""
-	)
+	## The id is recorded only if the process still proves it now.
+	_pre_update_owned_instance_id = await _proven_owned_instance_id()
 	var script_quiesced := prepare_for_update_reload()
 	if not bool(script_quiesced.get("ok", false)):
 		UpdateInstaller.discard_stage()
@@ -1910,12 +1933,15 @@ func can_recover_incompatible_server() -> bool:
 	return _normal_start_released and _lifecycle.can_recover_incompatible_server()
 
 
-func recover_incompatible_server(_user_initiated: bool = true, _stale_version: String = "") -> bool:
+func recover_incompatible_server(
+	_user_initiated: bool = true, _stale_version: String = "", confirmed := {}
+) -> bool:
 	## The Dock click is the sole source of replacement authority. The manager
-	## binds, spends, and discards one authorization for this exact target.
+	## binds, spends, and discards one authorization for this exact target,
+	## and only if it is the server the user confirmed.
 	if not _normal_start_released:
 		return false
-	return _lifecycle.request_replacement()
+	return _lifecycle.request_replacement(confirmed)
 
 
 ## Managed restart uses the exact owned grant. An unowned incompatible server

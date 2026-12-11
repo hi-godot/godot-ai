@@ -1314,21 +1314,6 @@ func test_server_version_label_shows_restart_for_recoverable_incompatible_server
 	_cleanup_server_row()
 
 
-func test_restart_dispatches_incompatible_state_to_recovery() -> void:
-	var recorder := _IntentRecorder.new()
-	_dock.lifecycle_action_requested.connect(recorder.on_lifecycle_action)
-	_dock.present_lifecycle_snapshot({"state": McpServerState.INCOMPATIBLE})
-
-	_dock._on_restart_stale_server()
-	var recover_calls := recorder.recover_calls
-	var restart_calls := recorder.force_restart_calls
-
-	assert_eq(recover_calls, 1)
-	assert_eq(restart_calls, 0)
-	_dock.lifecycle_action_requested.disconnect(recorder.on_lifecycle_action)
-	_dock.present_lifecycle_snapshot({})
-
-
 func test_restart_dispatches_non_incompatible_state_to_force_restart() -> void:
 	var recorder := _IntentRecorder.new()
 	_dock.lifecycle_action_requested.connect(recorder.on_lifecycle_action)
@@ -2985,3 +2970,118 @@ func test_post_update_worker_receives_its_own_previous_policy_snapshot() -> void
 	owner._poll_post_update_repin()
 	assert_eq(owner.previous_policies, [{"known": true, "cutoff": "2025-01-02T03:04:05Z"}])
 	owner.free()
+
+
+class _ReplaceRecordingDock extends McpDockScript:
+	var actions: Array = []
+
+	func _init() -> void:
+		lifecycle_action_requested.connect(func(action) -> void: actions.append(action))
+
+
+func test_stop_and_replace_acts_only_on_the_server_it_named() -> void:
+	## Review of #1370: the confirmation names one server; if another took
+	## the port before the click, that one is shown instead of stopped.
+	var dock := _ReplaceRecordingDock.new()
+	var named := {
+		"state": McpServerState.INCOMPATIBLE, "conflict_port": 8310,
+		"conflict_version": "4.1.0", "conflict_instance_id": "aaaa",
+	}
+	dock.present_lifecycle_snapshot(named)
+	dock._on_restart_stale_server()
+	assert_eq(dock.actions.size(), 0, "a confirmation comes first")
+	var replaced := named.duplicate()
+	replaced["conflict_instance_id"] = "bbbb"
+	dock.present_lifecycle_snapshot(replaced)
+	dock._on_replace_confirm_action(&"replace")
+	assert_eq(dock.actions.size(), 0, "a different server is never stopped unseen")
+	assert_contains(dock._replace_confirm.dialog_text, "changed since this was shown")
+	assert_contains(dock._replace_confirm.dialog_text, "bbbb")
+	dock._on_replace_confirm_action(&"replace")
+	assert_eq(dock.actions, [McpDockScript.LifecycleAction.RECOVER_INCOMPATIBLE], "the shown server is replaced")
+	dock.present_lifecycle_snapshot({"state": McpServerState.READY})
+	dock._on_replace_confirm_action(&"replace")
+	assert_eq(dock.actions.size(), 1, "nothing to replace once the port is no longer blocked")
+	dock.free()
+
+
+func test_replace_wording_says_when_the_blocking_server_is_this_editors() -> void:
+	var foreign := McpDockScript.replace_confirm_text({"conflict_version": "4.1.0"}, "4.5.3", 8000)
+	assert_contains(foreign, "This editor did not start it.")
+	var own := McpDockScript.replace_confirm_text(
+		{"conflict_version": "4.1.0", "can_restart_managed": true}, "4.5.3", 8000
+	)
+	assert_false(own.contains("did not start it"), own)
+	assert_contains(own, "This editor started it")
+
+
+func test_restart_on_unowned_server_asks_before_replacing() -> void:
+	## A1: Restart Server on a server this editor did not start never
+	## dispatches on one click. It names the occupant and defaults to the
+	## choice that leaves that server running.
+	var recorder := _IntentRecorder.new()
+	_dock.lifecycle_action_requested.connect(recorder.on_lifecycle_action)
+	_dock.present_lifecycle_snapshot({
+		"state": McpServerState.INCOMPATIBLE,
+		"can_recover_incompatible": true,
+		"conflict_port": 8000,
+		"conflict_version": "4.4.2",
+		"conflict_pids": [4242],
+		"conflict_owner_type": "plugin",
+		"conflict_instance_id": "0123456789abcdef0123456789abcdef",
+	})
+
+	_dock._on_restart_stale_server()
+	assert_eq(recorder.recover_calls, 0, "no replacement before the user confirms")
+	assert_eq(recorder.force_restart_calls, 0)
+	var dialog: ConfirmationDialog = _dock._replace_confirm
+	assert_true(dialog != null, "a confirmation is prepared")
+	assert_eq(dialog.get_ok_button().text, "Use a different port", "the safe choice is the default")
+	assert_contains(dialog.dialog_text, "Port 8000 is held by godot-ai v4.4.2 (PID 4242)")
+	assert_contains(dialog.dialog_text, "This editor did not start it")
+	assert_contains(dialog.dialog_text, "another editor may be using it")
+	assert_contains(dialog.dialog_text, "0123456789ab")
+
+	dialog.canceled.emit()
+	assert_eq(recorder.recover_calls, 0, "Cancel replaces nothing")
+	dialog.custom_action.emit(&"replace")
+	assert_eq(recorder.recover_calls, 1, "only the explicit replace choice dispatches recovery")
+	assert_eq(_dock.take_confirmed_replacement(),
+		{"instance_id": "0123456789abcdef0123456789abcdef", "version": "4.4.2", "port": 8000},
+		"CodeRabbit #1370: the intent carries the server the user confirmed")
+	assert_eq(_dock.take_confirmed_replacement(), {}, "spent once")
+	assert_eq(recorder.force_restart_calls, 0)
+
+	_dock.lifecycle_action_requested.disconnect(recorder.on_lifecycle_action)
+	_dock._server_restart_in_progress = false
+	_dock.present_lifecycle_snapshot({})
+
+
+func test_use_a_different_port_keeps_the_server_and_reveals_the_picker() -> void:
+	var recorder := _IntentRecorder.new()
+	_dock.lifecycle_action_requested.connect(recorder.on_lifecycle_action)
+	_dock.present_lifecycle_snapshot({
+		"state": McpServerState.INCOMPATIBLE,
+		"can_recover_incompatible": true,
+		"conflict_port": 8000,
+		"conflict_version": "4.4.2",
+	})
+	_dock._on_restart_stale_server()
+	_dock._replace_confirm.confirmed.emit()
+	assert_eq(recorder.recover_calls, 0, "the default choice never replaces")
+	assert_true(_dock._port_picker_requested, "the port picker is offered instead")
+	_dock.lifecycle_action_requested.disconnect(recorder.on_lifecycle_action)
+	_dock._port_picker_requested = false
+	_dock.present_lifecycle_snapshot({})
+
+
+func test_replace_confirmation_warns_only_about_a_newer_occupant() -> void:
+	var newer := McpDockScript.replace_confirm_text(
+		{"conflict_version": "4.6.0", "conflict_owner_type": "external"}, "4.5.3", 8000, [11, 12]
+	)
+	assert_contains(newer, "newer than this plugin (v4.5.3)")
+	assert_contains(newer, "(PIDs 11, 12)")
+	assert_contains(newer, "started outside Godot")
+	var older := McpDockScript.replace_confirm_text({"conflict_version": "4.4.2"}, "4.5.3", 8000)
+	assert_false(older.contains("newer than this plugin"))
+	assert_contains(older, "Port 8000 is held by godot-ai v4.4.2. This editor did not start it.")
