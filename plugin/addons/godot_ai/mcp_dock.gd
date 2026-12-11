@@ -3060,6 +3060,11 @@ static func reconfigure_skip_reason(client_name: String, hold: Dictionary) -> St
 				"%s wasn't changed: Godot AI couldn't check whether port %d is in use."
 				+ " To move it here anyway, use the button on its row."
 			) % [client_name, port]
+		"scopes":
+			return (
+				"%s wasn't changed: Configure would also remove its user-scope entry, which other projects may use."
+				+ " To move it here anyway, use the button on its row."
+			) % client_name
 		"elsewhere":
 			return (
 				"%s wasn't changed: it is set up for port %d, where another program is listening (possibly another Godot editor)."

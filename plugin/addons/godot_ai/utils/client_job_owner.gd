@@ -970,6 +970,11 @@ func _run_status_refresh(
 		}
 		if details.has("launch_values"):
 			endpoints[client_id] = ClientConfigurator.entry_endpoint(details["launch_values"])
+		if (
+			int(results[client_id]["status"]) == Client.Status.CONFIGURED_MISMATCH
+			and ClientConfigurator.cleanup_reaches_unread_scopes(client_id)
+		):
+			results[client_id]["hold"] = {"reason": "scopes"}
 	_mark_other_endpoints(results, endpoints, int(context.get("http_port", ClientConfigurator.http_port())))
 	return {"results": results, "generation": generation}
 
@@ -982,6 +987,9 @@ func _run_status_refresh(
 ## `hold` marks the other stale entries the sweep cannot place safely: a port
 ## the listener check could not answer (`unchecked`), a server on another
 ## machine (`remote`), or an endpoint Godot AI does not write (`unknown`).
+## A `{scope}` client at a non-default scope is held (`scopes`) before this
+## runs: Configure would also remove its user-scope entry, which the status
+## read cannot see. A later reason here replaces that hold; both are holds.
 ## A row the probe already explains (`error_msg`, such as a CLI entry in
 ## another scope) keeps its own words: if another program serves its port,
 ## it is held (`elsewhere`) rather than shown as in use there.

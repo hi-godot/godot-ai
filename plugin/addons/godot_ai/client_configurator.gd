@@ -1268,6 +1268,15 @@ static func _note_unhonoured_scope(client: Client, result: Dictionary) -> Dictio
 ## branch (`resolved_cli.is_empty() and client.has_json_fallback()`) takes the
 ## fallback read anyway. All it bought was a second full `McpCliFinder.find`
 ## sweep per status check, on top of the one that immediately follows.
+## Configure removes a `{scope}` client's entry from every scope before it
+## writes. At a selected scope other than the default, the status read cannot
+## see the user-scope entry that removal deletes, and other projects may use
+## it, so the sweep holds such a stale client for its own row.
+static func cleanup_reaches_unread_scopes(client_id: String) -> bool:
+	var client := McpClientRegistry.get_by_id(client_id)
+	return client != null and _scope_diverges_from_json_fallback(client)
+
+
 static func _scope_diverges_from_json_fallback(client: Client) -> bool:
 	if not CliStrategy.uses_scope_token(client):
 		return false
@@ -1425,16 +1434,19 @@ static func manual_command(id: String) -> String:
 ## guessed at: `known` is false.
 static func entry_endpoint(values: PackedStringArray) -> Dictionary:
 	var unknown := {"port": 0, "host": "", "known": false}
+	var port_texts: Array[String] = []
 	for index in values.size():
 		var value := values[index].strip_edges()
-		var port_text := ""
 		if value == "--port":
-			port_text = values[index + 1].strip_edges() if index + 1 < values.size() else ""
+			port_texts.append(values[index + 1].strip_edges() if index + 1 < values.size() else "")
 		elif value.begins_with("--port="):
-			port_text = value.trim_prefix("--port=")
-		else:
-			continue
-		return {"port": int(port_text), "host": "", "known": true} if port_text.is_valid_int() else unknown
+			port_texts.append(value.trim_prefix("--port="))
+	if not port_texts.is_empty():
+		## Godot AI writes one `--port`. A repeated option is not ours, and
+		## which one the bridge uses is its parser's business: not guessed.
+		if port_texts.size() > 1 or not port_texts[0].is_valid_int():
+			return unknown
+		return {"port": int(port_texts[0]), "host": "", "known": true}
 	## An attach launch's other URLs (uvx's `--index`) name a package index,
 	## not the server.
 	if values.has("attach"):

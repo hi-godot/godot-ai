@@ -10269,12 +10269,31 @@ func test_entry_endpoint_reads_the_forms_godot_ai_writes() -> void:
 	for values in [
 		PackedStringArray(["godot-ai", "attach"]),
 		PackedStringArray(["godot-ai", "attach", "--port", "eighty"]),
+		## CodeRabbit #1370: Godot AI writes one --port; a repeat is not guessed.
+		PackedStringArray(["godot-ai", "attach", "--port", "8000", "--port", "47999"]),
+		PackedStringArray(["godot-ai", "attach", "--port=8000", "--port", "47999"]),
 		PackedStringArray(["http://127.0.0.1/mcp"]),
 		PackedStringArray(["/usr/bin/python3", "my_server.py"]),
 		PackedStringArray(),
 	]:
 		assert_false(bool(McpClientConfigurator.entry_endpoint(values).get("known", true)),
 			"%s is not a form Godot AI writes" % [values])
+
+
+func test_a_scoped_cli_client_off_the_default_scope_reaches_unread_scopes() -> void:
+	## CodeRabbit #1370: Configure removes a `{scope}` client from every scope;
+	## off the default scope the status read cannot see the user-scope entry.
+	var es := EditorInterface.get_editor_settings()
+	es.set_setting(McpSettings.SETTING_CLIENT_SCOPE, "project")
+	McpSettings.warm_client_scope()
+	var at_project := McpClientConfigurator.cleanup_reaches_unread_scopes("claude_code")
+	var cursor_at_project := McpClientConfigurator.cleanup_reaches_unread_scopes("cursor")
+	es.set_setting(McpSettings.SETTING_CLIENT_SCOPE, McpSettings.DEFAULT_CLIENT_SCOPE)
+	McpSettings.warm_client_scope()
+	var at_user := McpClientConfigurator.cleanup_reaches_unread_scopes("claude_code")
+	assert_true(at_project)
+	assert_false(cursor_at_project, "only scoped CLI clients")
+	assert_false(at_user, "the user-scope read sees what Configure removes there")
 
 
 func test_mismatched_entries_report_their_launch_values() -> void:

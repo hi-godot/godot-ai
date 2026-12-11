@@ -66,8 +66,8 @@ the drift banner's **Reconfigure** button in the dock), and
 starts the matching managed server. No separate process or package download
 is part of the update itself; `uvx` runs the server.
 
-A client set up for another running editor is left out of the drift
-banner. You should leave this client alone unless you mean to move it.
+A client set up for another running editor (on a different port that a
+program is listening on) is left out of the drift banner. You should leave this client alone unless you mean to move it.
 To move the client, open **Clients & Tools** and click
 **Use With This Editor** on its row.
 

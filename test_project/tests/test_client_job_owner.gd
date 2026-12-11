@@ -293,7 +293,15 @@ func test_sweep_marks_entries_served_elsewhere_or_not_placeable() -> void:
 			busy = candidate
 			break
 	assert_true(busy > 0, "a local port to listen on")
-	var free_port := busy + 1
+	## CodeRabbit #1370: find a port that is actually free, not busy + 1.
+	var free_port := 0
+	for candidate in range(47640, 47700):
+		var probe := TCPServer.new()
+		if probe.listen(candidate, "127.0.0.1") == OK:
+			probe.stop()
+			free_port = candidate
+			break
+	assert_true(free_port > 0, "a free local port")
 	var mismatch := McpClient.Status.CONFIGURED_MISMATCH
 	var results := {
 		"busy": {"status": mismatch, "error_msg": ""},

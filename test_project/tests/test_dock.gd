@@ -3202,8 +3202,9 @@ func test_reconfigure_moves_only_what_the_last_sweep_could_place() -> void:
 	dock._client_rows["claude_desktop"] = {
 		"status": McpClient.Status.CONFIGURED_MISMATCH, "hold": {"reason": "elsewhere", "port": 8310}
 	}
+	dock._client_rows["kilo_code"] = {"status": McpClient.Status.CONFIGURED_MISMATCH, "hold": {"reason": "scopes"}}
 	dock._client_rows["gemini_cli"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
-	dock._last_mismatched_ids = ["claude_code", "codex", "cursor", "claude_desktop", "gemini_cli"] as Array[String]
+	dock._last_mismatched_ids = ["claude_code", "codex", "cursor", "claude_desktop", "kilo_code", "gemini_cli"] as Array[String]
 	dock._on_reconfigure_mismatched()
 	var configured := dock.configured_ids.duplicate()
 	var notice := dock._reconfigure_skip_notice.dialog_text if dock._reconfigure_skip_notice != null else ""
@@ -3213,6 +3214,7 @@ func test_reconfigure_moves_only_what_the_last_sweep_could_place() -> void:
 	assert_contains(notice, "another machine (studio.example.com:8443)")
 	assert_contains(notice, "can't tell which server its entry uses")
 	assert_contains(notice, "set up for port 8310, where another program is listening")
+	assert_contains(notice, "would also remove its user-scope entry")
 	assert_contains(notice, "use the button on its row")
 
 
