@@ -441,9 +441,9 @@ func test_client_rows_show_config_file_buttons_only_for_file_clients() -> void:
 
 
 func test_incompatible_server_does_not_paint_client_rows_error() -> void:
-	## INCOMPATIBLE skips health interpretation so Configure / Configure all
+	## INCOMPATIBLE skips health interpretation so Configure
 	## can still write pins (#916). Rows must not be painted ERROR/red with
-	## the blocked-server paragraph — that made Configure all unusable.
+	## the blocked-server paragraph — that made Configure unusable.
 	_dock.present_lifecycle_snapshot({
 		"state": McpServerState.INCOMPATIBLE,
 		"message": "Port 8000 is occupied by godot-ai server v1.2.10; plugin expects v2.2.0.",
@@ -465,7 +465,7 @@ func test_incompatible_server_does_not_paint_client_rows_error() -> void:
 		"blocked-server message must not be stamped onto every client row"
 	)
 	assert_eq(name_label.text, display_name,
-		"row caption stays the display name so Configure all remains usable")
+		"row caption stays the display name so Configure remains usable")
 
 
 func test_drift_banner_clears_after_per_row_reconfigure() -> void:
@@ -625,47 +625,6 @@ func test_failed_update_ends_the_finishing_window() -> void:
 	assert_eq(_dock._status_label.text, "Connection blocked")
 	_dock._update_status()
 	assert_eq(_dock._status_label.text, "Connection blocked")
-
-
-func test_configure_all_dispatches_while_incompatible() -> void:
-	## The write path must run while INCOMPATIBLE — Configure writes an
-	## explicit url + live plugin version and does not need a healthy occupant.
-	var blocked := {
-		"state": McpServerState.INCOMPATIBLE,
-		"message": "Port 8000 is occupied by godot-ai server v1.2.10; plugin expects v2.2.0.",
-	}
-	var dock := _ClientActionRecordingDock.new()
-	dock.present_lifecycle_snapshot(blocked)
-	dock._client_rows["claude_code"] = {"status": McpClient.Status.NOT_CONFIGURED}
-	dock._client_rows["cursor"] = {"status": McpClient.Status.CONFIGURED}
-
-	dock._on_configure_all_clients()
-	var configured := dock.configured_ids.duplicate()
-	dock.free()
-
-	assert_eq(configured, ["claude_code"] as Array[String],
-		"Configure all must dispatch writes for unconfigured rows while INCOMPATIBLE")
-
-
-func test_configure_all_dispatches_while_incompatible_refresh_running() -> void:
-	## `_set_incompatible_server()` can flip INCOMPATIBLE without clearing
-	## `_refresh_state`. Per-row Configure already ignores RUNNING; Configure
-	## all must too, or the button stays dead until the sweep finishes.
-	var blocked := {
-		"state": McpServerState.INCOMPATIBLE,
-		"message": "Port 8000 is occupied by godot-ai server v1.2.10; plugin expects v2.2.0.",
-	}
-	var dock := _ClientActionRecordingDock.new()
-	dock.present_lifecycle_snapshot(blocked)
-	dock.present_client_work_snapshot({"refresh_state": McpClientRefreshState.RUNNING})
-	dock._client_rows["claude_code"] = {"status": McpClient.Status.NOT_CONFIGURED}
-
-	dock._on_configure_all_clients()
-	var configured := dock.configured_ids.duplicate()
-	dock.free()
-
-	assert_eq(configured, ["claude_code"] as Array[String],
-		"Configure all must dispatch while INCOMPATIBLE even if a refresh is RUNNING")
 
 
 func test_post_update_repin_is_one_restricted_owned_worker() -> void:
@@ -1464,17 +1423,6 @@ func test_finalize_action_buttons_reenables_after_in_flight() -> void:
 		"Configure button must re-enable after the worker resolves")
 	assert_false((row["remove_btn"] as Button).disabled,
 		"Remove button must re-enable too")
-
-
-func test_timed_out_client_refresh_reenables_configure_all() -> void:
-	_dock._build_ui()
-	_dock.present_client_work_snapshot({
-		"refresh_state": McpClientRefreshState.RUNNING_TIMED_OUT,
-	})
-	assert_contains(_dock._clients_summary_label.text, "client probe still running",
-		"Timed-out refreshes should still be visible in the summary")
-	assert_false(_dock._client_configure_all_btn.disabled,
-		"Timed-out refreshes must not keep client actions disabled")
 
 
 func test_timed_out_client_action_keeps_one_slot_until_result_is_inspected() -> void:
@@ -3195,3 +3143,88 @@ func test_replace_confirmation_warns_only_about_a_newer_occupant() -> void:
 	var older := McpDockScript.replace_confirm_text({"conflict_version": "4.4.2"}, "4.5.3", 8000)
 	assert_false(older.contains("newer than this plugin"))
 	assert_contains(older, "Port 8000 is held by godot-ai v4.4.2. This editor did not start it.")
+
+
+func test_another_programs_client_is_shown_apart_and_not_as_drift() -> void:
+	## A client set up for a port another program is listening on (possibly
+	## another editor) is not stale: the row says so and offers Use With
+	## This Editor, the banner leaves it out, and a gray line counts it.
+	_dock._build_ui()
+	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED_MISMATCH, "", null, 47999)
+	_dock._apply_row_status("claude_desktop", McpClient.Status.CONFIGURED_MISMATCH)
+	_dock._refresh_clients_summary()
+	var row: Dictionary = _dock._client_rows["cursor"]
+	assert_eq((row["configure_btn"] as Button).text, "Use With This Editor")
+	assert_contains((row["name_label"] as Label).text, "port 47999 is in use by another program")
+	assert_eq(_dock._last_mismatched_ids, ["claude_desktop"] as Array[String], "only the stale client is offered")
+	assert_contains(_dock._clients_summary_label.text, "(1 stale)")
+	var dot: ColorRect = row["dot"]
+	assert_contains(dot.tooltip_text, "port 47999")
+	assert_true(_dock._elsewhere_label.visible)
+	assert_eq(_dock._elsewhere_label.text, "%s is set up for port 47999, which another program is using."
+		% McpClientConfigurator.client_display_name("cursor"))
+	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED)
+	_dock._refresh_clients_summary()
+	assert_eq(dot.tooltip_text, "", "the explanation leaves with that status")
+	assert_eq(int(_dock._client_rows["cursor"].get("elsewhere_port", 0)), 0, "a fixed row forgets the port")
+	assert_false(_dock._elsewhere_label.visible)
+	_dock._apply_row_status("claude_desktop", McpClient.Status.CONFIGURED)
+
+
+func test_sweep_results_carry_the_elsewhere_port_and_hold_to_the_row() -> void:
+	_dock._build_ui()
+	_dock.present_client_status_refresh_results({
+		"cursor": {"status": McpClient.Status.CONFIGURED_MISMATCH, "elsewhere_port": 47999},
+		"claude_desktop": {
+			"status": McpClient.Status.CONFIGURED_MISMATCH, "hold": {"reason": "unchecked", "port": 47998}
+		},
+	})
+	assert_eq(int(_dock._client_rows["cursor"].get("elsewhere_port", 0)), 47999)
+	assert_eq(_dock._client_rows["claude_desktop"].get("hold"), {"reason": "unchecked", "port": 47998})
+	_dock.present_client_status_refresh_results({
+		"claude_desktop": {"status": McpClient.Status.CONFIGURED_MISMATCH},
+	})
+	assert_eq(_dock._client_rows["claude_desktop"].get("hold"), {}, "the next sweep's word replaces it")
+	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED)
+	_dock._apply_row_status("claude_desktop", McpClient.Status.CONFIGURED)
+
+
+func test_reconfigure_moves_only_what_the_last_sweep_could_place() -> void:
+	var dock := _ClientActionRecordingDock.new()
+	dock._client_rows["claude_code"] = {
+		"status": McpClient.Status.CONFIGURED_MISMATCH, "hold": {"reason": "unchecked", "port": 8002}
+	}
+	dock._client_rows["codex"] = {
+		"status": McpClient.Status.CONFIGURED_MISMATCH,
+		"hold": {"reason": "remote", "host": "studio.example.com", "port": 8443},
+	}
+	dock._client_rows["cursor"] = {"status": McpClient.Status.CONFIGURED_MISMATCH, "hold": {"reason": "unknown"}}
+	dock._client_rows["claude_desktop"] = {
+		"status": McpClient.Status.CONFIGURED_MISMATCH, "hold": {"reason": "elsewhere", "port": 8310}
+	}
+	dock._client_rows["kilo_code"] = {"status": McpClient.Status.CONFIGURED_MISMATCH, "hold": {"reason": "scopes"}}
+	dock._client_rows["gemini_cli"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
+	dock._last_mismatched_ids = ["claude_code", "codex", "cursor", "claude_desktop", "kilo_code", "gemini_cli"] as Array[String]
+	dock._on_reconfigure_mismatched()
+	var configured := dock.configured_ids.duplicate()
+	var notice := dock._reconfigure_skip_notice.dialog_text if dock._reconfigure_skip_notice != null else ""
+	dock.free()
+	assert_eq(configured, ["gemini_cli"] as Array[String])
+	assert_contains(notice, "Claude Code wasn't changed: Godot AI couldn't check whether port 8002 is in use.")
+	assert_contains(notice, "another machine (studio.example.com:8443)")
+	assert_contains(notice, "can't tell which server its entry uses")
+	assert_contains(notice, "set up for port 8310, where another program is listening")
+	assert_contains(notice, "would also remove its user-scope entry")
+	assert_contains(notice, "use the button on its row")
+
+
+func test_reconfigure_with_nothing_held_back_says_nothing() -> void:
+	var dock := _ClientActionRecordingDock.new()
+	dock._client_rows["gemini_cli"] = {"status": McpClient.Status.CONFIGURED_MISMATCH}
+	dock._last_mismatched_ids = ["gemini_cli"] as Array[String]
+	dock._on_reconfigure_mismatched()
+	var configured := dock.configured_ids.duplicate()
+	var noticed := dock._reconfigure_skip_notice != null
+	dock.free()
+	assert_eq(configured, ["gemini_cli"] as Array[String])
+	assert_false(noticed)

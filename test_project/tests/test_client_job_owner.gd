@@ -8,7 +8,7 @@ extends McpTestSuite
 ## from an in-flight client action, and `_check_action_timeouts` the sole
 ## watchdog. If processing is off while a worker is alive, that worker runs to
 ## completion and is never realised — the status sweep stays RUNNING forever
-## (which also disables Configure all) and a Configure row keeps its last
+## and a Configure row keeps its last
 ## published phase label. Nothing recovers short of an editor restart, which
 ## lands in the same state.
 ##
@@ -283,3 +283,79 @@ func _assert_unsafe_result_blocks_queue(unsafe_flag: String) -> void:
 		assert_eq(results[1].id, "cursor")
 		assert_eq(results[1].result.status, "error")
 		assert_contains(str(results[1].result.message), "safety-locked")
+
+
+func test_a_stale_row_that_names_no_endpoint_is_held() -> void:
+	## CodeRabbit #1370: an OpenCode entry can read stale without launch
+	## values (an old entry left in another tier); it must not be bulk-moved.
+	var mismatch := McpClient.Status.CONFIGURED_MISMATCH
+	var results := {
+		"opencode": {"status": mismatch, "error_msg": ""},
+		"cursor": {"status": mismatch, "error_msg": ""},
+		"zed": {"status": McpClient.Status.CONFIGURED, "error_msg": ""},
+	}
+	var endpoints := {}
+	ClientJobOwner._note_endpoint(results, endpoints, "opencode", {})
+	ClientJobOwner._note_endpoint(results, endpoints, "cursor", {
+		"launch_values": PackedStringArray(["godot-ai", "attach", "--port", "8000"]),
+	})
+	ClientJobOwner._note_endpoint(results, endpoints, "zed", {})
+	assert_eq(results.opencode.get("hold"), {"reason": "unknown"})
+	assert_false(results.cursor.has("hold"), "a named endpoint is placed by the listener check")
+	assert_eq(endpoints.cursor, {"port": 8000, "host": "", "known": true})
+	assert_false(results.zed.has("hold"), "only stale rows are held")
+
+
+func test_sweep_marks_entries_served_elsewhere_or_not_placeable() -> void:
+	var listener := TCPServer.new()
+	var busy := 0
+	for candidate in range(47610, 47640):
+		if listener.listen(candidate, "127.0.0.1") == OK:
+			busy = candidate
+			break
+	assert_true(busy > 0, "a local port to listen on")
+	## CodeRabbit #1370: find a port that is actually free, not busy + 1.
+	var free_port := 0
+	for candidate in range(47640, 47700):
+		var probe := TCPServer.new()
+		if probe.listen(candidate, "127.0.0.1") == OK:
+			probe.stop()
+			free_port = candidate
+			break
+	assert_true(free_port > 0, "a free local port")
+	var mismatch := McpClient.Status.CONFIGURED_MISMATCH
+	var results := {
+		"busy": {"status": mismatch, "error_msg": ""},
+		"stale": {"status": mismatch, "error_msg": ""},
+		"ours": {"status": mismatch, "error_msg": ""},
+		"remote": {"status": mismatch, "error_msg": ""},
+		"unknown": {"status": mismatch, "error_msg": ""},
+		"explained": {"status": mismatch, "error_msg": "registered at user scope, not local"},
+		"current": {"status": McpClient.Status.CONFIGURED, "error_msg": ""},
+	}
+	var local := func(port: int) -> Dictionary: return {"port": port, "host": "", "known": true}
+	var endpoints := {
+		"busy": local.call(busy),
+		"stale": local.call(free_port),
+		"ours": local.call(8000),
+		"remote": {"port": 8443, "host": "studio.example.com", "known": true},
+		"unknown": {"port": 0, "host": "", "known": false},
+		"explained": local.call(busy),
+		"current": local.call(busy),
+	}
+	ClientJobOwner._mark_other_endpoints(results, endpoints, 8000)
+	listener.stop()
+	assert_eq(int(results.busy.get("elsewhere_port", 0)), busy, "a listener on its port: another program's")
+	assert_false(results.busy.has("hold"))
+	assert_false(results.stale.has("elsewhere_port"), "nothing listening: plain drift")
+	if results.stale.has("hold"):
+		## Only where the listener check itself cannot answer.
+		assert_eq(results.stale.hold, {"reason": "unchecked", "port": free_port})
+	assert_false(results.ours.has("elsewhere_port") or results.ours.has("hold"), "our own port is plain drift")
+	assert_eq(results.remote.get("hold"), {"reason": "remote", "host": "studio.example.com", "port": 8443})
+	assert_eq(results.unknown.get("hold"), {"reason": "unknown"})
+	assert_false(results.explained.has("elsewhere_port"), "a row the probe explains keeps its own words")
+	## dsarno on #1370: it is still held, so auto-repair and Reconfigure
+	## leave another program's port alone.
+	assert_eq(results.explained.get("hold"), {"reason": "elsewhere", "port": busy})
+	assert_false(results.current.has("elsewhere_port"), "only stale entries are marked")

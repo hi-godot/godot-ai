@@ -95,7 +95,6 @@ var _status_label: Label
 var _body_scroll: ScrollContainer
 var _body: VBoxContainer
 var _client_grid: VBoxContainer
-var _client_configure_all_btn: Button
 var _client_empty_cta_btn: Button
 var _clients_summary_label: Label
 var _clients_window: Window
@@ -172,6 +171,11 @@ var _client_rows: Dictionary = {}
 # during tab-away/tab-back churn. See #166 and #226.
 var _drift_banner: VBoxContainer
 var _drift_label: Label
+var _drift_btn: Button
+## Clients set up for another running editor: a neutral line, not a warning.
+var _elsewhere_label: Label
+## Why the drift banner's Reconfigure left some clients alone.
+var _reconfigure_skip_notice: AcceptDialog
 ## Set when the user clicks "How to install uv"; consumed by the next
 ## application focus-in so the uv row is re-probed after the user has had a
 ## chance to install, not immediately. See _on_install_uv and _notification.
@@ -635,6 +639,15 @@ func _build_ui() -> void:
 	_client_empty_cta_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_client_empty_cta_btn.visible = false
 	_client_empty_cta_btn.pressed.connect(_on_open_clients_window)
+
+	_elsewhere_label = Label.new()
+	_elsewhere_label.add_theme_color_override("font_color", COLOR_MUTED)
+	_elsewhere_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_elsewhere_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_elsewhere_label.mouse_filter = Control.MOUSE_FILTER_PASS
+	_elsewhere_label.visible = false
+	## The gray line explains the button below it, so it sits above.
+	_body.add_child(_elsewhere_label)
 	_body.add_child(_client_empty_cta_btn)
 
 	# Drift banner — hidden until a sweep finds at least one mismatched client.
@@ -646,11 +659,14 @@ func _build_ui() -> void:
 	_drift_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_drift_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_drift_banner.add_child(_drift_label)
-	var drift_btn := Button.new()
-	drift_btn.text = "Reconfigure mismatched"
-	drift_btn.tooltip_text = "Re-run Configure on every client whose stored URL doesn't match the current server URL."
-	drift_btn.pressed.connect(_on_reconfigure_mismatched)
-	_drift_banner.add_child(drift_btn)
+	_drift_btn = Button.new()
+	_drift_btn.text = "Reconfigure"
+	_drift_btn.tooltip_text = (
+		"Points these clients at this editor's server. A client on another machine, or one"
+		+ " whose port Godot AI couldn't check, is left for the button on its row."
+	)
+	_drift_btn.pressed.connect(_on_reconfigure_mismatched)
+	_drift_banner.add_child(_drift_btn)
 	_body.add_child(_drift_banner)
 
 	_clients_window = Window.new()
@@ -677,13 +693,6 @@ func _build_ui() -> void:
 	clients_margin.name = "Clients"
 	clients_margin.add_child(clients_tab)
 	tabs.add_child(clients_margin)
-
-	_client_configure_all_btn = Button.new()
-	_client_configure_all_btn.text = "Configure all"
-	_client_configure_all_btn.tooltip_text = "Configure every client that isn't already pointing at this server"
-	_client_configure_all_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
-	_client_configure_all_btn.pressed.connect(_on_configure_all_clients)
-	clients_tab.add_child(_client_configure_all_btn)
 
 	var clients_scroll := ScrollContainer.new()
 	clients_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2057,7 +2066,13 @@ func present_client_action_result(
 	if result.get("status") in ["cancelled", "skipped", "unchanged"]:
 		var row: Dictionary = _client_rows.get(client_id, {})
 		if not row.is_empty():
-			_apply_row_status(client_id, row.get("status", Client.Status.NOT_CONFIGURED), str(result.get("message", "")) if result.get("status") == "skipped" else "")
+			_apply_row_status(
+				client_id,
+				row.get("status", Client.Status.NOT_CONFIGURED),
+				str(result.get("message", "")) if result.get("status") == "skipped" else "",
+				null,
+				int(row.get("elsewhere_port", 0)),
+			)
 		_refresh_clients_summary()
 		return
 	var success_status := Client.Status.NOT_CONFIGURED if action == "remove" else Client.Status.CONFIGURED
@@ -2171,6 +2186,8 @@ func _finalize_action_buttons(client_id: String) -> void:
 	var configure_btn := row["configure_btn"] as Button
 	configure_btn.disabled = false
 	match row.get("status", Client.Status.NOT_CONFIGURED):
+		Client.Status.CONFIGURED_MISMATCH when int(row.get("elsewhere_port", 0)) > 0:
+			configure_btn.text = "Use With This Editor"
 		Client.Status.CONFIGURED, Client.Status.CONFIGURED_MISMATCH:
 			configure_btn.text = "Reconfigure"
 		Client.Status.NOT_CONFIGURED:
@@ -2187,24 +2204,6 @@ func _on_refresh_clients_pressed() -> void:
 	## (#739), mirroring how the same click already re-sweeps client CLIs.
 	_schedule_uv_reprobe()
 	_request_client_status_refresh(true)
-
-
-func _on_configure_all_clients() -> void:
-	## Per-row Configure already bypasses the RUNNING gate. INCOMPATIBLE
-	## skips health interpretation (#916), so Configure all must do the same
-	## even if a status sweep is still in flight — `_set_incompatible_server`
-	## does not reset `_refresh_state`.
-	if (
-		ClientRefreshStateScript.should_disable_client_actions(_client_refresh_state())
-		and not _server_blocks_client_health()
-	):
-		return
-	for client_id in _client_rows:
-		var status: Client.Status = _client_rows[client_id].get("status", Client.Status.NOT_CONFIGURED)
-		if status == Client.Status.CONFIGURED:
-			continue
-		_on_configure_client(String(client_id))
-	_refresh_clients_summary()
 
 
 func _on_open_clients_window() -> void:
@@ -2797,12 +2796,18 @@ func _refresh_clients_summary() -> void:
 		return
 	var configured := 0
 	var mismatched_ids: Array[String] = []
+	var elsewhere_ids: Array[String] = []
 	for client_id in _client_rows:
 		var status: Client.Status = _client_rows[client_id].get("status", Client.Status.NOT_CONFIGURED)
 		if status == Client.Status.CONFIGURED:
 			configured += 1
 		elif status == Client.Status.CONFIGURED_MISMATCH:
-			mismatched_ids.append(client_id)
+			## An entry for another running editor is not this editor's
+			## problem: it is listed apart and never offered for Reconfigure.
+			if int(_client_rows[client_id].get("elsewhere_port", 0)) > 0:
+				elsewhere_ids.append(client_id)
+			else:
+				mismatched_ids.append(client_id)
 	var text := "%d / %d configured" % [configured, _client_rows.size()]
 	if mismatched_ids.size() > 0:
 		text += " (%d stale)" % mismatched_ids.size()
@@ -2814,14 +2819,21 @@ func _refresh_clients_summary() -> void:
 			else " (client probe still running)"
 		)
 	_clients_summary_label.text = text
-	if _client_configure_all_btn != null:
-		_client_configure_all_btn.disabled = (
-			ClientRefreshStateScript.should_disable_client_actions(refresh_state)
-			and not _server_blocks_client_health()
-		)
-	if _client_empty_cta_btn != null:
-		_client_empty_cta_btn.visible = configured == 0 and _client_status_refresh_has_completed()
 	_refresh_drift_banner(mismatched_ids)
+	_refresh_elsewhere_line(elsewhere_ids)
+	if _client_empty_cta_btn != null:
+		## Whenever nothing is set up for this editor and nothing needs
+		## attention. With clients set up for another editor, the gray line
+		## says so and the button opens the window where each one can be
+		## moved here; it never moves one by itself.
+		_client_empty_cta_btn.visible = (
+			configured == 0
+			and mismatched_ids.is_empty()
+			and _client_status_refresh_has_completed()
+		)
+		_client_empty_cta_btn.text = (
+			"Use a client with this editor ->" if not elsewhere_ids.is_empty() else "Configure an AI client ->"
+		)
 	_update_status()
 
 
@@ -2923,8 +2935,11 @@ func present_client_status_refresh_results(results: Dictionary) -> void:
 			String(client_id),
 			result.get("status", Client.Status.NOT_CONFIGURED),
 			_status_detail(result),
-			result.get("installed", false)
+			result.get("installed", false),
+			int(result.get("elsewhere_port", 0)),
 		)
+		if _client_rows.has(String(client_id)):
+			_client_rows[String(client_id)]["hold"] = result.get("hold", {})
 	_refresh_clients_summary()
 
 
@@ -2971,9 +2986,46 @@ func _refresh_drift_banner(mismatched_ids: Array[String]) -> void:
 	## Active server URL is already shown on the WS:/HTTP: line above the
 	## Clients section, so it doesn't need to repeat here. Lead with the
 	## client names — that's the only thing the user can act on.
+	## Clients another running editor uses are left out (the gray line
+	## counts them).
 	var verb := "needs" if mismatched_ids.size() == 1 else "need"
 	_drift_label.text = "%s %s to be reconfigured." % [", ".join(names), verb]
+	if _drift_btn != null:
+		_drift_btn.text = "Reconfigure" if mismatched_ids.size() == 1 else "Reconfigure %d clients" % mismatched_ids.size()
 	_drift_banner.visible = true
+
+
+func _refresh_elsewhere_line(elsewhere_ids: Array[String]) -> void:
+	if _elsewhere_label == null:
+		return
+	if elsewhere_ids.is_empty():
+		_elsewhere_label.visible = false
+		return
+	var ports: Array[int] = []
+	var names: Array[String] = []
+	for id in elsewhere_ids:
+		var port := int(_client_rows[id].get("elsewhere_port", 0))
+		if not ports.has(port):
+			ports.append(port)
+		names.append(ClientConfigurator.client_display_name(id))
+	ports.sort()
+	var port_texts := PackedStringArray()
+	for port in ports:
+		port_texts.append(str(port))
+	var who := names[0] if names.size() == 1 else "%d clients" % names.size()
+	## A listener proves a program on the port, not that it is Godot AI.
+	_elsewhere_label.text = "%s %s set up for port%s %s, which %s using." % [
+		who,
+		"is" if names.size() == 1 else "are",
+		"" if ports.size() == 1 else "s",
+		", ".join(port_texts),
+		"another program is" if ports.size() == 1 else "other programs are",
+	]
+	_elsewhere_label.tooltip_text = (
+		", ".join(names) + ". Possibly another Godot editor."
+		+ " In Clients & Tools, Use With This Editor moves a client here."
+	)
+	_elsewhere_label.visible = true
 
 
 func _on_reconfigure_mismatched() -> void:
@@ -2983,10 +3035,62 @@ func _on_reconfigure_mismatched() -> void:
 	## trailing `_refresh_all_client_statuses()` re-sweeps anyway, so any
 	## entries the user manually fixed between sweep and click get re-counted
 	## as CONFIGURED there.
+	## Clients another running editor uses are not in this list. A client
+	## the last sweep could not place (`hold`) is left for its row, and the
+	## user is told why, so the button never appears to do nothing.
+	var skipped := PackedStringArray()
 	for client_id in _last_mismatched_ids:
-		if _client_rows.has(client_id):
+		if not _client_rows.has(client_id):
+			continue
+		var hold: Dictionary = _client_rows[client_id].get("hold", {})
+		if hold.is_empty():
 			_on_configure_client(client_id)
+		else:
+			skipped.append(reconfigure_skip_reason(ClientConfigurator.client_display_name(client_id), hold))
 	_refresh_all_client_statuses()
+	if not skipped.is_empty():
+		_present_reconfigure_skip_notice("\n\n".join(skipped))
+
+
+static func reconfigure_skip_reason(client_name: String, hold: Dictionary) -> String:
+	var port := int(hold.get("port", 0))
+	match str(hold.get("reason", "")):
+		"unchecked":
+			return (
+				"%s wasn't changed: Godot AI couldn't check whether port %d is in use."
+				+ " To move it here anyway, use the button on its row."
+			) % [client_name, port]
+		"scopes":
+			return (
+				"%s wasn't changed: Configure would also remove its user-scope entry, which other projects may use."
+				+ " To move it here anyway, use the button on its row."
+			) % client_name
+		"elsewhere":
+			return (
+				"%s wasn't changed: it is set up for port %d, where another program is listening (possibly another Godot editor)."
+				+ " To move it here anyway, use the button on its row."
+			) % [client_name, port]
+		"remote":
+			return (
+				"%s wasn't changed: it uses a Godot AI server on another machine (%s:%d)."
+				+ " To move it here anyway, use the button on its row."
+			) % [client_name, str(hold.get("host", "")), port]
+	return (
+		"%s wasn't changed: Godot AI can't tell which server its entry uses."
+		+ " To replace it, use the button on its row."
+	) % client_name
+
+
+func _present_reconfigure_skip_notice(text: String) -> void:
+	if _reconfigure_skip_notice == null:
+		_reconfigure_skip_notice = AcceptDialog.new()
+		_reconfigure_skip_notice.title = "Reconfigure"
+		_reconfigure_skip_notice.dialog_autowrap = true
+		_reconfigure_skip_notice.min_size = Vector2i(460, 0)
+		add_child(_reconfigure_skip_notice)
+	_reconfigure_skip_notice.dialog_text = text
+	if is_inside_tree():
+		_reconfigure_skip_notice.popup_centered()
 
 
 func _apply_row_status(
@@ -2994,17 +3098,24 @@ func _apply_row_status(
 	status: Client.Status,
 	error_msg: String = "",
 	installed_override: Variant = null,
+	elsewhere_port: int = 0,
 ) -> void:
 	var row: Dictionary = _client_rows.get(client_id, {})
 	if row.is_empty():
 		return
 	row["status"] = status
+	row["elsewhere_port"] = elsewhere_port if status == Client.Status.CONFIGURED_MISMATCH else 0
+	if status != Client.Status.CONFIGURED_MISMATCH:
+		row.erase("hold")
 	var dot: ColorRect = row["dot"]
 	var configure_btn: Button = row["configure_btn"]
 	var remove_btn: Button = row["remove_btn"]
 	var name_label: Label = row["name_label"]
 	var base_name := ClientConfigurator.client_display_name(client_id)
 	_refresh_client_config_file_buttons(client_id)
+	## Only the elsewhere state explains itself on the dot; any other status
+	## must not keep that text.
+	dot.tooltip_text = ""
 	match status:
 		Client.Status.CONFIGURED:
 			dot.color = Color.GREEN
@@ -3024,6 +3135,16 @@ func _apply_row_status(
 			remove_btn.visible = false
 			var installed: bool = installed_override if installed_override != null else ClientConfigurator.is_installed(client_id)
 			name_label.text = base_name if installed else "%s  (not detected)" % base_name
+		Client.Status.CONFIGURED_MISMATCH when elsewhere_port > 0:
+			dot.color = COLOR_MUTED
+			## A listener on the port proves a program, not which one: possibly
+			## another Godot editor, so the button still says so.
+			dot.tooltip_text = (
+				"Set up for port %d, where another program is listening (possibly another Godot editor)" % elsewhere_port
+			)
+			configure_btn.text = "Use With This Editor"
+			remove_btn.visible = true
+			name_label.text = "%s — port %d is in use by another program" % [base_name, elsewhere_port]
 		Client.Status.CONFIGURED_MISMATCH:
 			## Amber matches the dock-level drift banner so a glance at the
 			## row + the banner read as the same condition.
