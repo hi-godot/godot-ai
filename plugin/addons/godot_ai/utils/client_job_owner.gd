@@ -16,6 +16,7 @@ const ClientRegistry := preload("res://addons/godot_ai/clients/_registry.gd")
 const JsonStrategy := preload("res://addons/godot_ai/clients/_json_strategy.gd")
 const TomlStrategy := preload("res://addons/godot_ai/clients/_toml_strategy.gd")
 const DshStrategy := preload("res://addons/godot_ai/clients/_dsh_strategy.gd")
+const PortResolver := preload("res://addons/godot_ai/utils/port_resolver.gd")
 const CliStrategy := preload("res://addons/godot_ai/clients/_cli_strategy.gd")
 const RefreshState := preload("res://addons/godot_ai/utils/mcp_client_refresh_state.gd")
 const MutationLock := preload("res://addons/godot_ai/utils/client_mutation_lock.gd")
@@ -165,6 +166,10 @@ func _queue_repairs(results: Dictionary) -> void:
 		if key.is_empty() or _repair_attempts.has(key) or result.get("status") != Client.Status.CONFIGURED_MISMATCH:
 			continue
 		if _repair_keys_in_flight.has(client_id):
+			continue
+		## Another program is serving its port, or the sweep could not place
+		## its server: moving it is the user's call, from its row.
+		if result.has("elsewhere_port") or result.has("hold"):
 			continue
 		_repair_attempts[key] = true
 		_repair_keys_in_flight[client_id] = {"key": key, "generation": _repair_generation}
@@ -942,6 +947,7 @@ func _run_status_refresh(
 	generation: int,
 ) -> Dictionary:
 	var results: Dictionary = {}
+	var endpoints: Dictionary = {}
 	var resolved_launch := ClientConfigurator.resolve_attach_launch(context)
 	for probe in probes:
 		var client_id := String(probe.get("id", ""))
@@ -962,7 +968,49 @@ func _run_status_refresh(
 			"repair_attempt_key": ClientConfigurator.repair_attempt_key(client_id, context, resolved_launch),
 			"repair_generation": int(context.get("repair_generation", -1)),
 		}
+		if details.has("launch_values"):
+			endpoints[client_id] = ClientConfigurator.entry_endpoint(details["launch_values"])
+	_mark_other_endpoints(results, endpoints, int(context.get("http_port", ClientConfigurator.http_port())))
 	return {"results": results, "generation": generation}
+
+
+## A stale entry that names another local port with a listener on it is most
+## likely right for another open editor. `elsewhere_port` tells the dock to
+## show it as in use there rather than as drift. The status stays
+## CONFIGURED_MISMATCH, which the post-update repin reads.
+##
+## `hold` marks the other stale entries the sweep cannot place safely: a port
+## the listener check could not answer (`unchecked`), a server on another
+## machine (`remote`), or an endpoint Godot AI does not write (`unknown`).
+## Auto-repair and the drift banner's Reconfigure leave both kinds alone;
+## the row's own button still moves them. One listener check per sweep, on
+## the status worker.
+static func _mark_other_endpoints(results: Dictionary, endpoints: Dictionary, our_port: int) -> void:
+	var local_ports := {}
+	for client_id in endpoints:
+		var row: Dictionary = results[client_id]
+		if int(row.get("status", -1)) != Client.Status.CONFIGURED_MISMATCH:
+			continue
+		if not str(row.get("error_msg", "")).is_empty():
+			continue
+		var endpoint: Dictionary = endpoints[client_id]
+		var port := int(endpoint.get("port", 0))
+		if not bool(endpoint.get("known", false)):
+			row["hold"] = {"reason": "unknown"}
+		elif not str(endpoint.get("host", "")).is_empty():
+			row["hold"] = {"reason": "remote", "host": str(endpoint["host"]), "port": port}
+		elif port != our_port:
+			local_ports[client_id] = port
+	if local_ports.is_empty():
+		return
+	var occupancy := PortResolver.ports_occupancy(local_ports.values())
+	for client_id in local_ports:
+		var port := int(local_ports[client_id])
+		match int(occupancy.get(port, PortResolver.PortOccupancy.UNKNOWN)):
+			PortResolver.PortOccupancy.OCCUPIED:
+				(results[client_id] as Dictionary)["elsewhere_port"] = port
+			PortResolver.PortOccupancy.UNKNOWN:
+				(results[client_id] as Dictionary)["hold"] = {"reason": "unchecked", "port": port}
 
 
 func _poll_refresh() -> void:

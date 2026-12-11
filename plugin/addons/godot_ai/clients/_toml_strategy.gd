@@ -162,6 +162,7 @@ static func check_status_details(
 		"status": McpClient.Status.CONFIGURED_MISMATCH,
 		"error_msg": "",
 		"owned": McpClient.launch_values_mention_godot_ai(launch_tokens),
+		"launch_values": launch_tokens,
 	}
 
 	if client.command_shape != McpClient.CommandShape.NONE:

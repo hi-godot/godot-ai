@@ -1418,6 +1418,38 @@ static func manual_command(id: String) -> String:
 	return cmd
 
 
+## Which server an existing entry reaches, read from its launch values in
+## the forms Godot AI writes: an attach launch's `--port N` (or `--port=N`)
+## and a URL entry's `scheme://host:port/...`. Returns `{"port", "host",
+## "known"}`; `host` is empty for this machine. Any other form is not
+## guessed at: `known` is false.
+static func entry_endpoint(values: PackedStringArray) -> Dictionary:
+	var unknown := {"port": 0, "host": "", "known": false}
+	for index in values.size():
+		var value := values[index].strip_edges()
+		var port_text := ""
+		if value == "--port":
+			port_text = values[index + 1].strip_edges() if index + 1 < values.size() else ""
+		elif value.begins_with("--port="):
+			port_text = value.trim_prefix("--port=")
+		else:
+			continue
+		return {"port": int(port_text), "host": "", "known": true} if port_text.is_valid_int() else unknown
+	## An attach launch's other URLs (uvx's `--index`) name a package index,
+	## not the server.
+	if values.has("attach"):
+		return unknown
+	var url := RegEx.create_from_string("^https?://(\\[[^\\]]+\\]|[^/:?#@]+):(\\d+)(?:[/?#]|$)")
+	for raw in values:
+		var found := url.search(raw.strip_edges())
+		if found == null:
+			continue
+		var host := found.get_string(1)
+		var local := host.trim_prefix("[").trim_suffix("]").to_lower() in ["127.0.0.1", "localhost", "::1"]
+		return {"port": int(found.get_string(2)), "host": "" if local else host, "known": true}
+	return unknown
+
+
 static func config_path(id: String) -> String:
 	var client := ClientRegistry.get_by_id(id)
 	return client.resolved_config_path() if client != null else ""

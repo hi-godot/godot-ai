@@ -283,3 +283,47 @@ func _assert_unsafe_result_blocks_queue(unsafe_flag: String) -> void:
 		assert_eq(results[1].id, "cursor")
 		assert_eq(results[1].result.status, "error")
 		assert_contains(str(results[1].result.message), "safety-locked")
+
+
+func test_sweep_marks_entries_served_elsewhere_or_not_placeable() -> void:
+	var listener := TCPServer.new()
+	var busy := 0
+	for candidate in range(47610, 47640):
+		if listener.listen(candidate, "127.0.0.1") == OK:
+			busy = candidate
+			break
+	assert_true(busy > 0, "a local port to listen on")
+	var free_port := busy + 1
+	var mismatch := McpClient.Status.CONFIGURED_MISMATCH
+	var results := {
+		"busy": {"status": mismatch, "error_msg": ""},
+		"stale": {"status": mismatch, "error_msg": ""},
+		"ours": {"status": mismatch, "error_msg": ""},
+		"remote": {"status": mismatch, "error_msg": ""},
+		"unknown": {"status": mismatch, "error_msg": ""},
+		"explained": {"status": mismatch, "error_msg": "registered at user scope, not local"},
+		"current": {"status": McpClient.Status.CONFIGURED, "error_msg": ""},
+	}
+	var local := func(port: int) -> Dictionary: return {"port": port, "host": "", "known": true}
+	var endpoints := {
+		"busy": local.call(busy),
+		"stale": local.call(free_port),
+		"ours": local.call(8000),
+		"remote": {"port": 8443, "host": "studio.example.com", "known": true},
+		"unknown": {"port": 0, "host": "", "known": false},
+		"explained": local.call(busy),
+		"current": local.call(busy),
+	}
+	ClientJobOwner._mark_other_endpoints(results, endpoints, 8000)
+	listener.stop()
+	assert_eq(int(results.busy.get("elsewhere_port", 0)), busy, "a listener on its port: another program's")
+	assert_false(results.busy.has("hold"))
+	assert_false(results.stale.has("elsewhere_port"), "nothing listening: plain drift")
+	if results.stale.has("hold"):
+		## Only where the listener check itself cannot answer.
+		assert_eq(results.stale.hold, {"reason": "unchecked", "port": free_port})
+	assert_false(results.ours.has("elsewhere_port") or results.ours.has("hold"), "our own port is plain drift")
+	assert_eq(results.remote.get("hold"), {"reason": "remote", "host": "studio.example.com", "port": 8443})
+	assert_eq(results.unknown.get("hold"), {"reason": "unknown"})
+	assert_false(results.explained.has("elsewhere_port"), "a row the probe explains keeps its own words")
+	assert_false(results.current.has("elsewhere_port"), "only stale entries are marked")

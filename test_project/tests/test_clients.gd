@@ -10248,3 +10248,56 @@ func test_qoder_relocated_scope_refuses_default_status_and_mutations() -> void:
 		assert_eq(FileAccess.get_file_as_string(relocated), alternate)
 		_remove_if_exists(path)
 		_remove_if_exists(relocated)
+
+
+func test_entry_endpoint_reads_the_forms_godot_ai_writes() -> void:
+	var attach := McpClientConfigurator.entry_endpoint(PackedStringArray([
+		"/x/bin/uvx", "--index", "https://pypi.example.com/simple", "--from", "godot-ai==4.5.3",
+		"godot-ai", "attach", "--port", "8002", "--ws-port", "9502",
+	]))
+	assert_eq(attach, {"port": 8002, "host": "", "known": true}, "the package index URL is not the server")
+	assert_eq(McpClientConfigurator.entry_endpoint(PackedStringArray(["godot-ai", "attach", "--port=8003"])),
+		{"port": 8003, "host": "", "known": true})
+	assert_eq(McpClientConfigurator.entry_endpoint(PackedStringArray(["http://127.0.0.1:8000/mcp"])),
+		{"port": 8000, "host": "", "known": true})
+	assert_eq(McpClientConfigurator.entry_endpoint(PackedStringArray(["http://localhost:8004/mcp"])),
+		{"port": 8004, "host": "", "known": true})
+	assert_eq(McpClientConfigurator.entry_endpoint(PackedStringArray(["http://[::1]:8005/mcp"])),
+		{"port": 8005, "host": "", "known": true})
+	assert_eq(McpClientConfigurator.entry_endpoint(PackedStringArray(["https://studio.example.com:8443/mcp"])),
+		{"port": 8443, "host": "studio.example.com", "known": true}, "another machine keeps its host")
+	for values in [
+		PackedStringArray(["godot-ai", "attach"]),
+		PackedStringArray(["godot-ai", "attach", "--port", "eighty"]),
+		PackedStringArray(["http://127.0.0.1/mcp"]),
+		PackedStringArray(["/usr/bin/python3", "my_server.py"]),
+		PackedStringArray(),
+	]:
+		assert_false(bool(McpClientConfigurator.entry_endpoint(values).get("known", true)),
+			"%s is not a form Godot AI writes" % [values])
+
+
+func test_mismatched_entries_report_their_launch_values() -> void:
+	## The status sweep reads which server a stale entry names from these.
+	var client := McpClient.new()
+	client.id = "launch_values_test"
+	client.display_name = "Launch Values Test"
+	client.config_type = "json"
+	client.server_key_path = PackedStringArray(["mcpServers"])
+	client.command_shape = McpClient.CommandShape.FLAT
+	var launch := {"ok": true, "command": "/x/bin/uvx", "args": ["godot-ai", "attach", "--port", "8000"]}
+	var stale := McpJsonStrategy._entry_status_details(
+		client, {"command": "/x/bin/uvx", "args": ["godot-ai", "attach", "--port", "8002"]}, "http://x", launch
+	)
+	assert_eq(stale.get("launch_values"), PackedStringArray(["/x/bin/uvx", "godot-ai", "attach", "--port", "8002"]))
+	var probed := McpCliStrategy._probe_mismatch_details(
+		"godot-ai:\n  Type: stdio\n  Command: uvx\n  Args: godot-ai attach --port 8002 --ws-port 9502\n"
+	)
+	assert_eq(int(probed.get("status", -1)), McpClient.Status.CONFIGURED_MISMATCH)
+	assert_true(bool(probed.get("owned", false)))
+	assert_eq(McpClientConfigurator.entry_endpoint(probed.get("launch_values")).get("port"), 8002)
+	var http := McpCliStrategy._probe_mismatch_details(
+		"godot-ai:\n  Type: http\n  URL: http://127.0.0.1:8001/mcp\n", "registered at user scope, not local"
+	)
+	assert_eq(str(http.get("error_msg", "")), "registered at user scope, not local")
+	assert_eq(McpClientConfigurator.entry_endpoint(http.get("launch_values")).get("port"), 8001)
