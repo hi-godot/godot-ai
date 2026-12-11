@@ -141,6 +141,8 @@ var _post_update_banner_recheck_pending := false
 var banner_timer_factory: Callable = Callable()
 ## Tests inject this; returns whether the editor window has focus now.
 var banner_focus_probe: Callable = Callable()
+## Tests inject this so banner ages never depend on the engine's uptime.
+var banner_clock: Callable = Callable()
 ## `_fan_post_update_outcome` clears the outcome right after the banner is
 ## first shown; later refreshes (a deferred client configured) reuse these.
 var _post_update_banner_versions := {}
@@ -831,6 +833,12 @@ func _schedule_banner_recheck(seconds: float) -> Variant:
 	return null
 
 
+func _banner_now_msec() -> int:
+	if banner_clock.is_valid():
+		return int(banner_clock.call())
+	return Time.get_ticks_msec()
+
+
 func _editor_has_focus() -> bool:
 	if banner_focus_probe.is_valid():
 		return bool(banner_focus_probe.call())
@@ -846,7 +854,7 @@ func _notification(what: int) -> void:
 func _on_editor_focus_in() -> void:
 	if not _post_update_banner_active or _post_update_banner_since_msec >= 0:
 		return
-	_post_update_banner_since_msec = Time.get_ticks_msec()
+	_post_update_banner_since_msec = _banner_now_msec()
 	_refresh_post_update_banner()
 
 
@@ -870,7 +878,7 @@ func _refresh_post_update_banner(snapshot: Dictionary = {}) -> void:
 		return
 	if _post_update_banner_since_msec < 0:
 		return
-	var age := Time.get_ticks_msec() - _post_update_banner_since_msec
+	var age := _banner_now_msec() - _post_update_banner_since_msec
 	if age < POST_UPDATE_BANNER_MIN_MSEC:
 		if not _post_update_banner_recheck_pending:
 			var timer: Variant = _schedule_banner_recheck(float(POST_UPDATE_BANNER_MIN_MSEC - age) / 1000.0)
@@ -1199,7 +1207,7 @@ func _present_post_update_complete(refresh := false) -> void:
 	_post_update_action = ""
 	if not _post_update_banner_active:
 		_post_update_banner_active = true
-		_post_update_banner_since_msec = Time.get_ticks_msec() if _editor_has_focus() else -1
+		_post_update_banner_since_msec = _banner_now_msec() if _editor_has_focus() else -1
 	if not _post_update_outcome.is_empty():
 		_post_update_banner_versions = {
 			"from_version": str(_post_update_outcome.get("from_version", "")),

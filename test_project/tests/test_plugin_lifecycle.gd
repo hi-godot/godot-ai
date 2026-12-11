@@ -628,6 +628,11 @@ func test_deferred_clients_do_not_block_startup_and_are_named_for_configure() ->
 	plugin.free()
 
 
+## A fixed banner clock, well past the readable minimum, so banner ages never
+## depend on how long the engine has been running (CodeRabbit #1381).
+const BANNER_NOW_MSEC := 1000000
+
+
 class _ReadyLifecycle:
 	extends RefCounted
 	var blocked := false
@@ -655,6 +660,7 @@ func _post_update_banner_fixture(deferred_ids: Array) -> Dictionary:
 	dock._build_ui()
 	plugin._dock = dock
 	plugin.banner_focus_probe = func() -> bool: return true
+	plugin.banner_clock = func() -> int: return BANNER_NOW_MSEC
 	plugin._present_post_update_complete()
 	return {"plugin": plugin, "dock": dock, "lifecycle": lifecycle}
 
@@ -713,7 +719,7 @@ func test_post_update_banner_withdraws_once_nothing_is_left_and_the_server_is_re
 	var plugin = fixture.plugin
 	var dock = fixture.dock
 	var ready := {"connection_blocked": false}
-	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._post_update_banner_since_msec = BANNER_NOW_MSEC - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
 	plugin._refresh_post_update_banner(ready)
 	assert_true(dock._update_banner.visible, "a client is still to configure")
 	plugin._drop_post_update_deferred("claude_desktop")
@@ -731,7 +737,7 @@ func test_post_update_banner_waits_for_a_ready_server_and_a_readable_moment() ->
 	assert_true(dock._update_banner.visible, "a blocked server keeps the banner")
 	plugin._refresh_post_update_banner({"connection_blocked": false})
 	assert_true(dock._update_banner.visible, "the reconnect advice stays readable for a moment")
-	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._post_update_banner_since_msec = BANNER_NOW_MSEC - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
 	plugin._refresh_post_update_banner({"connection_blocked": false})
 	assert_false(dock._update_banner.visible)
 	_free_post_update_banner_fixture(fixture)
@@ -758,7 +764,7 @@ func test_post_update_banner_withdraws_when_its_readable_minimum_ends() -> void:
 	assert_eq(scheduled.size(), 1, "one pending recheck, not one per snapshot")
 	assert_true(float(scheduled[0]) > 0.0 and float(scheduled[0]) <= Plugin.POST_UPDATE_BANNER_MIN_MSEC / 1000.0)
 	assert_true(dock._update_banner.visible)
-	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._post_update_banner_since_msec = BANNER_NOW_MSEC - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
 	timer.timeout.emit()
 	assert_false(dock._update_banner.visible, "the recheck withdraws the banner")
 	assert_false(plugin._post_update_banner_recheck_pending)
@@ -805,7 +811,7 @@ func test_post_update_banner_never_withdraws_a_newer_update_offer() -> void:
 	var plugin = fixture.plugin
 	var dock = fixture.dock
 	plugin._on_update_check_completed({"version": "4.6.0", "label_text": "Update available: v4.6.0"})
-	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._post_update_banner_since_msec = BANNER_NOW_MSEC - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
 	plugin._refresh_post_update_banner({"connection_blocked": false})
 	assert_true(dock._update_banner.visible)
 	assert_eq(dock._update_label.text, "Update available: v4.6.0")
@@ -823,6 +829,7 @@ func test_post_update_banner_minimum_starts_on_first_editor_focus() -> void:
 	plugin._dock = dock
 	var focused := [false]
 	plugin.banner_focus_probe = func() -> bool: return focused[0]
+	plugin.banner_clock = func() -> int: return BANNER_NOW_MSEC
 	var timer := _FakeTimer.new()
 	var scheduled: Array = []
 	plugin.banner_timer_factory = func(seconds: float) -> Variant:
@@ -856,7 +863,7 @@ func test_another_banner_shown_meanwhile_is_never_withdrawn() -> void:
 	plugin._present_endpoint_setup_failure("could not publish the endpoint pair")
 	plugin._lifecycle = fixture.lifecycle
 	assert_false(plugin._post_update_banner_active)
-	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._post_update_banner_since_msec = BANNER_NOW_MSEC - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
 	plugin._refresh_post_update_banner({"connection_blocked": false})
 	assert_true(dock._update_banner.visible)
 	assert_contains(dock._update_label.text, "could not publish the endpoint pair")
