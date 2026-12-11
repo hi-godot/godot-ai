@@ -285,6 +285,27 @@ func _assert_unsafe_result_blocks_queue(unsafe_flag: String) -> void:
 		assert_contains(str(results[1].result.message), "safety-locked")
 
 
+func test_a_stale_row_that_names_no_endpoint_is_held() -> void:
+	## CodeRabbit #1370: an OpenCode entry can read stale without launch
+	## values (an old entry left in another tier); it must not be bulk-moved.
+	var mismatch := McpClient.Status.CONFIGURED_MISMATCH
+	var results := {
+		"opencode": {"status": mismatch, "error_msg": ""},
+		"cursor": {"status": mismatch, "error_msg": ""},
+		"zed": {"status": McpClient.Status.CONFIGURED, "error_msg": ""},
+	}
+	var endpoints := {}
+	ClientJobOwner._note_endpoint(results, endpoints, "opencode", {})
+	ClientJobOwner._note_endpoint(results, endpoints, "cursor", {
+		"launch_values": PackedStringArray(["godot-ai", "attach", "--port", "8000"]),
+	})
+	ClientJobOwner._note_endpoint(results, endpoints, "zed", {})
+	assert_eq(results.opencode.get("hold"), {"reason": "unknown"})
+	assert_false(results.cursor.has("hold"), "a named endpoint is placed by the listener check")
+	assert_eq(endpoints.cursor, {"port": 8000, "host": "", "known": true})
+	assert_false(results.zed.has("hold"), "only stale rows are held")
+
+
 func test_sweep_marks_entries_served_elsewhere_or_not_placeable() -> void:
 	var listener := TCPServer.new()
 	var busy := 0

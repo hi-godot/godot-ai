@@ -1437,6 +1437,10 @@ static func entry_endpoint(values: PackedStringArray) -> Dictionary:
 	var port_texts: Array[String] = []
 	for index in values.size():
 		var value := values[index].strip_edges()
+		## The bridge's argparse accepts `--p`, `--po` and `--por` for
+		## `--port`. Godot AI never writes them, so any one is not guessed at.
+		if value.get_slice("=", 0) in ["--p", "--po", "--por"]:
+			return unknown
 		if value == "--port":
 			port_texts.append(values[index + 1].strip_edges() if index + 1 < values.size() else "")
 		elif value.begins_with("--port="):

@@ -968,15 +968,26 @@ func _run_status_refresh(
 			"repair_attempt_key": ClientConfigurator.repair_attempt_key(client_id, context, resolved_launch),
 			"repair_generation": int(context.get("repair_generation", -1)),
 		}
-		if details.has("launch_values"):
-			endpoints[client_id] = ClientConfigurator.entry_endpoint(details["launch_values"])
-		if (
-			int(results[client_id]["status"]) == Client.Status.CONFIGURED_MISMATCH
-			and ClientConfigurator.cleanup_reaches_unread_scopes(client_id)
-		):
-			results[client_id]["hold"] = {"reason": "scopes"}
+		_note_endpoint(results, endpoints, client_id, details)
 	_mark_other_endpoints(results, endpoints, int(context.get("http_port", ClientConfigurator.http_port())))
 	return {"results": results, "generation": generation}
+
+
+## Records which server a row's entry names, for `_mark_other_endpoints`. A
+## stale row that names none (such as an OpenCode entry that matches while an
+## old one remains in another tier) cannot be placed, since Configure may
+## remove an entry another editor uses: it is held (`unknown`).
+static func _note_endpoint(
+	results: Dictionary, endpoints: Dictionary, client_id: String, details: Dictionary
+) -> void:
+	var row: Dictionary = results[client_id]
+	var stale := int(row.get("status", -1)) == Client.Status.CONFIGURED_MISMATCH
+	if details.has("launch_values"):
+		endpoints[client_id] = ClientConfigurator.entry_endpoint(details["launch_values"])
+	elif stale:
+		row["hold"] = {"reason": "unknown"}
+	if stale and ClientConfigurator.cleanup_reaches_unread_scopes(client_id):
+		row["hold"] = {"reason": "scopes"}
 
 
 ## A stale entry that names another local port with a listener on it is most

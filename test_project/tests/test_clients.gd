@@ -10272,6 +10272,8 @@ func test_entry_endpoint_reads_the_forms_godot_ai_writes() -> void:
 		## CodeRabbit #1370: Godot AI writes one --port; a repeat is not guessed.
 		PackedStringArray(["godot-ai", "attach", "--port", "8000", "--port", "47999"]),
 		PackedStringArray(["godot-ai", "attach", "--port=8000", "--port", "47999"]),
+		PackedStringArray(["godot-ai", "attach", "--port", "8000", "--po", "47999"]),
+		PackedStringArray(["godot-ai", "attach", "--p=47999"]),
 		PackedStringArray(["http://127.0.0.1/mcp"]),
 		PackedStringArray(["/usr/bin/python3", "my_server.py"]),
 		PackedStringArray(),
