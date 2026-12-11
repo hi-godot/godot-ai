@@ -134,9 +134,13 @@ var _post_update_deferred := []
 ## client is left to configure and the server is ready, after a short minimum
 ## so the reconnect advice can be read; until then it tracks Configure.
 var _post_update_banner_active := false
-var _post_update_banner_since_msec := 0
+## -1 until the user has seen the banner: the readable minimum starts on the
+## first editor focus, so someone away during the restart still sees it.
+var _post_update_banner_since_msec := -1
 var _post_update_banner_recheck_pending := false
 var banner_timer_factory: Callable = Callable()
+## Tests inject this; returns whether the editor window has focus now.
+var banner_focus_probe: Callable = Callable()
 ## `_fan_post_update_outcome` clears the outcome right after the banner is
 ## first shown; later refreshes (a deferred client configured) reuse these.
 var _post_update_banner_versions := {}
@@ -697,6 +701,7 @@ func _activate_startup_endpoints() -> void:
 		_connection.ws_port = resolved_ws
 	if _post_update_action == "retry_endpoints":
 		_post_update_action = ""
+		_post_update_banner_active = false
 		if _dock != null:
 			_dock.present_update_state({"post_update_action": "", "status_text": "", "label_text": "", "banner_visible": false})
 	## #691: publish every environment/setting value before the first worker.
@@ -714,6 +719,7 @@ func _activate_startup_endpoints() -> void:
 
 func _present_endpoint_setup_failure(error: String) -> void:
 	_post_update_action = "retry_endpoints"
+	_post_update_banner_active = false
 	_lifecycle._block_without_effect("endpoint_setup_failed", error)
 	if _dock != null:
 		_dock.present_update_state({
@@ -825,6 +831,25 @@ func _schedule_banner_recheck(seconds: float) -> Variant:
 	return null
 
 
+func _editor_has_focus() -> bool:
+	if banner_focus_probe.is_valid():
+		return bool(banner_focus_probe.call())
+	return DisplayServer.window_is_focused()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_on_editor_focus_in()
+
+
+## The first focus after the banner appeared starts its readable minimum.
+func _on_editor_focus_in() -> void:
+	if not _post_update_banner_active or _post_update_banner_since_msec >= 0:
+		return
+	_post_update_banner_since_msec = Time.get_ticks_msec()
+	_refresh_post_update_banner()
+
+
 func _recheck_post_update_banner() -> void:
 	_post_update_banner_recheck_pending = false
 	_refresh_post_update_banner()
@@ -842,6 +867,8 @@ func _refresh_post_update_banner(snapshot: Dictionary = {}) -> void:
 		else (_lifecycle == null or _lifecycle.is_connection_blocked())
 	)
 	if blocked:
+		return
+	if _post_update_banner_since_msec < 0:
 		return
 	var age := Time.get_ticks_msec() - _post_update_banner_since_msec
 	if age < POST_UPDATE_BANNER_MIN_MSEC:
@@ -1023,6 +1050,8 @@ func _on_update_install_state_changed(state: Dictionary) -> void:
 		_client_jobs.resume_after_quiesce()
 	if not bool(state.get("install_in_flight", true)) and not _update_swapped:
 		UpdateInstaller.release_lock()
+	## Another install's banner owns the slot now; never withdraw it.
+	_post_update_banner_active = false
 	if _dock != null:
 		_dock.present_update_state(state)
 
@@ -1054,6 +1083,7 @@ func _begin_startup_release() -> void:
 		_present_post_update_barrier_failure(str(started.get("error", "Client migration could not start.")))
 		return
 	_post_update_action = ""
+	_post_update_banner_active = false
 	if _dock != null:
 		_dock.present_update_state({
 			"install_in_flight": true,
@@ -1094,6 +1124,7 @@ func _on_post_update_repin_completed(result: Dictionary) -> void:
 
 func _present_post_update_barrier_failure(error: String) -> void:
 	_post_update_action = "retry"
+	_post_update_banner_active = false
 	push_error("MCP | post-update client migration blocked startup: %s" % error)
 	if _dock != null:
 		_dock.present_update_state({
@@ -1149,6 +1180,7 @@ func _present_post_update_failure() -> void:
 	var error := str(_post_update_outcome.get("error", ""))
 	var to_version := str(_post_update_outcome.get("to_version", ""))
 	push_error("MCP | update to %s failed; the previous version is live: %s" % [to_version, error])
+	_post_update_banner_active = false
 	if _dock != null:
 		_dock.present_update_state({
 			"install_in_flight": false,
@@ -1167,7 +1199,7 @@ func _present_post_update_complete(refresh := false) -> void:
 	_post_update_action = ""
 	if not _post_update_banner_active:
 		_post_update_banner_active = true
-		_post_update_banner_since_msec = Time.get_ticks_msec()
+		_post_update_banner_since_msec = Time.get_ticks_msec() if _editor_has_focus() else -1
 	if not _post_update_outcome.is_empty():
 		_post_update_banner_versions = {
 			"from_version": str(_post_update_outcome.get("from_version", "")),

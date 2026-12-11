@@ -636,6 +636,13 @@ class _ReadyLifecycle:
 		return blocked
 
 
+class _BlockingLifecycle:
+	extends RefCounted
+
+	func _block_without_effect(_reason: String, _message: String) -> void:
+		pass
+
+
 func _post_update_banner_fixture(deferred_ids: Array) -> Dictionary:
 	var plugin := Plugin.new()
 	plugin._post_update_outcome = {"outcome": "success", "from_version": "4.3.1", "to_version": "4.5.3"}
@@ -647,6 +654,7 @@ func _post_update_banner_fixture(deferred_ids: Array) -> Dictionary:
 	var dock := Dock.new()
 	dock._build_ui()
 	plugin._dock = dock
+	plugin.banner_focus_probe = func() -> bool: return true
 	plugin._present_post_update_complete()
 	return {"plugin": plugin, "dock": dock, "lifecycle": lifecycle}
 
@@ -801,6 +809,57 @@ func test_post_update_banner_never_withdraws_a_newer_update_offer() -> void:
 	plugin._refresh_post_update_banner({"connection_blocked": false})
 	assert_true(dock._update_banner.visible)
 	assert_eq(dock._update_label.text, "Update available: v4.6.0")
+	_free_post_update_banner_fixture(fixture)
+
+
+func test_post_update_banner_minimum_starts_on_first_editor_focus() -> void:
+	## dsarno on #1381: the 20 seconds start when the user can see the banner,
+	## not when the editor relaunched while they were away.
+	var plugin := Plugin.new()
+	plugin._post_update_outcome = {"outcome": "success", "from_version": "4.3.1", "to_version": "4.5.3"}
+	plugin._lifecycle = _ReadyLifecycle.new()
+	var dock := Dock.new()
+	dock._build_ui()
+	plugin._dock = dock
+	var focused := [false]
+	plugin.banner_focus_probe = func() -> bool: return focused[0]
+	var timer := _FakeTimer.new()
+	var scheduled: Array = []
+	plugin.banner_timer_factory = func(seconds: float) -> Variant:
+		scheduled.append(seconds)
+		return timer
+	plugin._present_post_update_complete()
+	assert_eq(plugin._post_update_banner_since_msec, -1, "not seen yet")
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_true(dock._update_banner.visible, "an unseen banner stays")
+	assert_eq(scheduled.size(), 0, "no clock runs before the user is back")
+	plugin._on_editor_focus_in()
+	assert_true(plugin._post_update_banner_since_msec >= 0, "focus starts the minimum")
+	assert_eq(scheduled.size(), 1, "the recheck is scheduled from that moment")
+	assert_true(dock._update_banner.visible)
+	var started: int = plugin._post_update_banner_since_msec
+	plugin._on_editor_focus_in()
+	assert_eq(plugin._post_update_banner_since_msec, started, "later focus does not restart it")
+	plugin._dock = null
+	dock.free()
+	plugin._lifecycle = null
+	plugin.free()
+
+
+func test_another_banner_shown_meanwhile_is_never_withdrawn() -> void:
+	## dsarno on #1381: once a different banner (here Retry endpoint setup)
+	## replaces the completion banner, a later ready snapshot must not hide it.
+	var fixture := _post_update_banner_fixture([])
+	var plugin = fixture.plugin
+	var dock = fixture.dock
+	plugin._lifecycle = _BlockingLifecycle.new()
+	plugin._present_endpoint_setup_failure("could not publish the endpoint pair")
+	plugin._lifecycle = fixture.lifecycle
+	assert_false(plugin._post_update_banner_active)
+	plugin._post_update_banner_since_msec = Time.get_ticks_msec() - Plugin.POST_UPDATE_BANNER_MIN_MSEC - 1
+	plugin._refresh_post_update_banner({"connection_blocked": false})
+	assert_true(dock._update_banner.visible)
+	assert_contains(dock._update_label.text, "could not publish the endpoint pair")
 	_free_post_update_banner_fixture(fixture)
 
 
