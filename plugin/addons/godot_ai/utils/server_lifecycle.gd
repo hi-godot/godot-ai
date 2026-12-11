@@ -682,6 +682,12 @@ func _complete_prove(result: Dictionary) -> void:
 
 func _complete_replace(result: Dictionary) -> void:
 	if not bool(result.get("ok", false)):
+		## A different server took the port after the user approved replacing
+		## the one named in the dialog. Keep the refusal, then probe again so
+		## the status names the server that is there now, not a crash.
+		if str(result.get("reason", "")) == "replacement_target_changed":
+			_begin_start_episode(int(_episode.get("id", 0)))
+			return
 		_block(str(result.get("reason", "replacement_failed")), str(result.get("message", "Authorized replacement failed.")))
 		return
 	_process_grant = null

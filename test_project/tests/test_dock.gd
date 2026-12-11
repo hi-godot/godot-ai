@@ -3005,6 +3005,48 @@ func test_stop_and_replace_acts_only_on_the_server_it_named() -> void:
 	dock.free()
 
 
+func test_a_server_that_took_the_port_after_approval_is_shown_for_confirmation() -> void:
+	## CodeRabbit on #1380: the lifecycle refuses to stop a server the user
+	## did not approve and probes again; the dock then asks about that one.
+	var dock := _ReplaceRecordingDock.new()
+	var named := {
+		"state": McpServerState.INCOMPATIBLE, "conflict_port": 8310,
+		"conflict_version": "4.1.0", "conflict_instance_id": "aaaa",
+	}
+	dock.present_lifecycle_snapshot(named)
+	dock._on_restart_stale_server()
+	dock._on_replace_confirm_action(&"replace")
+	assert_eq(dock.actions, [McpDockScript.LifecycleAction.RECOVER_INCOMPATIBLE])
+	dock._replace_confirm.dialog_text = ""
+	dock.present_lifecycle_snapshot({"state": McpServerState.SPAWNING})
+	assert_eq(dock._replace_confirm.dialog_text, "", "still settling")
+	var other := named.duplicate()
+	other["conflict_instance_id"] = "cccc"
+	dock.present_lifecycle_snapshot(other)
+	assert_contains(dock._replace_confirm.dialog_text, "changed since this was shown")
+	assert_contains(dock._replace_confirm.dialog_text, "cccc")
+	assert_eq(dock.actions.size(), 1, "asking is not replacing")
+	dock._replace_confirm.dialog_text = ""
+	dock.present_lifecycle_snapshot(other)
+	assert_eq(dock._replace_confirm.dialog_text, "", "asked once per approval")
+	dock.free()
+
+
+func test_a_confirmed_replacement_that_succeeds_asks_nothing_more() -> void:
+	var dock := _ReplaceRecordingDock.new()
+	dock.present_lifecycle_snapshot({
+		"state": McpServerState.INCOMPATIBLE, "conflict_port": 8310,
+		"conflict_version": "4.1.0", "conflict_instance_id": "aaaa",
+	})
+	dock._on_restart_stale_server()
+	dock._on_replace_confirm_action(&"replace")
+	dock._replace_confirm.dialog_text = ""
+	dock.present_lifecycle_snapshot({"state": McpServerState.READY})
+	assert_eq(dock._replace_confirm.dialog_text, "")
+	assert_eq(dock._replace_awaiting_target, "")
+	dock.free()
+
+
 func test_replace_wording_says_when_the_blocking_server_is_this_editors() -> void:
 	var foreign := McpDockScript.replace_confirm_text({"conflict_version": "4.1.0"}, "4.5.3", 8000)
 	assert_contains(foreign, "This editor did not start it.")

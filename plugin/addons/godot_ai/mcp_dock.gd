@@ -131,6 +131,9 @@ var _replace_confirm_note := ""
 ## The server the user chose to replace, handed to the lifecycle with the
 ## intent so it can refuse a different one that took the port meanwhile.
 var _confirmed_replacement := {}
+## Identity of the server a confirmed replacement named, until the next
+## settled lifecycle snapshot; a different server there reopens the dialog.
+var _replace_awaiting_target := ""
 var _port_picker_requested := false
 var _update_candidate_version := ""
 var _repair_toggle: CheckButton
@@ -288,6 +291,26 @@ func present_transport_snapshot(snapshot: Dictionary) -> void:
 
 func present_lifecycle_snapshot(snapshot: Dictionary) -> void:
 	_lifecycle_snapshot = snapshot.duplicate(true)
+	_follow_confirmed_replacement()
+
+
+## After a confirmed replacement, a snapshot that settles on a different
+## incompatible server means another one took the port first: the lifecycle
+## refused to stop it, so ask about that one.
+func _follow_confirmed_replacement() -> void:
+	if _replace_awaiting_target.is_empty():
+		return
+	var state := int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED))
+	if state in [ServerStateScript.SPAWNING, ServerStateScript.STOPPING, ServerStateScript.UNINITIALIZED]:
+		return
+	var awaited := _replace_awaiting_target
+	_replace_awaiting_target = ""
+	if state != ServerStateScript.INCOMPATIBLE:
+		return
+	if _replace_target_identity(_lifecycle_snapshot) == awaited:
+		return
+	_replace_confirm_note = "The server on this port changed since this was shown."
+	_present_replace_confirm()
 
 
 func present_live_server_probe_result(result: Dictionary) -> void:
@@ -1572,6 +1595,7 @@ func _on_replace_confirm_action(action: StringName) -> void:
 		"version": str(_lifecycle_snapshot.get("conflict_version", "")),
 		"port": int(_lifecycle_snapshot.get("conflict_port", 0)),
 	}
+	_replace_awaiting_target = _replace_confirm_target
 	_begin_stale_server_restart()
 
 
