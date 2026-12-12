@@ -326,7 +326,7 @@ Calls take the form:
 | `camera_manage` | `create`, `configure`, `set_limits_2d`, `set_damping_2d`, `follow_2d`, `get`, `list`, `check_framing`, `apply_preset` |
 | `signal_manage` | `list`, `connect`, `disconnect` |
 | `input_map_manage` | `list`, `add_action`, `ensure_action`, `remove_action`, `bind_event`, `ensure_binding` |
-| `game_manage` | `get_scene_tree`, `get_node_info`, `get_ui_elements`, `suspend`, `resume`, `next_frame`, `debug_status`, `input_key`, `type_text`, `input_mouse`, `input_gamepad`, `input_action`, `input_sequence`, `input_state` |
+| `game_manage` | `get_scene_tree`, `get_node_info`, `get_ui_elements`, `suspend`, `resume`, `next_frame`, `debug_status`, `input_key`, `type_text`, `input_mouse`, `input_gamepad`, `input_action`, `input_sequence`, `input_state`, `profiler_start`, `profiler_stop`, `profiler_status`, `profiler_get` |
 | `autoload_manage` | `list`, `add`, `remove` |
 | `filesystem_manage` | `read_text`, `write_text`, `import_get`, `import_set`, `reimport`, `scan`, `search`, `move`, `rename`, `remove` |
 | `theme_manage` | `create`, `set_color`, `set_constant`, `set_font_size`, `set_stylebox_flat`, `set_stylebox_texture`, `set_font`, `set_icon`, `stylebox_override`, `apply` |
@@ -656,6 +656,103 @@ and release for `A`–`Z`, while non-ASCII characters use `KEY_NONE` with
 The reply reports `sent`, `text`, `characters_typed`, `events_sent`,
 `submitted`, and `focus_owner` (the runtime path of the focused `Control`, or
 `""` if none).
+
+`game_manage(op="profiler_start"|"profiler_stop"|"profiler_status"|"profiler_get")`
+captures what the editor's **Profiler**, **Visual Profiler** and **Monitors**
+panels show for the running game, so an agent can profile without anyone
+reading the panels. `editor_manage(op="monitors_get")` reads the editor
+process's own monitors instead. The profiler works on any game attached to this
+editor's debugger: one started with `project_run`, or one launched outside the
+editor with `--remote-debug` while Debug > Keep Debug Server Open is on.
+
+`profiler_start` switches on the game's built-in profilers through
+`EditorDebuggerSession.toggle_profiler` (the same messages the panels' Start
+buttons send) and records their frames: `profilers` picks any of `"scripts"`
+(per-function self/total time and calls, plus frame, process, physics and
+script time), `"visual"` (CPU and GPU time per render pass) and `"monitors"`
+(the Performance monitors the game sends about once a second: FPS, memory,
+object, draw-call and primitive counts). `max_functions` (16..512, default 128)
+is how many of each frame's slowest script functions, by total time, the game
+reports, as in the editor's own setting; `include_native=true` also profiles
+native calls. Calling it again restarts the capture; a few frames the game
+sent before the restart can still land in the new one. The handler listens to the
+debugger only while a capture runs.
+
+`profiler_get` aggregates the capture, during or after it:
+
+- `frame_times`: `frame_ms`, `process_ms`, `physics_ms` and `script_ms`, each
+  with `count`, `avg`, `min`, `p50`, `p90`, `p99` and `max`. `script_ms` is the
+  sum of self time over each frame's reported functions only, so it reads low
+  when a frame runs more distinct functions than `max_functions`.
+- `frame_cap`: the project's `max_fps` and vsync mode, the screen refresh rate
+  and `cap_ms`, the refresh interval when vsync is on (enabled or adaptive).
+  `capped=true` means the median frame sat at that interval, so frame time
+  measures the vsync wait rather than the game's cost. `max_fps` is reported
+  but never counts as capped: Godot adds its delay after timing the frame, so
+  frame time stays the game's own cost under it. These are the editor's view
+  (project settings and the editor's screen), so they can differ for a game
+  that changes them at runtime or runs on another display or machine.
+- `functions`: the `top_n` (1..200) script functions sorted by `sort_by`
+  (`"self"`, `"total"` or `"calls"`), with script path and line, totals,
+  per-frame averages (a frame the function did not run in counts as zero) and
+  `self_ms_median` / `total_ms_median` over the frames it ran in (estimated
+  from a uniform sample of up to 256 of them).
+- `servers`: average ms per frame for each physics, audio or navigation server
+  step.
+- `visual`: render `cpu_ms`/`gpu_ms` stats and the 200 most expensive passes
+  and categories (`areas_total` counts all), keyed by the Visual Profiler's
+  tree path; `leaf=true` marks a pass, `leaf=false` a category that sums the
+  passes under it plus the interval from its opening mark, as the Visual
+  Profiler panel does. A tick that drew nothing new repeats the last render's
+  frame number and is counted once.
+- `monitors`: the built-in `Performance` monitors, each with `avg`, `min`,
+  percentiles, `max` and `last`, in the raw units `Performance` reports
+  (seconds, bytes, counts).
+- `custom_monitors`: the game's custom monitors, kept apart from the built-in
+  names (a custom ID may repeat one). They are labelled with the names the game
+  helper reports at `profiler_start`; a game without the helper reports them as
+  `custom_0`, `custom_1`, ... A game that adds or removes custom monitors while
+  `profiler_start` waits for those names can get labels from the other set.
+
+Functions, server steps and render passes are summed as frames arrive and
+cover the whole capture. `last_frames=N` limits the time stats and per-frame
+rows to the newest N frames of each stream (script and render), so when the
+two streams' frame numbers are offset, `per_frame` can return up to 2N rows.
+`per_frame=true` adds one timing row per frame
+number, ascending, a page at a time: `per_frame_offset` and `per_frame_limit`
+(default 500, at most 2000) pick the page, and `per_frame_page` reports
+`total` and `next_offset` (`null` on the last page). Pages are stable once the
+capture is stopped; while it runs, new frames move a `last_frames` window
+between calls. Script times carry the process frame number and render times
+the RenderingServer's profile frame number, which advances only when a frame
+is drawn. They are separate counters, so a row may hold only script times or
+only render times. The counters drift apart whenever the game skips
+a draw (low-processor mode, a hidden window), so a row's script and render
+times share a number but not necessarily a frame; compare them across rows,
+not within one. Capture-wide stats are unaffected. A frame that reports more
+script time than its frame time multiplied by the CPU's thread count is
+impossible (worker threads can legitimately add up to more than one frame) and
+is dropped from every aggregate; `dropped_frames` counts them. A capture keeps
+at most 36000 frames per stream and 3600 monitor samples; reaching either cap
+ends the capture and switches the profilers off, with `truncated=true`. The
+capture also ends by itself with `game_exited=true` when the game closes.
+
+`profiler_stop` switches the game-side profilers off; the capture stays
+readable. With no capture of its own it still switches off profilers that an
+earlier capture of the plugin left on (for example across a plugin reload,
+which re-adopts the running game), and reports
+`untracked_profilers_stopped=true`; profilers started from the editor's own
+panels are left alone. Disabling or reloading the plugin switches off a running
+capture.
+
+Typical use: `project_run`, `profiler_start`, wait or drive input for a few
+seconds, `profiler_stop`, then `profiler_get(top_n=20)`.
+
+Limits: GPU pass times come from the renderer's timestamp queries and stay at
+zero where the rendering driver has none. Profiling a game is not free: the
+script profiler adds per-call overhead to the numbers it reports. If the
+editor's own Profiler or Visual Profiler panel is recording, stopping the
+capture also stops the game-side profiler behind that panel.
 
 Every rolled-up tool also accepts an optional top-level `session_id` for
 per-call multi-editor routing (sibling of `op` and `params`, *not* nested

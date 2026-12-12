@@ -962,6 +962,11 @@ func _capture(message: String, data: Array, session_id: int) -> bool:
 		"mcp:game_command_error":
 			_on_game_command_error(data)
 			return true
+		"mcp:monitor_names_response":
+			## Read by the profiler handler from ScriptEditorDebugger.debug_data,
+			## which sees every message before it is routed here. Claimed so
+			## the editor does not warn about an unknown message.
+			return true
 	return false
 
 
@@ -1101,6 +1106,11 @@ func _accepts_from_session(message: String, data: Array, session_id: int) -> boo
 		if pending is Dictionary and int(pending.get("session_id", -1)) >= 0:
 			return int(pending.session_id) == session_id
 	return not _is_foreign_session(session_id)
+
+
+## Debugger session id of the bound game, or -1 when none is bound (#1318).
+func bound_game_session_id() -> int:
+	return _game_session_id
 
 
 ## True when a game is bound and `session_id` is some other debugger session.

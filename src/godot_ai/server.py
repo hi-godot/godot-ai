@@ -326,7 +326,8 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
         "game",
         "  game_manage      get_scene_tree, get_node_info, get_ui_elements,\n"
         "                   input_key, type_text, input_mouse, input_gamepad,\n"
-        "                   input_action, input_state\n",
+        "                   input_action, input_state, profiler_start,\n"
+        "                   profiler_stop, profiler_get\n",
     ),
     ("autoload", "  autoload_manage  list, add, remove\n"),
     (

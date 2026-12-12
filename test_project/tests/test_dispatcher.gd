@@ -637,6 +637,17 @@ func test_clear_quiesces_lazy_handlers_before_release() -> void:
 	var result := d.clear()
 	assert_true(bool(result.get("ok", false)))
 	assert_eq(instance.teardown_calls, 1, "clear must invoke the worker-drain lifecycle hook")
+	assert_eq(instance.on_teardown_calls, 1, "clear must give the handler its release hook")
+	assert_true(d._lazy_handler_cache.is_empty())
+
+
+func test_release_runs_each_handler_teardown_hook_once() -> void:
+	var d := _make_lazy_dispatcher()
+	d.dispatch_direct("lazy_echo", {"value": 1})
+	var instance = d._lazy_handler_cache.get("fixture")
+	d.release_after_teardown()
+	assert_eq(instance.on_teardown_calls, 1,
+		"ordinary teardown must let a handler switch off what it started (#1234)")
 	assert_true(d._lazy_handler_cache.is_empty())
 
 
@@ -802,7 +813,7 @@ func test_live_dispatcher_materializes_every_lazy_command() -> void:
 		skip("live dispatcher not exposed in ctx (old test_handler fixture)")
 		return
 	var specs: Dictionary = _live_dispatcher._lazy_handler_specs
-	assert_eq(specs.size(), 36, "every plugin handler should be declared lazily")
+	assert_eq(specs.size(), 37, "every plugin handler should be declared lazily")
 	var commands: Array = _live_dispatcher._lazy_commands.keys()
 	assert_true(commands.size() > 100,
 		"expected the full plugin command surface registered lazily, got %d" % commands.size())

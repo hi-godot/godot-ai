@@ -143,6 +143,14 @@ func clear() -> Dictionary:
 ## every editor exit. Hot-update callers must still use clear(), which refuses
 ## to release anything until every materialized handler proves quiescence.
 func release_after_teardown() -> void:
+	## A handler that switched something on outside the editor (the profiler
+	## turns on the game's profilers) gets one call to switch it off and drop
+	## its signal connections before it is released, on editor exit, plugin
+	## disable and hot-update reload alike.
+	for handler_key in _lazy_handler_cache:
+		var instance: Variant = _lazy_handler_cache[handler_key]
+		if is_instance_valid(instance) and instance.has_method("on_teardown"):
+			instance.call("on_teardown")
 	_handlers.clear()
 	## Release lazily-constructed handler instances (and the ctor args that
 	## reference plugin-lifetime objects) at the same teardown point where
