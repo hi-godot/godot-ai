@@ -331,7 +331,7 @@ Calls take the form:
 | `filesystem_manage` | `read_text`, `write_text`, `import_get`, `import_set`, `reimport`, `scan`, `search`, `move`, `rename`, `remove` |
 | `theme_manage` | `create`, `set_color`, `set_constant`, `set_font_size`, `set_stylebox_flat`, `set_stylebox_texture`, `set_font`, `set_icon`, `stylebox_override`, `apply` |
 | `ui_manage` | `set_anchor_preset`, `set_text`, `set_richtext`, `build_layout`, `draw_recipe` |
-| `resource_manage` | `search`, `load`, `inspect`, `mesh_surface_formats`, `assign`, `get_info`, `create`, `set_properties`, `sprite_frames_create`, `multimesh_set_instances`, `curve_set_points`, `environment_create`, `physics_shape_autofit`, `physics_shape_generate`, `gradient_texture_create`, `noise_texture_create` |
+| `resource_manage` | `meshy_generate`, `meshy_status`, `search`, `load`, `inspect`, `mesh_surface_formats`, `assign`, `get_info`, `create`, `set_properties`, `sprite_frames_create`, `multimesh_set_instances`, `curve_set_points`, `environment_create`, `physics_shape_autofit`, `physics_shape_generate`, `gradient_texture_create`, `noise_texture_create` |
 | `api_manage` | `get_class` |
 | `client_manage` | `status`, `configure`, `remove` |
 | `tilemap_manage` | `tilemap_set_cell`, `tilemap_set_cells_rect`, `tilemap_clear`, `tilemap_get_cells` |
@@ -697,6 +697,24 @@ don't, and the only path that supports `session_id` pinning.
 preloaded GDScript dependencies can remain stale after edits in the same
 editor. Restart the editor before validating dependency changes; see the
 [freshness contract](tool-surface.md#test-run-freshness-after-dependency-edits).
+
+### Generate a 3D mesh from text with Meshy
+
+Set `MESHY_API_KEY` in the environment of the **Godot AI server process** before
+starting it, not in an MCP argument or a project file. No editor connection is
+needed to generate or check a task. The prompt is sent to Meshy and generation
+uses credits from the supplied key, so confirm both with the user first.
+
+1. Call `resource_manage(op="meshy_generate", params={"prompt":"a stylized stone lantern"})`.
+   This submits an untextured GLB via Meshy's one-call Text to 3D API with its
+   `latest` geometry model and returns a `task_id`.
+2. Call `resource_manage(op="meshy_status", params={"task_id":"<task_id>"})`
+   periodically while the task is `PENDING` or `IN_PROGRESS`. Do not submit a
+   new generation to check progress.
+3. On `SUCCEEDED`, download the returned `glb_url` into your Godot project as
+   a `.glb` file. Godot imports it when it scans the project; if needed, use
+   `filesystem_manage(op="scan")` with the editor connected. These Meshy ops do
+   not write files or import assets themselves.
 
 ### Create resources with nested values
 

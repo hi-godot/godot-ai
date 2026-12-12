@@ -11,6 +11,7 @@ from fastmcp import FastMCP
 
 from godot_ai.handlers import curve as curve_handlers
 from godot_ai.handlers import environment as environment_handlers
+from godot_ai.handlers import meshy as meshy_handlers
 from godot_ai.handlers import physics_shape as physics_shape_handlers
 from godot_ai.handlers import resource as resource_handlers
 from godot_ai.handlers import texture as texture_handlers
@@ -22,6 +23,13 @@ generic Resource subclasses plus specialized authoring (Curve, Environment,
 physics shapes, gradient/noise textures).
 
 Ops:
+  • meshy_generate(prompt)
+        Start a paid Meshy text-to-3D task for an untextured GLB, using latest.
+        Send only the approved prompt to Meshy; get user approval before spending
+        credits. Requires MESHY_API_KEY on the server; returns a task ID.
+  • meshy_status(task_id)
+        Check a Meshy task once; returns status, progress, and a GLB download
+        URL on success. Does not download or write project files.
   • search(type="", path="", offset=0, limit=100)
         Search for resources by type or path. Type matching includes
         subclasses. At least one filter required. Paginated.
@@ -146,6 +154,8 @@ def register_resource_tools(mcp: FastMCP) -> None:
         tool_name="resource_manage",
         description=_DESCRIPTION,
         ops={
+            "meshy_generate": meshy_handlers.meshy_generate,
+            "meshy_status": meshy_handlers.meshy_status,
             "search": resource_handlers.resource_search,
             "load": resource_handlers.resource_load,
             "inspect": resource_handlers.resource_inspect,
@@ -164,6 +174,8 @@ def register_resource_tools(mcp: FastMCP) -> None:
             "noise_texture_create": texture_handlers.noise_texture_create,
         },
         read_resource_forms={
+            "meshy_generate": None,
+            "meshy_status": None,
             ## search/load/get_info take per-call queries or paths; no aggregate
             ## resource fits the URI shape.
             "search": None,
