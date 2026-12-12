@@ -40,7 +40,7 @@ script/ci-godot-tests    # waits for the plugin, opens main.tscn, runs test_run,
 ```
 
 The probe above and every `script/ci-*` runner assume the server is on
-`:8000`, the plugin's default. If the connected editor's `godot_ai/http_port`
+`:8642`, the plugin's default. If the connected editor's `godot_ai/http_port`
 is something else — the editor log names it in its
 `MCP | started server ... --port N` line — point them at it:
 
@@ -60,7 +60,7 @@ Once selected, the runner pins every subsequent non-session-management tool
 call to that session so a later connection cannot change the target.
 
 **With several editors connected, pin the one you mean.** Multiple editors
-sharing port 8000 is a supported setup (see [worktrees](worktrees.md)), so the
+sharing one port is a supported setup (see [worktrees](worktrees.md)), so the
 runners refuse to guess and list the connected sessions. Pick one with
 
 ```bash

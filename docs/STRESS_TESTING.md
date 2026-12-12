@@ -77,7 +77,7 @@ under load and across the disable-to-enable/session-replacement window.
 
 ## Running
 
-The target editor's MCP server must be reachable (default `:8000`). The harness
+The target editor's MCP server must be reachable (default `:8642`). The harness
 authenticates every HTTP connection from the private capability record for the
 target loopback port; a tokenless endpoint is not supported. For a true test of
 a branch's code, point the editor at that branch's worktree and serve that
@@ -92,7 +92,7 @@ first — any `python` on PATH works (opt out with `SS_NO_REEXEC=1`). Host-side
 paths are already platform-agnostic.
 
 ```bash
-# default ≈ 1000 calls, with reload churn, against localhost:8000
+# default ≈ 1000 calls, with reload churn, against localhost:8642
 python script/stormtest.py
 
 # brutal ≈ 9000 calls
@@ -120,10 +120,10 @@ using non-default port overrides).
 
 ```bash
 # any OS — pass the editor's HTTP and WS ports
-python script/serve_worktree.py --port 8000 --ws-port 9500
+python script/serve_worktree.py --port 8642 --ws-port 9500
 
 # convenience wrappers (same launcher underneath)
-script/serve-this-worktree --port 8000 --ws-port 9500        # macOS / Linux
+script/serve-this-worktree --port 8642 --ws-port 9500        # macOS / Linux
 .\script\serve-this-worktree.ps1 --port 18130 --ws-port 19630  # Windows (PowerShell)
 ```
 
@@ -169,7 +169,7 @@ disposable project root with the single token documented in [Safety](#safety):
 python script/stormtest.py \
   --profile steady \
   --seed 41001 \
-  --target editor-a=http://127.0.0.1:8000/mcp \
+  --target editor-a=http://127.0.0.1:8642/mcp \
   --qualification-project editor-a=/absolute/path/to/disposable-project \
   --trace-out /tmp/steady-41001.json
 ```
@@ -264,7 +264,7 @@ quiescence/pending-request/session/process/capability/lock assertions.
 | `SS_CLOSE_TIMEOUT` | 5 | hard cap (s) on client teardown so a dead-server socket can't wedge the loop |
 | `SS_NO_REEXEC` | _(unset)_ | set to skip the auto re-exec into the project `.venv` (run under the current interpreter as-is) |
 | `SS_CALL_TIMEOUT` | 20 | per-call hard cap (s) — shapes every latency number in the report |
-| `SS_URL` | `http://127.0.0.1:8000/mcp` | target MCP endpoint; loopback capability is discovered from its private port record |
+| `SS_URL` | `http://127.0.0.1:8642/mcp` | target MCP endpoint; loopback capability is discovered from its private port record |
 | `SS_REPORT` | `<platform temp dir>/stormtest_report.json` | where to write the JSON snapshot (temp dir via `tempfile.gettempdir()`; `%TEMP%` on Windows) |
 
 Total calls ≈ `WORKERS × WAVES × CALLS` minus the chaos worker's reload waves.
