@@ -258,9 +258,10 @@ them when its window regains focus.
 
 ### C# support
 
-GDScript (`.gd`) is the full contract above. C# (`.cs`) is **text-only**
-(#908): the plugin writes, reads, patches and outlines `.cs` files, but it
-never compiles .NET, so nothing on this surface reports a C# compiler error.
+GDScript (`.gd`) is the full contract above. C# (`.cs`) writes are
+**text-only** (#908): `script_create` / `script_patch` write, read and
+outline `.cs` files without compiling them. Compiler errors come from an
+explicit build, `script_manage(op="build")` (#1251), described below.
 
 - `script_create` and `script_patch` accept `.cs`. The response carries
   `language: "csharp"`, an empty `diagnostics` array with
@@ -269,10 +270,80 @@ never compiles .NET, so nothing on this surface reports a C# compiler error.
   (whether the connected editor build has .NET at all). Overwrites and
   patches report `reloaded: false, reload_reason: "csharp_requires_build"`
   — C# only picks up new source when the assembly is rebuilt.
-- To see compiler errors, use the editor **Build** button and inspect its
-  Build panel, or run `dotnet build` and inspect the terminal output.
-  `logs_read` can surface engine runtime/load errors; it does not capture
-  the .NET build output.
+- To see compiler errors, call `script_manage(op="build")`. It runs
+  `dotnet build` on the project's `.csproj` (named by
+  `dotnet/project/assembly_name`, else the only `.csproj` in the project
+  root) in the Debug configuration the editor uses, without blocking the
+  editor while it runs (on a timeout, killing the build tree takes about a
+  second on the editor's main thread on Windows), and returns `succeeded`, `exit_code`, `duration_ms`,
+  `error_count`, `warning_count`, `diagnostics_status: "checked"` and
+  `diagnostics: [{severity, code, message, path, line, column}]`. `path` is
+  `res://...` for project files, absolute for files outside the project
+  (SDK `.targets`), and empty with an `origin` (`CSC`, `MSBUILD`) for
+  diagnostics not tied to a file. Duplicate MSBuild lines are collapsed;
+  past `max_diagnostics` (default 200) the list keeps errors first and sets
+  `diagnostics_truncated`. A failed build with no parseable diagnostic
+  (restore failure, missing SDK), or whose only errors come from the SDK,
+  NuGet or MSBuild (`NETSDK*`, `NU*`, `MSB*`, e.g. `NETSDK1004`), carries
+  `output_tail` and reports
+  `diagnostics_status: "not_checked"`, since the compiler's verdict is not
+  in the list.
+  - Params: `timeout_sec` (10–900, default 180; the process tree is killed
+    and the result says `timed_out: true`, `diagnostics_status:
+    "not_checked"` even if some errors were printed before the kill, and
+    `termination_confirmed`, true only when Windows `taskkill /T` proved the
+    whole tree gone; POSIX kills the exact PID only. The Roslyn compiler
+    server, `VBCSCompiler`, that an earlier build started is shared across
+    builds and exits on its own after an idle period; it is not part of a
+    later build's tree),
+    `include_warnings` (default true; counts always include warnings),
+    `max_diagnostics` (1–1000), `restore` (default false: the build runs
+    with `--no-restore`; a never-restored project fails with `NETSDK1004`
+    and the result carries `restore_hint`).
+  - **Trust boundary.** `dotnet build` is not a sandboxed compile. MSBuild
+    runs every target the `.csproj` declares, plus any `Directory.Build.props`
+    / `Directory.Build.targets` it finds in the project folder or any parent
+    folder, and those targets can run arbitrary commands. `restore=true`
+    adds a NuGet restore, which downloads packages and runs the build logic
+    they ship. `--no-restore` does not make the build offline: MSBuild still
+    resolves the project SDK (`<Project Sdk="Godot.NET.Sdk/x.y.z">`) through
+    its NuGet SDK resolver, which downloads that SDK package when it is not
+    already in the local NuGet cache. A client that can write files through `filesystem_manage` or
+    `script_create` can write a `.csproj` or `Directory.Build.*` file, so
+    write + build is native code execution on the editor's machine, without
+    running the game. This is not a new privilege class (the same client can
+    already edit scripts the editor runs as `@tool`), but only connect
+    clients you would let run commands on this machine. The command line
+    itself is fixed: only `restore` toggles `--no-restore`; no request
+    string reaches the command line.
+  - The project file is `res://<assembly_name>.csproj` or the only `.csproj`
+    in the project root. An `assembly_name` holding a path separator, `:` or
+    `..` is refused, as is a `.csproj` that is, or sits under, a symlink,
+    junction or reparse point (the rule file reads and writes follow,
+    #1306 / #1307). The `dotnet` host is resolved to an absolute path from
+    `DOTNET_ROOT`, the standard install locations, the `dotnet-install`
+    script defaults or `PATH`;
+    when none exists the op fails with `RESOURCE_NOT_FOUND` instead of
+    launching a bare `dotnet`.
+  - A second request while a build runs joins it and receives the same
+    result (`shared_build: true`) instead of starting a parallel build. It
+    joins only a build of the same project with the same `restore` value;
+    otherwise it is refused (`VALUE_OUT_OF_RANGE`) and can retry once the
+    running build finishes. A joiner whose `timeout_sec` would expire before the running build can
+    finish is refused (`VALUE_OUT_OF_RANGE`, naming the `timeout_sec` that
+    would cover it) rather than left to time out.
+  - It builds only. The editor loads the rebuilt assembly when its window
+    regains focus or after its own Build button (`reload_hint`).
+  - Refusals: a non-.NET editor (`EDITOR_NOT_READY` with
+    `sub_code: EDITOR_UNAVAILABLE`, `retryable: false`), no `.csproj`
+    (`RESOURCE_NOT_FOUND`), several `.csproj` with none matching the
+    assembly name, an unsafe assembly name or a linked `.csproj`
+    (`VALUE_OUT_OF_RANGE`), no .NET SDK or `dotnet` not launchable
+    (`RESOURCE_NOT_FOUND`), and `EDITOR_NOT_READY` while the game is
+    playing (the running game holds the assembly). Must be called as a
+    top-level op, not inside `batch_execute`.
+  - `logs_read` does not capture .NET build output; the editor's own Build
+    panel remains available.
 - On a non-.NET editor build a `.cs` is not a resource: `script_create`
   replies synchronously (no import-settle wait), `cleanup.rm` lists only the
   `.cs` (no `.uid` sidecar), and `script_attach` returns
@@ -288,8 +359,6 @@ never compiles .NET, so nothing on this surface reports a C# compiler error.
 - Any other extension is still rejected; `filesystem_manage(op="write_text")`
   handles arbitrary text files.
 
-A .NET build/diagnostics channel is tracked separately from this text-only
-contract.
 
 ## Domain rollups (`<domain>_manage`)
 
@@ -314,7 +383,7 @@ Calls take the form:
 |------|-----|
 | `scene_manage` | `create`, `instantiate`, `save_as`, `close`, `get_roots` |
 | `node_manage` | `get_children`, `get_groups`, `delete`, `duplicate`, `rename`, `move`, `reparent`, `set_editable_children`, `add_to_group`, `remove_from_group` |
-| `script_manage` | `read`, `detach`, `find_symbols` (`.gd` and `.cs`) |
+| `script_manage` | `read`, `detach`, `find_symbols` (`.gd` and `.cs`), `build` (C# / .NET) |
 | `project_manage` | `stop`, `settings_get`, `settings_set`, `set_main_scene` |
 | `editor_manage` | `state`, `selection_get`, `selection_set`, `viewport_overlays_get`, `monitors_get`, `quit`, `logs_clear`, `game_eval` |
 | `session_manage` | `list` |
