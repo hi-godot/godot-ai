@@ -32,6 +32,16 @@ func test_linux_ss_parser_pins_exact_port_and_deduplicates_pids() -> void:
 	assert_eq(McpPortResolver.parse_linux_ss_pids(dump, 0), [])
 
 
+func test_an_ss_listener_without_a_pid_still_holds_its_port() -> void:
+	## CodeRabbit #1370: `ss` hides the process of a socket this user cannot
+	## inspect; the listener is still there.
+	var dump := "LISTEN 0 2048 127.0.0.1:47999 0.0.0.0:*\n"
+	assert_true(McpPortResolver.parse_linux_ss_pids(dump, 47999).is_empty())
+	assert_true(McpPortResolver.parse_linux_ss_listens(dump, 47999))
+	assert_false(McpPortResolver.parse_linux_ss_listens(dump, 4799))
+	assert_false(McpPortResolver.parse_linux_ss_listens(dump, 0))
+
+
 # ----- live OS smoke (genuinely new coverage) -------------------------
 
 func test_can_bind_local_port_succeeds_on_free_port() -> void:
@@ -788,3 +798,11 @@ func test_snapshot_diagnostics_bound_distinct_ancestor_failures() -> void:
 	assert_eq(diagnostics[0].depth, 0)
 	assert_eq(diagnostics[7].depth, 7)
 	assert_false(JSON.stringify(diagnostics).contains("private-canary"))
+
+
+func test_a_failed_lsof_never_reads_as_a_free_port() -> void:
+	## CodeRabbit #1370: off Windows, only a clean lsof answer says FREE.
+	assert_eq(McpPortResolver.lsof_occupancy(0, "4242"), McpPortResolver.PortOccupancy.OCCUPIED)
+	assert_eq(McpPortResolver.lsof_occupancy(1, ""), McpPortResolver.PortOccupancy.FREE, "exit 1 with nothing printed: no listener")
+	assert_eq(McpPortResolver.lsof_occupancy(1, "lsof: WARNING: can't stat()"), McpPortResolver.PortOccupancy.UNKNOWN, "an error is not an answer")
+	assert_eq(McpPortResolver.lsof_occupancy(127, ""), McpPortResolver.PortOccupancy.UNKNOWN, "lsof missing")

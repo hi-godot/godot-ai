@@ -1268,6 +1268,15 @@ static func _note_unhonoured_scope(client: Client, result: Dictionary) -> Dictio
 ## branch (`resolved_cli.is_empty() and client.has_json_fallback()`) takes the
 ## fallback read anyway. All it bought was a second full `McpCliFinder.find`
 ## sweep per status check, on top of the one that immediately follows.
+## Configure removes a `{scope}` client's entry from every scope before it
+## writes. At a selected scope other than the default, the status read cannot
+## see the user-scope entry that removal deletes, and other projects may use
+## it, so the sweep holds such a stale client for its own row.
+static func cleanup_reaches_unread_scopes(client_id: String) -> bool:
+	var client := McpClientRegistry.get_by_id(client_id)
+	return client != null and _scope_diverges_from_json_fallback(client)
+
+
 static func _scope_diverges_from_json_fallback(client: Client) -> bool:
 	if not CliStrategy.uses_scope_token(client):
 		return false
@@ -1416,6 +1425,45 @@ static func manual_command(id: String) -> String:
 	if not note.is_empty():
 		cmd += "\n\n" + note
 	return cmd
+
+
+## Which server an existing entry reaches, read from its launch values in
+## the forms Godot AI writes: an attach launch's `--port N` (or `--port=N`)
+## and a URL entry's `scheme://host:port/...`. Returns `{"port", "host",
+## "known"}`; `host` is empty for this machine. Any other form is not
+## guessed at: `known` is false.
+static func entry_endpoint(values: PackedStringArray) -> Dictionary:
+	var unknown := {"port": 0, "host": "", "known": false}
+	var port_texts: Array[String] = []
+	for index in values.size():
+		var value := values[index].strip_edges()
+		## The bridge's argparse accepts `--p`, `--po` and `--por` for
+		## `--port`. Godot AI never writes them, so any one is not guessed at.
+		if value.get_slice("=", 0) in ["--p", "--po", "--por"]:
+			return unknown
+		if value == "--port":
+			port_texts.append(values[index + 1].strip_edges() if index + 1 < values.size() else "")
+		elif value.begins_with("--port="):
+			port_texts.append(value.trim_prefix("--port="))
+	if not port_texts.is_empty():
+		## Godot AI writes one `--port`. A repeated option is not ours, and
+		## which one the bridge uses is its parser's business: not guessed.
+		if port_texts.size() > 1 or not port_texts[0].is_valid_int():
+			return unknown
+		return {"port": int(port_texts[0]), "host": "", "known": true}
+	## An attach launch's other URLs (uvx's `--index`) name a package index,
+	## not the server.
+	if values.has("attach"):
+		return unknown
+	var url := RegEx.create_from_string("^https?://(\\[[^\\]]+\\]|[^/:?#@]+):(\\d+)(?:[/?#]|$)")
+	for raw in values:
+		var found := url.search(raw.strip_edges())
+		if found == null:
+			continue
+		var host := found.get_string(1)
+		var local := host.trim_prefix("[").trim_suffix("]").to_lower() in ["127.0.0.1", "localhost", "::1"]
+		return {"port": int(found.get_string(2)), "host": "" if local else host, "known": true}
+	return unknown
 
 
 static func config_path(id: String) -> String:

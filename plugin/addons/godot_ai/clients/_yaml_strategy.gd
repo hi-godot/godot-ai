@@ -146,14 +146,14 @@ static func check_status_details(
 	var round_trips := _entry_round_trips(doc, target)
 	if round_trips and verify_entry(client, entry, server_url, launch):
 		return McpClient.configured_details(_env_overrides(client, entry))
+	var launch_values := McpClient.entry_launch_values(_parsed_values(entry))
 	return {
 		"status": McpClient.Status.CONFIGURED_MISMATCH,
 		"error_msg": "",
 		## Same rule for the owned-mismatch migration: a reformatted entry is
 		## never claimed as ours there; the dock's Configure normalizes it.
-		"owned": round_trips and McpClient.launch_values_mention_godot_ai(
-			McpClient.entry_launch_values(_parsed_values(entry))
-		),
+		"owned": round_trips and McpClient.launch_values_mention_godot_ai(launch_values),
+		"launch_values": launch_values,
 	}
 
 

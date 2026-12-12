@@ -657,3 +657,33 @@ func test_repin_does_not_enroll_unowned_or_bless_external_launch_edits() -> void
 	assert_false(repinned.has("repair_baseline_refreshed"))
 	assert_eq(Ownership.read(_target), before)
 	assert_eq(_repair(_launch(8123)).get("status"), "skipped")
+
+
+func test_repair_leaves_a_client_the_sweep_could_not_place() -> void:
+	## Moving a client away from a server another program runs, or onto this
+	## machine from another one, is the user's call from its row. The skip
+	## must not use up the attempt: once that program stops, repair may
+	## still fix it.
+	var jobs := Jobs.new()
+	jobs._accepting_work = true
+	jobs._repair_allowed = true
+	jobs._action_threads["occupied"] = null
+	var results := {_client.id: {
+		"status": McpClient.Status.CONFIGURED_MISMATCH,
+		"repair_attempt_key": "elsewhere-key",
+		"repair_generation": jobs._repair_generation,
+		"elsewhere_port": 8002,
+	}}
+	jobs._queue_repairs(results)
+	assert_true(jobs._pending_actions.is_empty(), "no repair for a client another program's port serves")
+	assert_false(jobs._repair_attempts.has("elsewhere-key"))
+	results[_client.id].erase("elsewhere_port")
+	results[_client.id]["hold"] = {"reason": "unchecked", "port": 8002}
+	jobs._queue_repairs(results)
+	assert_true(jobs._pending_actions.is_empty(), "a port that could not be checked is not free")
+	results[_client.id].erase("hold")
+	jobs._queue_repairs(results)
+	assert_eq(jobs._pending_actions.size(), 1, "once nothing holds it back, the repair goes ahead")
+	jobs._action_threads.clear()
+	jobs.quiesce()
+	jobs.free()

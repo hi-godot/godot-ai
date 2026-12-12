@@ -74,6 +74,64 @@ static func is_port_in_use(port: int) -> bool:
 	return is_port_in_use_via_scrape(port)
 
 
+## `{port: PortOccupancy}` for several ports from one observation, keeping a
+## failed observation UNKNOWN rather than folding it into free or busy.
+static func ports_occupancy(ports: Array) -> Dictionary:
+	var result := {}
+	var snapshot := {}
+	if OS.get_name() == "Windows":
+		snapshot = windows_listener_snapshot()
+	elif OS.get_name() == "Linux":
+		var linux := LinuxProc.listener_snapshot()
+		if linux.known:
+			snapshot = {"known": true, "listeners": linux.listeners}
+	for raw in ports:
+		var port := int(raw)
+		if result.has(port):
+			continue
+		if OS.get_name() == "Windows":
+			result[port] = windows_port_occupancy(port, snapshot)
+		elif bool(snapshot.get("known", false)):
+			result[port] = PortOccupancy.OCCUPIED if (snapshot["listeners"] as Dictionary).has(port) else PortOccupancy.FREE
+		else:
+			## The Linux snapshot above already failed; do not re-read it per port.
+			result[port] = scrape_occupancy(port, OS.get_name() == "Linux")
+	return result
+
+
+## One port's occupancy off Windows, where only a clean answer is FREE: `lsof`
+## exiting 1 with nothing printed, or `ss` listing no listener. A tool that is
+## missing or fails says nothing, so the port is UNKNOWN unless it cannot be
+## bound (then it is OCCUPIED).
+static func scrape_occupancy(port: int, linux_snapshot_failed := false) -> PortOccupancy:
+	if OS.get_name() == "Linux" and not linux_snapshot_failed:
+		var linux := LinuxProc.listener_snapshot()
+		if linux.known:
+			return PortOccupancy.OCCUPIED if linux.listeners.has(port) else PortOccupancy.FREE
+	var output: Array = []
+	var code := OS.execute("lsof", ["-ti:%d" % port, "-sTCP:LISTEN"], output, true)
+	var text := str(output[0]).strip_edges() if not output.is_empty() else ""
+	var answer := lsof_occupancy(code, text)
+	if answer != PortOccupancy.UNKNOWN:
+		return answer
+	if OS.get_name() == "Linux":
+		output.clear()
+		if OS.execute("ss", ["-H", "-ltnp"], output, true) == 0:
+			var listing := str(output[0]) if not output.is_empty() else ""
+			return PortOccupancy.OCCUPIED if parse_linux_ss_listens(listing, port) else PortOccupancy.FREE
+	return PortOccupancy.UNKNOWN if can_bind_local_port(port) else PortOccupancy.OCCUPIED
+
+
+## `lsof -t` prints PIDs on success and exits 1 with no output when nothing
+## matches; any other result (not installed, an error on stderr) is UNKNOWN.
+static func lsof_occupancy(exit_code: int, text: String) -> PortOccupancy:
+	if exit_code == 0 and not text.is_empty():
+		return PortOccupancy.OCCUPIED
+	if exit_code == 1 and text.is_empty():
+		return PortOccupancy.FREE
+	return PortOccupancy.UNKNOWN
+
+
 ## `trace` mirrors `find_all_pids_on_port`'s hook: one call per OS
 ## invocation with the counter name of the scraper that actually ran, so
 ## a wrapping caller's startup trace sees a genuine PowerShell fallback
@@ -99,7 +157,7 @@ static func is_port_in_use_via_scrape(port: int, trace: Callable = Callable()) -
 	output.clear()
 	return (
 		OS.execute("ss", ["-H", "-ltnp"], output, true) == 0
-		and not parse_linux_ss_pids(str(output[0]) if not output.is_empty() else "", port).is_empty()
+		and parse_linux_ss_listens(str(output[0]) if not output.is_empty() else "", port)
 	)
 
 
@@ -398,6 +456,19 @@ static func parse_linux_ss_pids(raw: String, port: int) -> Array[int]:
 			if pid > 0 and not result.has(pid):
 				result.append(pid)
 	return result
+
+
+## True when any `ss -H -ltn[p]` row listens on exactly `port`. `ss` omits the
+## process for a socket this user cannot inspect, so a listener is read from
+## its local endpoint, never from a `pid=` field.
+static func parse_linux_ss_listens(raw: String, port: int) -> bool:
+	if port < 1 or port > 65535:
+		return false
+	for line in raw.split("\n", false):
+		var fields := line.split(" ", false)
+		if fields.size() >= 4 and str(fields[3]).ends_with(":%d" % port):
+			return true
+	return false
 
 
 static func parse_pid_lines(raw: String) -> Array[int]:
