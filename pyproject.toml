@@ -36,8 +36,8 @@ dependencies = [
     # boundaries float underneath it, so every behavior-defining distribution
     # is exact and checked again at process startup. Dependency upgrades are a
     # reviewed release change, not a resolver-time event.
-    "fastmcp==4.2.6",
-    "fastmcp-slim==4.2.6",
+    "fastmcp==4.2.7",
+    "fastmcp-slim==4.2.7",
     # attach/proxy.py uses AnyIO's stream exceptions directly. Keep that
     # contract explicit instead of inheriting FastMCP's transitive choice.
     "anyio==4.16.0",
@@ -48,8 +48,8 @@ dependencies = [
     # Status and startup probes still use HTTPX; the MCP attach boundary uses HTTPX2.
     "httpx==0.29.0",
     "sniffio==1.3.1",
-    "httpx2==2.16.2",
-    "httpcore2==2.16.2",
+    "httpx2==2.18.0",
+    "httpcore2==2.18.0",
     # asgi.py imports these directly; declare them instead of relying on
     # them arriving transitively through fastmcp (audit backlog).
     "uvicorn==0.55.0",
