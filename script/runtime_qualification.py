@@ -34,7 +34,6 @@ from script import release_support as support  # noqa: E402
 from script.qualification_https import ORIGIN, private_release_origin  # noqa: E402
 from script.qualification_index import retained_index  # noqa: E402
 
-HTTP_PORT = 8000
 WS_PORT = 9500
 TIMEOUT_SECONDS = 360
 MANIFEST_NAME = "release/godot-ai-v4-plugin.manifest.json"
@@ -55,6 +54,11 @@ BRIDGE_ATTACH_TIMEOUT_SECONDS = 180.0
 BRIDGE_CALL_TIMEOUT_SECONDS = 60.0
 ## A stop must finish one 1 s poll slice plus the close's own process waits.
 BRIDGE_STOP_TIMEOUT_SECONDS = 50.0
+
+
+def _http_port(start_version: str) -> int:
+    """The first editor saves its default port and keeps it across the upgrade."""
+    return 8642 if support.version_tuple(start_version) >= (4, 6, 0) else 8000
 
 
 def current_python_version() -> str:
@@ -338,8 +342,8 @@ def _require_row_python(environment: dict[str, str], project: Path) -> None:
     )
 
 
-def _write_client_pin(codex: Path, uvx: str, version: str, cutoff: str | None) -> None:
-    args = [
+def _attach_args(version: str, cutoff: str | None) -> list[str]:
+    return [
         *(dependency_cutoff.uv_args(cutoff) if cutoff is not None else []),
         "--link-mode",
         "copy",
@@ -348,11 +352,14 @@ def _write_client_pin(codex: Path, uvx: str, version: str, cutoff: str | None) -
         "godot-ai",
         "attach",
         "--port",
-        str(HTTP_PORT),
+        str(_http_port(version)),
         "--ws-port",
         str(WS_PORT),
     ]
-    encoded = ", ".join(json.dumps(value) for value in args)
+
+
+def _write_client_pin(codex: Path, uvx: str, version: str, cutoff: str | None) -> None:
+    encoded = ", ".join(json.dumps(value) for value in _attach_args(version, cutoff))
     (codex / "config.toml").write_text(
         '[mcp_servers."godot-ai"]\n'
         f"command = {json.dumps(uvx)}\n"
@@ -421,6 +428,7 @@ func _configure(node: Node) -> void:
     (project / "_qualification_driver.gd").write_text(
         _DRIVER.replace("@VERSION_A@", version_a)
         .replace("@VERSION_B@", version_b)
+        .replace("@HTTP_PORT@", str(_http_port(version_a)))
         .replace("@BRIDGE_ATTACHED@", BRIDGE_ATTACHED_FILE)
         .replace("@BRIDGE_SERVED_B@", BRIDGE_SERVED_B_FILE),
         encoding="utf-8",
@@ -432,6 +440,7 @@ extends Node
 
 const VERSION_A := "@VERSION_A@"
 const VERSION_B := "@VERSION_B@"
+const HTTP_PORT := @HTTP_PORT@
 const DEADLINE_MS := 300000
 ## The update restarts the editor; the restarted driver resumes from here.
 const PROGRESS_PATH := "res://runtime-progress.json"
@@ -538,7 +547,7 @@ func _status() -> Dictionary:
     if capability.is_empty():
         return {}
     var client := HTTPClient.new()
-    if client.connect_to_host("127.0.0.1", 8000) != OK:
+    if client.connect_to_host("127.0.0.1", HTTP_PORT) != OK:
         return {}
     var end := Time.get_ticks_msec() + 2000
     while client.get_status() in [HTTPClient.STATUS_CONNECTING, HTTPClient.STATUS_RESOLVING]:
@@ -577,7 +586,7 @@ func _capability() -> Dictionary:
     var directory := OS.get_environment("GODOT_AI_CAPABILITY_DIR")
     if OS.get_name() == "Windows":
         directory = OS.get_environment("LOCALAPPDATA").path_join("godot-ai/capabilities")
-    var path := directory.path_join("http-8000.json")
+    var path := directory.path_join("http-%d.json" % HTTP_PORT)
     if not FileAccess.file_exists(path):
         return {}
     var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
@@ -660,7 +669,7 @@ class AttachedBridge:
 
     def _attach_and_follow(self) -> None:
         deadline = time.monotonic() + BRIDGE_ATTACH_TIMEOUT_SECONDS
-        record = self.capability_dir / f"http-{HTTP_PORT}.json"
+        record = self.capability_dir / f"http-{_http_port(self.version_a)}.json"
         while not record.is_file():
             if self._stop.is_set() or time.monotonic() > deadline:
                 raise RuntimeError("candidate A never published its capability record")
@@ -799,21 +808,7 @@ class AttachedBridge:
 
 def _bridge_command(uvx: str, version: str, cutoff: str | None) -> list[str]:
     """The exact launch a client entry written for ``version`` performs."""
-    return [
-        uvx,
-        *(dependency_cutoff.uv_args(cutoff) if cutoff is not None else []),
-        "--link-mode",
-        "copy",
-        "--from",
-        f"godot-ai=={version}",
-        "godot-ai",
-        "attach",
-        "--port",
-        str(HTTP_PORT),
-        "--ws-port",
-        str(WS_PORT),
-        "--disable-telemetry",
-    ]
+    return [uvx, *_attach_args(version, cutoff), "--disable-telemetry"]
 
 
 def _manifest_tree(candidate: Path) -> dict[str, dict[str, Any]]:
@@ -1075,7 +1070,8 @@ def exact_a_to_b(
     engine_identity = engine.verify_executable(Path(executable), godot_version)
     executable = engine_identity["path"]
     actual_godot_version = _validate_godot_version(str(executable), godot_version)
-    support.require(_free_port(HTTP_PORT) and _free_port(WS_PORT), "qualification ports are busy")
+    http_port = _http_port(records["a"]["version"])
+    support.require(_free_port(http_port) and _free_port(WS_PORT), "qualification ports are busy")
     output.mkdir(parents=True)
     # A backend that has just been stopped can still hold its capability lock
     # for a moment; the row waits for that release and removes every private
@@ -1210,7 +1206,7 @@ def exact_a_to_b(
                     ],
                     "update did not download exactly B's canonical signed triple",
                 )
-            released = _wait_for_ports_free(HTTP_PORT, WS_PORT, timeout=EDITOR_EXIT_TIMEOUT_SECONDS)
+            released = _wait_for_ports_free(http_port, WS_PORT, timeout=EDITOR_EXIT_TIMEOUT_SECONDS)
             print(f"backend released its ports {released:.1f}s after the editor's result")
             capability_dir = _capability_directory(environment)
             _wait_for_capability_release(capability_dir)
