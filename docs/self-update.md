@@ -154,6 +154,13 @@ exact process identity and ownership authority. An unsigned status response or
 an occupied port grants no permission to terminate its owner. Ordinary starts
 and post-update probes allow an occupied listener up to three seconds to answer.
 
+When two editors share a server, updating one can leave the other running
+the previous version. If the updated editor verifies that a different
+plugin instance serves the old version on both saved ports, it starts on a
+free pair for this session. This leaves the saved ports and client settings
+alone. Choose **Clients & Tools → Use With This Editor** to switch an AI app.
+The client list shows manual setup instructions for apps such as Zed.
+
 A verified pre-v4 to v4 crossing selects a distinct free loopback HTTP/WS pair
 before capability paths, launch context, or client migration are fixed. The
 atomic `godot_ai/v4_endpoint_ports` override is reused by later updated editors;

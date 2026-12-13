@@ -82,8 +82,15 @@ const _WINDOWS_STDIO_BOOTSTRAP := (
 )
 
 
+## A peer kept the saved ports across an update. This override belongs to
+## the running editor only. Never publish it to shared EditorSettings.
+static var session_ports: Dictionary = {}
+
+
 ## Active HTTP port: user override (if in range) or `DEFAULT_HTTP_PORT`.
 static func http_port() -> int:
+	if not session_ports.is_empty():
+		return int(session_ports.http_port)
 	var override := v4_endpoint_ports_status()
 	if bool(override.present):
 		return int(override.get("http_port", 0))
@@ -92,6 +99,8 @@ static func http_port() -> int:
 
 ## Active WebSocket port: user override (if in range) or `DEFAULT_WS_PORT`.
 static func ws_port() -> int:
+	if not session_ports.is_empty():
+		return int(session_ports.ws_port)
 	var override := v4_endpoint_ports_status()
 	if bool(override.present):
 		return int(override.get("ws_port", 0))
@@ -507,6 +516,8 @@ static func apply_endpoint_settings(changes: Dictionary) -> Dictionary:
 		return {"ok": false, "error": "EditorSettings is unavailable"}
 	for key in normalized:
 		es.set_setting(key, normalized[key])
+	if ports_changed:
+		session_ports = {}
 	return {"ok": true, "changes": normalized.duplicate(true)}
 
 

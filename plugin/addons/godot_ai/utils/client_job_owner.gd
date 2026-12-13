@@ -327,6 +327,7 @@ func begin_post_update_repin(
 	if context.is_empty():
 		return {"ok": false, "error": "Post-update launch context is unavailable."}
 	context["previous_dependency_policy"] = previous_dependency_policy.duplicate(true)
+	context["temporary_ports"] = not ClientConfigurator.session_ports.is_empty()
 	_set_post_update_cancelled(false)
 	_post_update_generation += 1
 	_post_update_thread = Thread.new()
@@ -412,7 +413,7 @@ func _run_post_update_repin(
 			if not bool(details.get("owned", false)):
 				foreign_ids.append(client_id)
 				continue
-		elif not ClientConfigurator.entry_drift_is_version_pin_only(
+		elif bool(context.get("temporary_ports", false)) or not ClientConfigurator.entry_drift_is_version_pin_only(
 			client_id, from_version, context
 		):
 			## #890's write restriction stands: an entry that is not provably
@@ -422,7 +423,11 @@ func _run_post_update_repin(
 			## the dock's Configure, and startup continues.
 			deferred.append({
 				"id": client_id,
-				"reason": "its godot-ai entry differs from what Configure wrote before the update",
+				"reason": (
+					"this editor is using temporary ports" if bool(context.get("temporary_ports", false))
+					else "its godot-ai entry differs from what Configure wrote before the update"
+				),
+				"preserved": bool(context.get("temporary_ports", false)),
 			})
 			continue
 		var configured := ClientConfigurator.configure(client_id, server_url, context, false)

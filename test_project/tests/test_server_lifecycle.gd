@@ -775,6 +775,23 @@ func test_capability_pair_is_distinct_and_valid_for_managed_bootstrap() -> void:
 	assert_eq(str(pair.websocket), str(pair.websocket).to_lower())
 
 
+func test_update_peer_needs_matching_authenticated_plugin_server() -> void:
+	var record := {"instance_nonce": INSTANCE}
+	var live := Lifecycle.project_status_payload({
+		"name": "godot-ai", "server_version": VERSION, "instance_id": INSTANCE,
+		"owner_type": "plugin", "ws_port": 9500, "editor_project": "Logo",
+	})
+	assert_true(Lifecycle.is_update_peer(live, record, 9500, VERSION))
+	assert_eq(live.editor_project, "Logo")
+	assert_false(Lifecycle.project_status_payload({"editor_project": "/home/user/Logo"}).has("editor_project"))
+	assert_false(Lifecycle.is_update_peer(live, {}, 9500, VERSION))
+	assert_false(Lifecycle.is_update_peer(live, record, 9501, VERSION))
+	assert_false(Lifecycle.is_update_peer(live, record, 9500, "4.1.0"))
+	for patch in [{"reachable": false}, {"instance_id": "wrong"}, {"name": "other"},
+			{"owner_type": "attach"}, {"owner_type": "external"}, {"owner_type": ""}]:
+		assert_false(Lifecycle.is_update_peer(live.merged(patch, true), record, 9500, VERSION))
+
+
 func test_status_projection_keeps_instance_and_whitelisted_values() -> void:
 	var projected := Lifecycle.project_status_payload({
 		"name": "godot-ai",

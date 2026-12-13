@@ -101,6 +101,7 @@ var _log_height := 0
 var _body_scroll: ScrollContainer
 var _body: VBoxContainer
 var _client_grid: VBoxContainer
+var _client_tabs: TabContainer
 var _client_empty_cta_btn: Button
 var _clients_summary_label: Label
 var _clients_window: Window
@@ -201,8 +202,6 @@ var _client_rows: Dictionary = {}
 var _drift_banner: VBoxContainer
 var _drift_label: Label
 var _drift_btn: Button
-## Clients set up for another running editor: a neutral line, not a warning.
-var _elsewhere_label: Label
 ## Why the drift banner's Reconfigure left some clients alone.
 var _reconfigure_skip_notice: AcceptDialog
 ## Set when the user clicks "How to install uv"; consumed by the next
@@ -306,6 +305,9 @@ const STARTUP_GRACE_MSEC := 60 * 1000
 # installation remain root-owned and arrive here as copied presentation state.
 var _update_banner: VBoxContainer
 var _update_label: Label
+var _update_details_btn: Button
+var _deferred_count := 0
+var _preserved_clients := false
 var _update_status_label: Label
 var _update_btn: Button
 ## The button is an action, never a status line: progress and failure text
@@ -564,14 +566,6 @@ func _build_ui() -> void:
 	_port_picker_panel.port_apply_requested.connect(_on_port_apply_requested)
 	_crash_panel.add_child(_port_picker_panel)
 
-	_crash_restart_btn = Button.new()
-	_crash_restart_btn.text = _REPLACE_SERVER_TEXT
-	_crash_restart_btn.tooltip_text = _wrap_tooltip("Stops the godot-ai server on this port and starts this plugin's version in its place. Asks first, and offers a different port instead.")
-	_crash_restart_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_crash_restart_btn.pressed.connect(_on_restart_stale_server)
-	_crash_restart_btn.visible = false
-	_crash_panel.add_child(_crash_restart_btn)
-
 	_crash_other_port_btn = Button.new()
 	_crash_other_port_btn.text = _USE_OTHER_PORT_TEXT
 	_crash_other_port_btn.tooltip_text = _wrap_tooltip("Leaves the other server running and shows free ports for this editor to use instead.")
@@ -579,6 +573,15 @@ func _build_ui() -> void:
 	_crash_other_port_btn.pressed.connect(_on_replace_use_other_port)
 	_crash_other_port_btn.visible = false
 	_crash_panel.add_child(_crash_other_port_btn)
+
+	_crash_restart_btn = Button.new()
+	_crash_restart_btn.flat = true
+	_crash_restart_btn.text = _REPLACE_SERVER_TEXT
+	_crash_restart_btn.tooltip_text = _wrap_tooltip("Stops the godot-ai server on this port and starts this plugin's version in its place. Asks first, and offers a different port instead.")
+	_crash_restart_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_crash_restart_btn.pressed.connect(_on_restart_stale_server)
+	_crash_restart_btn.visible = false
+	_crash_panel.add_child(_crash_restart_btn)
 
 	_crash_reload_btn = Button.new()
 	_crash_reload_btn.text = "Reload Plugin"
@@ -619,6 +622,13 @@ func _build_ui() -> void:
 	_update_status_label.custom_minimum_size = Vector2(0, 0)
 	_update_status_label.visible = false
 	_update_banner.add_child(_update_status_label)
+
+	_update_details_btn = Button.new()
+	_update_details_btn.toggle_mode = true
+	_update_details_btn.visible = false
+	_update_details_btn.toggled.connect(_toggle_update_details)
+	_update_banner.add_child(_update_details_btn)
+	_update_banner.move_child(_update_label, -1)
 
 	var update_btn_row := HBoxContainer.new()
 	update_btn_row.add_theme_constant_override("separation", 6)
@@ -715,11 +725,11 @@ func _build_ui() -> void:
 	_body.add_child(clients_actions)
 
 	_client_empty_cta_btn = Button.new()
-	_client_empty_cta_btn.text = "Configure an AI Client →"
+	_client_empty_cta_btn.text = "Choose an AI Client →"
 	_client_empty_cta_btn.tooltip_text = _wrap_tooltip("Opens the Clients tab to connect an AI coding client to this editor's Godot AI server.")
 	_client_empty_cta_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_client_empty_cta_btn.visible = false
-	_client_empty_cta_btn.pressed.connect(_on_open_clients_window)
+	_client_empty_cta_btn.pressed.connect(_choose_client)
 	_body.add_child(_client_empty_cta_btn)
 
 	# Drift banner — hidden until a sweep finds at least one mismatched client.
@@ -733,22 +743,9 @@ func _build_ui() -> void:
 	_drift_banner.add_child(_drift_label)
 	_drift_btn = Button.new()
 	_drift_btn.text = "Reconfigure"
-	_drift_btn.tooltip_text = _wrap_tooltip(
-		"Points these clients at this editor's server. A client on another machine, or one"
-		+ " whose port Godot AI couldn't check, is left for the button on its row."
-	)
 	_drift_btn.pressed.connect(_on_reconfigure_mismatched)
 	_drift_banner.add_child(_drift_btn)
 	_body.add_child(_drift_banner)
-
-	## Clients set up for another running editor: neutral, not a warning.
-	_elsewhere_label = Label.new()
-	Palette.tint(_elsewhere_label, Palette.ROLE_MUTED)
-	_elsewhere_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_elsewhere_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_elsewhere_label.mouse_filter = Control.MOUSE_FILTER_PASS
-	_elsewhere_label.visible = false
-	_body.add_child(_elsewhere_label)
 
 	_clients_window = Window.new()
 	_clients_window.title = "Godot AI Settings"
@@ -764,6 +761,7 @@ func _build_ui() -> void:
 	## Adding another tab is one more _build_*_tab call — no surgery on the
 	## rest of the window.
 	var tabs := TabContainer.new()
+	_client_tabs = tabs
 	tabs.anchor_right = 1.0
 	tabs.anchor_bottom = 1.0
 	_clients_window.add_child(tabs)
@@ -871,7 +869,7 @@ func _build_client_row(client_id: String) -> void:
 	row.add_child(transport_tag)
 
 	var configure_btn := Button.new()
-	configure_btn.text = "Configure"
+	configure_btn.text = "Show Setup" if _manual_setup(client_id) else "Configure"
 	configure_btn.pressed.connect(_on_client_action_button_pressed.bind(client_id, "configure"))
 	row.add_child(configure_btn)
 
@@ -916,7 +914,7 @@ func _build_client_row(client_id: String) -> void:
 	manual_panel.visible = false
 
 	var manual_hint := Label.new()
-	manual_hint.text = "Run this manually:"
+	manual_hint.text = "Manual configuration" if _manual_setup(client_id) else "Run this manually:"
 	Palette.tint(manual_hint, Palette.ROLE_MUTED)
 	manual_panel.add_child(manual_hint)
 
@@ -1231,10 +1229,12 @@ static func _crash_diagnosis_for_state(state: int, server_status: Dictionary = {
 					expected = ClientConfigurator.get_plugin_version()
 				if message.is_empty():
 					message = "Port %d is in use by another godot-ai server." % port
-				return (
-					"%s This plugin needs godot-ai v%s. %s below stops that server and starts v%s here;"
-					+ " it asks first and offers a different port instead."
-				) % [message, expected, _REPLACE_SERVER_TEXT, expected]
+				var project := str(server_status.get("conflict_project", ""))
+				if not project.is_empty():
+					message += " Connected project: %s." % project
+				return "%s Choose %s to run v%s alongside it. %s asks first and disconnects its clients." % [
+					message, _USE_OTHER_PORT_TEXT, expected, _REPLACE_SERVER_TEXT,
+				]
 			## Genuinely foreign occupant (no recovery proof). Name a concrete
 			## free port so the user doesn't have to hunt for one, and let the
 			## crash panel's "How to Change the Port" link carry the per-client
@@ -1321,8 +1321,7 @@ static func _diagnosed_port(server_status: Dictionary) -> int:
 ## Dock summary for the Clients header. Leads with what needs the user, and
 ## leaves out the supported-client total: "0 / 28 configured (1 stale)" read
 ## as a contradiction and as a score to fill.
-## Clients another running editor uses are left to the gray line below,
-## which names their port and opens Clients & Tools.
+## Details for clients pointed elsewhere live in the tooltip and per-client rows.
 static func clients_summary_text(configured: int, needs_attention: int) -> String:
 	var parts: Array[String] = []
 	if configured > 0:
@@ -2328,11 +2327,19 @@ func _on_configure_client(client_id: String) -> void:
 	_dispatch_client_action(client_id, "configure")
 
 
+static func _manual_setup(client_id: String) -> bool:
+	var client := ClientRegistry.get_by_id(client_id)
+	return client != null and not client.automatic_config_edits
+
+
 func _on_client_action_button_pressed(client_id: String, action: String) -> void:
 	if _is_self_update_in_progress():
 		return
 	if _client_work_snapshot.get("action_phases", {}).get(client_id, "") == "queued":
 		client_action_cancel_requested.emit(client_id)
+		return
+	if _manual_setup(client_id):
+		_show_manual_command_for(client_id)
 		return
 	if action == "configure":
 		_remember_moved_from(client_id)
@@ -2555,6 +2562,9 @@ func _finalize_action_buttons(client_id: String) -> void:
 	var remove_btn: Button = row["remove_btn"]
 	remove_btn.disabled = false
 	remove_btn.text = "Remove"
+	if _manual_setup(client_id):
+		configure_btn.text = "Show Setup"
+		remove_btn.visible = false
 
 
 func _on_refresh_clients_pressed() -> void:
@@ -2616,6 +2626,11 @@ static func _reserve_button_width(button: Button, texts: Array) -> void:
 		widest = maxf(widest, font.get_string_size(str(text), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x)
 	var padding := button.get_theme_stylebox("normal").get_minimum_size().x
 	button.custom_minimum_size.x = maxf(button.custom_minimum_size.x, ceilf(widest + padding))
+
+
+func _choose_client() -> void:
+	_on_open_clients_window()
+	_client_tabs.current_tab = 0
 
 
 func _on_open_clients_window() -> void:
@@ -3273,17 +3288,20 @@ func _refresh_clients_summary() -> void:
 	var configured := 0
 	var failed := 0
 	var mismatched_ids: Array[String] = []
-	var elsewhere_ids: Array[String] = []
+	var elsewhere: Array[String] = []
 	for client_id in _client_rows:
 		var status: Client.Status = _client_rows[client_id].get("status", Client.Status.NOT_CONFIGURED)
 		if status == Client.Status.CONFIGURED:
 			configured += 1
 		elif status == Client.Status.CONFIGURED_MISMATCH:
 			## An entry for another running editor is not this editor's
-			## problem: it is listed apart and never offered for Reconfigure.
-			if int(_client_rows[client_id].get("elsewhere_port", 0)) > 0:
-				elsewhere_ids.append(client_id)
-			else:
+			## problem. Leave its settings alone and keep it out of the banner.
+			var port := int(_client_rows[client_id].get("elsewhere_port", 0))
+			if port > 0:
+				elsewhere.append("%s (port %d)" % [ClientConfigurator.client_display_name(client_id), port])
+			elif not _manual_setup(client_id):
+				## Manual setups are opt-in on the client's own row. A
+				## mismatch there has no automatic fix to offer in the dock.
 				mismatched_ids.append(client_id)
 		elif status == Client.Status.ERROR:
 			failed += 1
@@ -3293,7 +3311,7 @@ func _refresh_clients_summary() -> void:
 	## configured", so "None configured yet" would claim what nobody has
 	## checked. The check waits while another server blocks this one.
 	var unchecked := (
-		configured == 0 and mismatched_ids.is_empty() and failed == 0
+		configured == 0 and mismatched_ids.is_empty() and elsewhere.is_empty() and failed == 0
 		and not _client_status_refresh_has_completed()
 	)
 	if unchecked:
@@ -3310,26 +3328,16 @@ func _refresh_clients_summary() -> void:
 		if unchecked
 		else "%s\n%d clients supported." % [text, _client_rows.size()]
 	)
+	if not elsewhere.is_empty():
+		_clients_summary_label.mouse_filter = Control.MOUSE_FILTER_PASS
+		_clients_summary_label.tooltip_text += "\n" + _wrap_tooltip(
+			"Configured elsewhere: " + ", ".join(elsewhere)
+		)
 	_refresh_drift_banner(mismatched_ids)
-	_refresh_elsewhere_line(elsewhere_ids)
 	if _client_empty_cta_btn != null:
-		## Whenever nothing is set up for this editor and nothing needs
-		## attention. With clients set up for another editor, the gray line
-		## above says so and the button opens the window where each one can
-		## be moved here; it never moves one by itself.
 		_client_empty_cta_btn.visible = (
-			configured == 0
-			and mismatched_ids.is_empty()
-			and _client_status_refresh_has_completed()
+			configured == 0 and mismatched_ids.is_empty() and _client_status_refresh_has_completed()
 		)
-		_client_empty_cta_btn.text = (
-			"Use a Client With This Editor →" if not elsewhere_ids.is_empty() else "Configure an AI Client →"
-		)
-		if _elsewhere_label != null and _elsewhere_label.get_parent() == _client_empty_cta_btn.get_parent():
-			## The gray line explains the button, so it sits above it.
-			var above := _client_empty_cta_btn.get_index()
-			if _elsewhere_label.get_index() > above:
-				_elsewhere_label.get_parent().move_child(_elsewhere_label, above)
 	_update_status()
 
 
@@ -3488,8 +3496,6 @@ func _refresh_drift_banner(mismatched_ids: Array[String]) -> void:
 	## Active server URL is already shown on the WS:/HTTP: line above the
 	## Clients section, so it doesn't need to repeat here. Lead with the
 	## client names — that's the only thing the user can act on.
-	## Clients another running editor uses are left out (the gray line below
-	## counts them).
 	var verb := "doesn't" if mismatched_ids.size() == 1 else "don't"
 	## A few names say which rows to look at; past that the list buries the
 	## message, so the label counts and the tooltip names them.
@@ -3508,42 +3514,12 @@ func _refresh_drift_banner(mismatched_ids: Array[String]) -> void:
 	_drift_label.tooltip_text = _wrap_tooltip(", ".join(names)) if names.size() > 3 else ""
 	_drift_label.mouse_filter = Control.MOUSE_FILTER_PASS
 	if _drift_btn != null:
+		_drift_btn.tooltip_text = _wrap_tooltip(
+			"Points these clients at this editor's server. A client on another machine, or one"
+			+ " whose port Godot AI couldn't check, is left for the button on its row."
+		)
 		_drift_btn.text = "Reconfigure" if mismatched_ids.size() == 1 else "Reconfigure %d Clients" % mismatched_ids.size()
 	_drift_banner.visible = true
-
-
-func _refresh_elsewhere_line(elsewhere_ids: Array[String]) -> void:
-	if _elsewhere_label == null:
-		return
-	if elsewhere_ids.is_empty():
-		_elsewhere_label.visible = false
-		return
-	var ports: Array[int] = []
-	var names: Array[String] = []
-	for id in elsewhere_ids:
-		var port := int(_client_rows[id].get("elsewhere_port", 0))
-		if not ports.has(port):
-			ports.append(port)
-		names.append(ClientConfigurator.client_display_name(id))
-	ports.sort()
-	var port_texts := PackedStringArray()
-	for port in ports:
-		port_texts.append(str(port))
-	var port_text := ", ".join(port_texts)
-	var who := names[0] if names.size() == 1 else "%d clients" % names.size()
-	## A listener proves a program on the port, not that it is Godot AI.
-	_elsewhere_label.text = "%s %s set up for port%s %s, which %s using." % [
-		who,
-		"is" if names.size() == 1 else "are",
-		"" if ports.size() == 1 else "s",
-		port_text,
-		"another program is" if ports.size() == 1 else "other programs are",
-	]
-	_elsewhere_label.tooltip_text = _wrap_tooltip(
-		", ".join(names) + ". Possibly another Godot editor."
-		+ " In Clients & Tools, Use With This Editor moves a client here."
-	)
-	_elsewhere_label.visible = true
 
 
 func _on_reconfigure_mismatched() -> void:
@@ -3633,6 +3609,7 @@ func _apply_row_status(
 	var remove_btn: Button = row["remove_btn"]
 	var name_label: Label = row["name_label"]
 	var base_name := ClientConfigurator.client_display_name(client_id)
+	configure_btn.tooltip_text = ""
 	_refresh_client_config_file_buttons(client_id)
 	## Only the elsewhere state explains itself on the dot; any other status
 	## must not keep that text.
@@ -3667,7 +3644,10 @@ func _apply_row_status(
 			)
 			configure_btn.text = "Use With This Editor"
 			remove_btn.visible = true
-			name_label.text = "%s — port %d is in use by another program" % [base_name, elsewhere_port]
+			name_label.text = "%s — set up elsewhere" % base_name
+			configure_btn.tooltip_text = _wrap_tooltip(
+				"Switch %s to this editor. This changes where the app connects next time." % base_name
+			)
 		Client.Status.CONFIGURED_MISMATCH:
 			## The warning color matches the dock-level drift banner so a
 			## glance at the row + the banner read as the same condition.
@@ -3690,6 +3670,12 @@ func _apply_row_status(
 			configure_btn.text = "Retry"
 			remove_btn.visible = false
 			name_label.text = "%s — %s" % [base_name, error_msg] if not error_msg.is_empty() else base_name
+	if _manual_setup(client_id):
+		configure_btn.text = "Show Setup"
+		configure_btn.tooltip_text = "View the settings to copy into %s." % base_name
+		remove_btn.visible = false
+		if status == Client.Status.CONFIGURED_MISMATCH and elsewhere_port == 0 and error_msg.is_empty():
+			name_label.text = "%s (manual setup)" % base_name
 
 
 func _refresh_client_config_file_buttons(client_id: String) -> void:
@@ -3757,6 +3743,7 @@ static func update_confirm_text(version: String, current_version: String) -> Str
 
 func present_update_check(result: Dictionary) -> void:
 	_update_candidate_version = String(result.get("version", ""))
+	_set_update_details(0)
 	_update_label.text = String(result.get("label_text", ""))
 	Palette.tint(_update_label, Palette.ROLE_ACCENT)
 	_update_banner.visible = true
@@ -3804,6 +3791,8 @@ func present_update_state(state: Dictionary) -> void:
 	if state.has("status_text"):
 		_set_update_status(String(state["status_text"]))
 	if state.has("label_text") and _update_label != null:
+		_preserved_clients = bool(state.get("preserved_clients", false))
+		_set_update_details(int(state.get("deferred_count", 0)))
 		_update_label.text = String(state["label_text"])
 	if state.has("banner_visible") and _update_banner != null:
 		_update_banner.visible = bool(state["banner_visible"])
@@ -3811,6 +3800,24 @@ func present_update_state(state: Dictionary) -> void:
 		## Installation is distinct from server/client readiness. Instructions
 		## can still name failed migrations or clients that must reconnect.
 		Palette.tint(_update_label, Palette.ROLE_ACCENT)
+
+
+func _set_update_details(count: int) -> void:
+	if _update_details_btn == null:
+		return
+	_deferred_count = count
+	_update_details_btn.visible = count > 0
+	if count == 0:
+		_update_details_btn.set_pressed_no_signal(false)
+	_toggle_update_details(_update_details_btn.button_pressed)
+
+
+func _toggle_update_details(expanded: bool) -> void:
+	_update_label.visible = expanded or _deferred_count == 0
+	var noun := "client" if _deferred_count == 1 else "clients"
+	_update_details_btn.text = "%s %d skipped %s" % ["Hide" if expanded else "Show", _deferred_count, noun]
+	if _preserved_clients:
+		_update_details_btn.text = "Hide Details" if expanded else "Update Details"
 
 
 func _set_update_status(text: String) -> void:

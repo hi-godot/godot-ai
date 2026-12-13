@@ -53,6 +53,25 @@ def test_every_http_route_requires_the_distinct_http_capability() -> None:
     assert client.get("/godot-ai/status", headers=TEST_HTTP_AUTH_HEADERS).status_code == 200
 
 
+def test_status_names_only_a_single_connected_project() -> None:
+    from godot_ai.sessions.registry import Session, SessionRegistry
+
+    sessions = []
+
+    class Registry(SessionRegistry):
+        def list_all(self) -> list[Session]:
+            return sessions
+
+    registry = Registry()
+    assert server_module._status_project(registry) == {}
+    for path in ("/home/me/Logo/", "C:\\Users\\me\\Logo\\", "/me/bad\nname", ""):
+        sessions[:] = [Session("session", "4.8", path, "4.6.0")]
+        expected = {"editor_project": "Logo"} if "Logo" in path else {}
+        assert server_module._status_project(registry) == expected
+    sessions.append(Session("other", "4.8", "/me/HUD", "4.6.0"))
+    assert server_module._status_project(registry) == {}
+
+
 def test_status_route_reports_live_server_version():
     server = create_server(ws_port=9555, exclude_domains={"audio", "theme"})
     assert server.version == __version__

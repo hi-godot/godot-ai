@@ -321,12 +321,11 @@ func test_empty_client_cta_visible_only_until_a_client_is_configured() -> void:
 	_dock._apply_row_status(any_id, McpClient.Status.CONFIGURED_MISMATCH, "", null, 47999)
 	_dock._refresh_clients_summary()
 	assert_true(_dock._client_empty_cta_btn.visible, "a client set up for another editor is not set up here")
-	assert_eq(_dock._client_empty_cta_btn.text, "Use a Client With This Editor →")
-	assert_true(_dock._elsewhere_label.get_index() < _dock._client_empty_cta_btn.get_index(),
-		"the gray line that explains the button sits above it")
+	assert_eq(_dock._client_empty_cta_btn.text, "Choose an AI Client →")
+	assert_contains(_dock._clients_summary_label.tooltip_text, "port 47999")
 	_dock._apply_row_status(any_id, McpClient.Status.NOT_CONFIGURED)
 	_dock._refresh_clients_summary()
-	assert_eq(_dock._client_empty_cta_btn.text, "Configure an AI Client →")
+	assert_eq(_dock._client_empty_cta_btn.text, "Choose an AI Client →")
 
 
 func test_drift_banner_hidden_when_no_mismatched_clients() -> void:
@@ -1928,17 +1927,32 @@ func test_foreign_incompatible_body_names_concrete_free_ports() -> void:
 	assert_false(body.contains("godot_ai/http_port"), "legacy keys may be shadowed by a v4 pair")
 
 
-func test_recoverable_incompatible_body_keeps_restart_copy() -> void:
-	## A recoverable (older godot-ai) occupant must NOT be told to flee to a
-	## free port — reclaiming the port via Replace Server… is the better path,
-	## so the free-port hint stays out of that branch.
+func test_recoverable_incompatible_prefers_leaving_the_other_project_running() -> void:
+	_dock._build_ui()
 	var body := McpDockScript._crash_body_for_state(
 		McpServerState.INCOMPATIBLE,
-		{"can_recover_incompatible": true, "expected_version": "2.8.0"},
+		{"can_recover_incompatible": true, "expected_version": "4.6.0", "conflict_project": "Logo"},
 	)
-	assert_contains(body, "Replace Server… below", "recoverable body must name the button it sits above")
-	assert_contains(body, "asks first", "the body says the click is not immediate")
-	assert_false(body.contains("is free"), "recoverable body must not push a free-port switch")
+	assert_contains(body, "Logo")
+	assert_contains(body, "Use a Different Port")
+	assert_contains(body, "asks first")
+	assert_true(_dock._crash_other_port_btn.get_index() < _dock._crash_restart_btn.get_index())
+	assert_true(_dock._crash_restart_btn.flat)
+
+
+func test_post_update_client_list_collapses_and_resets_on_next_offer() -> void:
+	_dock._build_ui()
+	_dock.present_update_state({"deferred_count": 20, "label_text": "Codex, Cursor and others"})
+	assert_false(_dock._update_label.visible)
+	assert_eq(_dock._update_details_btn.text, "Show 20 skipped clients")
+	_dock._update_details_btn.button_pressed = true
+	assert_true(_dock._update_label.visible)
+	_dock.present_update_state({"deferred_count": 1, "label_text": "Codex"})
+	assert_eq(_dock._update_details_btn.text, "Hide 1 skipped client")
+	_dock.present_update_state({"label_text": "New release"})
+	assert_false(_dock._update_details_btn.visible)
+	assert_true(_dock._update_label.visible)
+	assert_false(_dock._update_details_btn.button_pressed)
 
 
 func test_recoverable_incompatible_body_names_only_the_button_that_exists() -> void:
@@ -2079,7 +2093,7 @@ func test_dock_buttons_use_title_case_and_one_ellipsis() -> void:
 	## B11: Godot's editor uses Title Case for buttons and "…" for actions
 	## that open a dialog first.
 	_dock._build_ui()
-	assert_eq(_dock._client_empty_cta_btn.text, "Configure an AI Client →")
+	assert_eq(_dock._client_empty_cta_btn.text, "Choose an AI Client →")
 	assert_eq(_dock._tools_reset_btn.text, "Reset to Defaults")
 	assert_eq(_dock._reload_btn.text, "Reload Plugin")
 	assert_eq(_dock._tools_apply_btn.text, _dock._allow_hosts_apply_btn.text,
@@ -3439,29 +3453,53 @@ func test_replace_confirmation_warns_only_about_a_newer_occupant() -> void:
 	assert_contains(older, "Port 8000 is held by godot-ai v4.4.2. This editor did not start it.")
 
 
+func test_twenty_elsewhere_and_manual_zed_are_distinct_from_this_editor() -> void:
+	_dock._build_ui()
+	var results := {"zed": {"status": McpClient.Status.CONFIGURED_MISMATCH}}
+	for id in McpClientConfigurator.client_ids():
+		if id == "zed":
+			continue
+		if results.size() <= 2:
+			results[id] = {"status": McpClient.Status.CONFIGURED}
+		elif results.size() <= 22:
+			results[id] = {"status": McpClient.Status.CONFIGURED_MISMATCH, "elsewhere_port": 8001}
+	_dock.present_client_status_refresh_results(results)
+	assert_eq(_dock._clients_summary_label.text, "2 configured")
+	assert_contains(_dock._clients_summary_label.tooltip_text, "port 8001")
+	assert_true(_dock._last_mismatched_ids.is_empty())
+	assert_false(_dock._drift_banner.visible)
+	assert_false(_dock._client_empty_cta_btn.visible)
+	var row: Dictionary = _dock._client_rows.zed
+	assert_eq(row.configure_btn.text, "Show Setup")
+	assert_false(row.remove_btn.visible)
+	row.configure_btn.pressed.emit()
+	assert_true(row.manual_panel.visible)
+	assert_false(row.manual_text.text.is_empty())
+	for id in results:
+		_dock._apply_row_status(id, McpClient.Status.NOT_CONFIGURED, "", false)
+
+
 func test_another_programs_client_is_shown_apart_and_not_as_drift() -> void:
 	## A client set up for a port another program is listening on (possibly
 	## another editor) is not stale: the row says so and offers Use With
-	## This Editor, the banner leaves it out, and a gray line counts it.
+	## This Editor, the main dock leaves it out, and the tooltip gives details.
 	_dock._build_ui()
 	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED_MISMATCH, "", null, 47999)
 	_dock._apply_row_status("claude_desktop", McpClient.Status.CONFIGURED_MISMATCH)
 	_dock._refresh_clients_summary()
 	var row: Dictionary = _dock._client_rows["cursor"]
 	assert_eq((row["configure_btn"] as Button).text, "Use With This Editor")
-	assert_contains((row["name_label"] as Label).text, "port 47999 is in use by another program")
+	assert_contains((row["name_label"] as Label).text, "set up elsewhere")
 	assert_eq(_dock._last_mismatched_ids, ["claude_desktop"] as Array[String], "only the stale client is offered")
-	assert_contains(_dock._clients_summary_label.text, "1 needs attention")
+	assert_eq(_dock._clients_summary_label.text, "1 needs attention")
 	var dot: Control = row["dot"]
 	assert_contains(dot.tooltip_text, "port 47999")
-	assert_true(_dock._elsewhere_label.visible)
-	assert_eq(_dock._elsewhere_label.text, "%s is set up for port 47999, which another program is using."
-		% McpClientConfigurator.client_display_name("cursor"))
+	assert_contains(_dock._clients_summary_label.tooltip_text, "port 47999")
 	_dock._apply_row_status("cursor", McpClient.Status.CONFIGURED)
 	_dock._refresh_clients_summary()
 	assert_eq(dot.tooltip_text, "Configured for this editor's server", "the port explanation leaves with that status")
 	assert_eq(int(_dock._client_rows["cursor"].get("elsewhere_port", 0)), 0, "a fixed row forgets the port")
-	assert_false(_dock._elsewhere_label.visible)
+	assert_false(_dock._clients_summary_label.tooltip_text.contains("47999"))
 	_dock._apply_row_status("claude_desktop", McpClient.Status.CONFIGURED)
 
 

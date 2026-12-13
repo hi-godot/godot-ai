@@ -1828,6 +1828,25 @@ func _read_capability(port: int) -> Dictionary:
 	)
 
 
+## A matching status can justify leaving a peer alone. It grants no
+## authority to replace a process, even when the peer reports plugin ownership.
+static func probe_update_peer(port: int, ws_port: int, path: String, version: String) -> Dictionary:
+	var record := TransportCapability.read_for_http_port(port, path)
+	var live := _probe_with_capability(port, record, 500)
+	if not is_update_peer(live, record, ws_port, version):
+		return {}
+	return live
+
+
+static func is_update_peer(live: Dictionary, record: Dictionary, ws_port: int, version: String) -> bool:
+	return (
+		_authenticated_status_matches_record(live, record)
+		and live.get("version") == version
+		and live.get("owner_type") == "plugin"
+		and live.get("ws_port") == ws_port
+	)
+
+
 static func probe_live_server_status(
 	port: int, timeout_ms := DEFAULT_PROBE_TIMEOUT_MS, captured_path := ""
 ) -> Dictionary:
@@ -2061,6 +2080,9 @@ static func project_status_payload(parsed: Dictionary) -> Dictionary:
 		## only: it may narrow what the plugin does on its own, never widen it.
 		"owner_type": str(parsed.get("owner_type", "")),
 	}
+	var project: Variant = parsed.get("editor_project")
+	if project is String and project.length() <= 80 and project.is_valid_filename():
+		projected.editor_project = project
 	var leases: Variant = parsed.get("active_lease_count")
 	if leases is int or leases is float:
 		var numeric := float(leases)
@@ -2131,6 +2153,7 @@ static func _blocked_probe_result(
 			"port": port,
 			"replaceable": replaceable,
 			"owner_type": str(live.get("owner_type", "")),
+			"editor_project": str(live.get("editor_project", "")),
 		},
 	}
 
@@ -2480,6 +2503,7 @@ func get_status_dict() -> Dictionary:
 		## Identity of the blocking server, for confirmation wording and for
 		## the post-update exact-instance rule. Never authority on its own.
 		"conflict_instance_id": str(_episode.get("blocked_target", {}).get("instance_id", "")),
+		"conflict_project": str(_episode.get("blocked_target", {}).get("editor_project", "")),
 		"conflict_owner_type": str(_episode.get("blocked_target", {}).get("owner_type", "")),
 		## Processes the probe saw on the port. Wording only, never authority.
 		"conflict_pids": (_episode.get("blocked_target", {}).get("pids", []) as Array).duplicate(),
