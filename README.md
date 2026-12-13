@@ -19,7 +19,7 @@ signals, or run tests. [Browse the tools](docs/TOOLS.md).
 
 <p align="center">
   <img src="docs/images/signal.webp" alt="The early 2026 HUD gives way to a new, interactive dashboard over a neon skyline" width="800"><br>
-  <em>Update of our early 2026 <a href="docs/showcase/">HUD</a> demo above. Built entirely in code with Godot AI, no AI-generated art.</em>
+  <em>Update of our early 2026 <a href="https://github.com/hi-godot/cyberpunk-hud-demo">HUD</a> demo above. Built entirely in code with Godot AI, no AI-generated art.</em>
 </p>
 
 ## Quick start
