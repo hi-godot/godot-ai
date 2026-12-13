@@ -323,7 +323,7 @@ def register_editor_tools(mcp: FastMCP, *, include_non_core: bool = True) -> Non
           ``session_manage(op="list")`` to find the new session_id.
 
         - **Externally launched** (e.g. ``python -m godot_ai --transport
-          streamable-http --port 8000 --reload``): waits for the new
+          streamable-http --port 8642 --reload``): waits for the new
           session to register and returns
           ``{status: "reloaded", old_session_id, new_session_id}``.
           If the old bridge disappears and no replacement registers

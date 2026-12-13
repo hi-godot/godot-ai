@@ -6,7 +6,7 @@
 # 3. Checks the log buffer is fresh (proves handlers were rebuilt)
 # 4. Finds the cube via the NEW plugin (proves scene tree continuity)
 #
-# Expects: Python server reachable at $MCP_SERVER_URL (default :8000, set in
+# Expects: Python server reachable at $MCP_SERVER_URL (default :8642, set in
 # _ci_env.sh), Godot editor with plugin connected.
 set -euo pipefail
 STRESS=0
