@@ -226,6 +226,9 @@ var _server_restart_in_progress := false
 ## repeated explicit refreshes don't repaint identical text. Mirrors the
 ## `_last_server_status` pattern used by the crash panel.
 var _last_mismatched_ids: Array[String] = []
+## The `other_version` each of those rows had when the banner was drawn: a
+## pin that changes or clears while the same clients stay stale redraws it.
+var _last_drift_versions: Array[String] = []
 ## Copied plugin-lifetime client-job state. This contains no Thread, mutex,
 ## cancellation map, generation, or mutable owner record.
 var _client_work_snapshot: Dictionary = {
@@ -2316,7 +2319,7 @@ func present_client_action_result(
 ) -> void:
 	_report_prewarm_outcome(client_id, prewarm)
 	_finalize_action_buttons(client_id)
-	if result.get("status") in ["cancelled", "skipped", "unchanged"]:
+	if result.get("status") in ["cancelled", "deferred", "skipped", "unchanged"]:
 		_moved_from.erase(client_id)
 		var row: Dictionary = _client_rows.get(client_id, {})
 		if not row.is_empty():
@@ -3412,9 +3415,13 @@ func _refresh_drift_banner(mismatched_ids: Array[String]) -> void:
 	## site shouldn't make us repaint identical content.
 	mismatched_ids = mismatched_ids.duplicate()
 	mismatched_ids.sort()
-	if mismatched_ids == _last_mismatched_ids:
+	var row_versions: Array[String] = []
+	for id in mismatched_ids:
+		row_versions.append(str(_client_rows.get(id, {}).get("other_version", "")))
+	if mismatched_ids == _last_mismatched_ids and row_versions == _last_drift_versions:
 		return
 	_last_mismatched_ids = mismatched_ids
+	_last_drift_versions = row_versions
 	if mismatched_ids.is_empty():
 		_drift_banner.visible = false
 		return

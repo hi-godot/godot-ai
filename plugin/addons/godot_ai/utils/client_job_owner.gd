@@ -731,6 +731,11 @@ func _finish_repair_attempt(client_id: String, action: String, result: Dictionar
 	var attempt: Dictionary = _repair_keys_in_flight.get(client_id, {})
 	var key := str(attempt.get("key", ""))
 	_repair_keys_in_flight.erase(client_id)
+	## A repair that found its old port in use wrote nothing: a later sweep may
+	## try again once that port is free.
+	if not key.is_empty() and result.get("status") == "deferred":
+		_repair_attempts.erase(key)
+		return false
 	if (
 		not key.is_empty() and result.get("status") == "cancelled"
 		and result.get("mutation_started", true) == false

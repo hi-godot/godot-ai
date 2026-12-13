@@ -3461,13 +3461,19 @@ func test_drift_banner_names_the_version_that_set_clients_up() -> void:
 	_dock._refresh_drift_banner(ids)
 	var names := "%s, %s" % [McpClientConfigurator.client_display_name(ids[0]), McpClientConfigurator.client_display_name(ids[1])]
 	var by_version: String = _dock._drift_label.text
+	## The same clients stay stale while their pins move on: the banner
+	## follows the pins, not only the list of names.
+	for id in ids:
+		_dock._client_rows[id]["other_version"] = "4.5.3"
+	_dock._refresh_drift_banner(ids)
+	var newer: String = _dock._drift_label.text
 	_dock._client_rows["cursor"]["other_version"] = ""
-	_dock._last_mismatched_ids.clear()
 	_dock._refresh_drift_banner(ids)
 	var plain: String = _dock._drift_label.text
 	for id in ids:
 		_dock._apply_row_status(id, McpClient.Status.CONFIGURED)
 	assert_eq(by_version, "%s were set up by a different Godot AI version (v4.5.2)." % names)
+	assert_eq(newer, "%s were set up by a different Godot AI version (v4.5.3)." % names)
 	assert_eq(plain, "%s don't match this editor's server." % names)
 
 

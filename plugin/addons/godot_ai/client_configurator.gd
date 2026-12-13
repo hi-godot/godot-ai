@@ -745,6 +745,9 @@ static func _repair_locked(client: Client, context: Dictionary, launch: Dictiona
 		return skipped
 	if cancelled.is_valid() and cancelled.call():
 		return {"status": "cancelled", "mutation_started": false, "message": "Automatic repair cancelled before writing."}
+	var port_hold := _repair_port_hold(stored.launch, context)
+	if not port_hold.is_empty():
+		return port_hold
 	var result := (
 		JsonStrategy.configure(client, SERVER_NAME, url, launch, _project_roots_from_context(context))
 		if client.config_type == "cli"
@@ -757,6 +760,44 @@ static func _repair_locked(client: Client, context: Dictionary, launch: Dictiona
 		else:
 			verified["message"] = "Configuration repaired, but ownership refresh failed; use Configure before the next automatic repair."
 	return verified
+
+
+## Test seam: a `PortResolver.PortOccupancy` value that `_repair_port_hold`
+## uses for every port instead of reading this machine's listeners.
+static var _repair_occupancy_for_tests: Variant = null
+
+
+## The sweep queues a repair only when the entry's old port is free, but the
+## repair can wait behind another action while a second editor starts on that
+## port. Rechecked under the lock right before writing: when the port is in
+## use, cannot be checked, or is not on this machine, the entry stays as it is
+## and the repair is `deferred`, which keeps its attempt for a later sweep.
+## `stored_launch` is what the entry holds: the caller verified it against the
+## entry just before.
+static func _repair_port_hold(stored_launch: Dictionary, context: Dictionary) -> Dictionary:
+	var values := PackedStringArray([str(stored_launch.get("command", ""))])
+	var args: Variant = stored_launch.get("args", [])
+	if args is Array or args is PackedStringArray:
+		for arg in args:
+			values.append(str(arg))
+	var endpoint := entry_endpoint(values)
+	var local := bool(endpoint.get("known", false)) and str(endpoint.get("host", "")).is_empty()
+	var port := int(endpoint.get("port", 0))
+	if local and port == int(context.get("http_port", http_port())):
+		return {}
+	var occupancy := PortResolver.PortOccupancy.UNKNOWN
+	if local:
+		if _repair_occupancy_for_tests is int:
+			occupancy = int(_repair_occupancy_for_tests)
+		else:
+			occupancy = int(PortResolver.ports_occupancy([port]).get(port, PortResolver.PortOccupancy.UNKNOWN))
+	if occupancy == PortResolver.PortOccupancy.FREE:
+		return {}
+	return {
+		"status": "deferred",
+		"mutation_started": false,
+		"message": "Automatic repair waited: the entry's current server port is in use or could not be checked.",
+	}
 
 
 static func check_status(id: String) -> Client.Status:

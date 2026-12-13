@@ -104,9 +104,17 @@ must pass the `session_id` argument on every tool call instead of using
 `session_activate`. Switching the active editor affects the other agent too.
 
 If the projects have different Godot AI versions, the second editor cannot join.
-Choose other ports in the **Settings** tab of **Clients & Tools** under
-**Server Ports**. Then press **Configure** in that editor for the clients you
-want to use.
+Change **Server Ports** in the **Settings** tab of **Clients & Tools**. This
+updates the Godot Editor Settings for every project in the same install. The
+first editor uses the new ports after it reloads and then needs its clients
+reconfigured.
+
+Most clients keep one `godot-ai` entry per user, such as in
+`~/.cursor/mcp.json`. Pressing **Configure** rewrites this shared entry. Press
+**Configure** in the second editor to redirect the client to it. To restore the
+first editor's entry, press **Configure** or **Use With This Editor** in the
+first editor. For independent ports, use a separate Godot install. Place a
+`._sc_` or `_sc_` file next to its executable for self-contained mode.
 
 </details>
 
