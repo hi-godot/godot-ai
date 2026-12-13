@@ -1400,6 +1400,7 @@ func test_stale_pre_v4_block_is_worded_but_never_replaceable() -> void:
 	var message := Lifecycle.stale_pre_v4_message(8000, "3.2.4")
 	assert_true(message.contains("Godot AI 3.2.4 server"), message)
 	assert_true(message.contains("Quit and relaunch"), message)
+	assert_true(message.contains("click Reload Plugin"), "names the button this non-replaceable state shows")
 	assert_true(manager.complete_effect(episode.id, Lifecycle.PROBE, {
 		"outcome": "blocked",
 		"reason": "occupied",

@@ -591,3 +591,42 @@ func test_route_game_payload_clears_stash_when_not_routeable() -> void:
 	router._pending[rid] = {"params": {"user_prompt": "x"}}
 	assert_false(router.route_game_payload(StubConnection.new(), rid, {"data": {"note": "no image"}}))
 	assert_false(router._pending.has(rid))
+
+func test_section_copy_points_the_right_way_and_marks_the_placeholder() -> void:
+	## B10: the status said "add one below" although the fields sit above it,
+	## and the greyed model suggestion read as an already-filled value.
+	var router := _make_router()
+	var es := EditorInterface.get_editor_settings()
+	var provider_setting := VisionRoutingScript.SETTING_PROVIDER
+	var had_provider := es.has_setting(provider_setting)
+	var saved_provider: String = es.get_setting(provider_setting) if had_provider else ""
+	var model_setting := router._model_setting("groq")
+	var had_model := es.has_setting(model_setting)
+	var saved_model: String = es.get_setting(model_setting) if had_model else ""
+	es.set_setting(provider_setting, "groq")
+	router.set_model_id("groq", "")
+
+	var parent := VBoxContainer.new()
+	router.build_section(parent)
+	var placeholder: String = router._tab_model_edit.placeholder_text
+	var button_text: String = router._tab_test_button.text
+	## An empty model id stops before any key lookup or network call.
+	router._on_test_connection()
+	var status: String = router._tab_status.text
+	var field_index := router._tab_model_edit.get_parent().get_index()
+	var status_index := router._tab_status.get_parent().get_index()
+	parent.free()
+
+	if had_model:
+		es.set_setting(model_setting, saved_model)
+	elif es.has_setting(model_setting):
+		es.erase(model_setting)
+	if had_provider:
+		es.set_setting(provider_setting, saved_provider)
+	elif es.has_setting(provider_setting):
+		es.erase(provider_setting)
+
+	assert_eq(placeholder, "e.g. %s" % VisionRoutingScript.PROVIDERS["groq"]["model_placeholder"])
+	assert_eq(button_text, "Test Connection")
+	assert_eq(status, "No model id set for Groq - add one above.")
+	assert_true(field_index < status_index, "and above is where the field is")

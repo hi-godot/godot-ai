@@ -18,8 +18,12 @@ class StubConnection extends RefCounted:
 
 	var is_connected := false
 	var sent: Array = []
+	## False stands in for a full outbound buffer: the frame is dropped.
+	var accepts := true
 
 	func send_event(event_name: String, data: Dictionary = {}) -> bool:
+		if not accepts:
+			return false
 		sent.append({"event": event_name, "data": data})
 		return true
 
@@ -285,6 +289,48 @@ func test_opt_out_reads_the_setting_live_not_the_disabled_snapshot() -> void:
 	assert_true(sent, "the freshly applied opt-out must ship")
 	assert_eq(conn.sent.size(), 1)
 	assert_eq(conn.sent[0]["event"], Telemetry.OPT_OUT_EVENT)
+
+
+func test_a_refused_opt_out_is_retried_until_it_ships() -> void:
+	## CodeRabbit #1373: the switch applies without a reload, so no
+	## reconnect re-asserts an opt-out the socket refused.
+	_clear_telemetry_env_vars()
+	EditorInterface.get_editor_settings().set_setting(
+		McpSettings.SETTING_TELEMETRY_ENABLED, false
+	)
+	var conn := StubConnection.new()
+	conn.is_connected = true
+	conn.accepts = false
+	var t := Telemetry.new(conn)
+
+	assert_false(t.assert_opt_out(), "a full buffer drops the frame")
+	assert_true(t.has_pending_opt_out())
+	assert_false(t.retry_pending_opt_out(1000), "still refused")
+	conn.accepts = true
+	assert_false(t.retry_pending_opt_out(1200), "retries are spaced out")
+	assert_true(t.retry_pending_opt_out(1500), "the retry ships once the socket accepts it")
+	assert_false(t.has_pending_opt_out())
+	assert_eq(conn.sent.size(), 1)
+	assert_eq(conn.sent[0]["event"], Telemetry.OPT_OUT_EVENT)
+
+
+func test_a_pending_opt_out_is_dropped_after_opting_back_in() -> void:
+	_clear_telemetry_env_vars()
+	EditorInterface.get_editor_settings().set_setting(
+		McpSettings.SETTING_TELEMETRY_ENABLED, false
+	)
+	var conn := StubConnection.new()
+	conn.is_connected = true
+	conn.accepts = false
+	var t := Telemetry.new(conn)
+	t.assert_opt_out()
+	EditorInterface.get_editor_settings().set_setting(
+		McpSettings.SETTING_TELEMETRY_ENABLED, true
+	)
+	conn.accepts = true
+	assert_false(t.retry_pending_opt_out(5000), "an opted-in editor sends no opt-out")
+	assert_false(t.has_pending_opt_out())
+	assert_eq(conn.sent.size(), 0)
 
 
 func test_opt_out_is_not_buffered_when_disconnected() -> void:
