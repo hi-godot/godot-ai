@@ -743,11 +743,13 @@ static func _repair_locked(client: Client, context: Dictionary, launch: Dictiona
 		return {"status": "unchanged", "message": "Client configuration is current."}
 	if not bool(launch.get("ok", false)):
 		return skipped
-	if cancelled.is_valid() and cancelled.call():
-		return {"status": "cancelled", "mutation_started": false, "message": "Automatic repair cancelled before writing."}
+	## The port probe can take a moment; a cancellation that arrives during it
+	## still stops the write.
 	var port_hold := _repair_port_hold(stored.launch, context)
 	if not port_hold.is_empty():
 		return port_hold
+	if cancelled.is_valid() and cancelled.call():
+		return {"status": "cancelled", "mutation_started": false, "message": "Automatic repair cancelled before writing."}
 	var result := (
 		JsonStrategy.configure(client, SERVER_NAME, url, launch, _project_roots_from_context(context))
 		if client.config_type == "cli"
@@ -762,8 +764,9 @@ static func _repair_locked(client: Client, context: Dictionary, launch: Dictiona
 	return verified
 
 
-## Test seam: a `PortResolver.PortOccupancy` value that `_repair_port_hold`
-## uses for every port instead of reading this machine's listeners.
+## Test seam: a `PortResolver.PortOccupancy` value, or a Callable taking the
+## port and returning one, that `_repair_port_hold` uses instead of reading
+## this machine's listeners.
 static var _repair_occupancy_for_tests: Variant = null
 
 
@@ -789,6 +792,8 @@ static func _repair_port_hold(stored_launch: Dictionary, context: Dictionary) ->
 	if local:
 		if _repair_occupancy_for_tests is int:
 			occupancy = int(_repair_occupancy_for_tests)
+		elif _repair_occupancy_for_tests is Callable:
+			occupancy = int((_repair_occupancy_for_tests as Callable).call(port))
 		else:
 			occupancy = int(PortResolver.ports_occupancy([port]).get(port, PortResolver.PortOccupancy.UNKNOWN))
 	if occupancy == PortResolver.PortOccupancy.FREE:

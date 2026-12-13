@@ -322,6 +322,8 @@ func test_cancelled_repair_preserves_other_clients_in_deferred_reconnect_refresh
 func test_repair_waits_while_a_server_listens_on_the_entry_port() -> void:
 	## The sweep saw port 8000 free and queued the repair; another editor then
 	## started there. The entry still serves that editor, so it stays.
+	## This editor's own port is pinned so it never matches the entry's.
+	_context["http_port"] = 18642
 	_enroll(_launch(8000))
 	for occupancy in [McpPortResolver.PortOccupancy.OCCUPIED, McpPortResolver.PortOccupancy.UNKNOWN]:
 		McpClientConfigurator._repair_occupancy_for_tests = occupancy
@@ -333,6 +335,32 @@ func test_repair_waits_while_a_server_listens_on_the_entry_port() -> void:
 		assert_eq(Ownership.read(_target).launch.args, _launch(8000).args)
 	McpClientConfigurator._repair_occupancy_for_tests = McpPortResolver.PortOccupancy.FREE
 	assert_eq(_repair(_launch(8123)).get("status"), "ok", "once the port is free, the repair goes ahead")
+
+
+func test_repair_of_an_entry_on_this_editors_port_ignores_that_port_being_busy() -> void:
+	## This editor's own server listens on the port the entry names: nothing
+	## is taken from another editor, so the repair needs no free port.
+	_context["http_port"] = 8000
+	_enroll(_launch(8000))
+	McpClientConfigurator._repair_occupancy_for_tests = McpPortResolver.PortOccupancy.OCCUPIED
+	assert_eq(_repair(_launch(8123)).get("status"), "ok")
+
+
+func test_cancellation_during_the_port_probe_still_stops_the_write() -> void:
+	_context["http_port"] = 18642
+	_enroll(_launch(8000))
+	## Repair is switched off while the probe runs; the probe still finds
+	## the port free.
+	var probed := [false]
+	McpClientConfigurator._repair_occupancy_for_tests = func(_port: int) -> int:
+		probed[0] = true
+		return McpPortResolver.PortOccupancy.FREE
+	var result := _repair(_launch(8123), func() -> bool: return probed[0])
+	assert_true(probed[0])
+	assert_eq(result.get("status"), "cancelled")
+	assert_eq(result.get("mutation_started"), false)
+	var stored: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(_path))
+	assert_eq(stored.mcpServers["godot-ai"].args, _launch(8000).args)
 
 
 func test_a_deferred_repair_keeps_its_attempt_for_a_later_sweep() -> void:
