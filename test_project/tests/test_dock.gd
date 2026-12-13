@@ -3450,6 +3450,52 @@ func test_reconfigure_with_nothing_held_back_says_nothing() -> void:
 	assert_false(noticed)
 
 
+func test_drift_banner_names_the_version_that_set_clients_up() -> void:
+	## Same server, different Godot AI version: say so, so the one click on
+	## Reconfigure explains itself. Any other mismatch keeps the plain line.
+	_dock._build_ui()
+	var ids: Array[String] = ["claude_desktop", "cursor"]
+	for id in ids:
+		_dock._apply_row_status(id, McpClient.Status.CONFIGURED_MISMATCH)
+		_dock._client_rows[id]["other_version"] = "4.5.2"
+	_dock._refresh_drift_banner(ids)
+	var names := "%s, %s" % [McpClientConfigurator.client_display_name(ids[0]), McpClientConfigurator.client_display_name(ids[1])]
+	var by_version: String = _dock._drift_label.text
+	_dock._client_rows["cursor"]["other_version"] = ""
+	_dock._last_mismatched_ids.clear()
+	_dock._refresh_drift_banner(ids)
+	var plain: String = _dock._drift_label.text
+	for id in ids:
+		_dock._apply_row_status(id, McpClient.Status.CONFIGURED)
+	assert_eq(by_version, "%s were set up by a different Godot AI version (v4.5.2)." % names)
+	assert_eq(plain, "%s don't match this editor's server." % names)
+
+
+func test_sweep_names_another_version_only_for_entries_on_our_port() -> void:
+	var launch := PackedStringArray(["uvx", "--from", "godot-ai==4.5.2", "godot-ai", "attach", "--port", "8642"])
+	assert_eq(McpClientConfigurator.pinned_version_from_launch(launch), "4.5.2")
+	assert_eq(McpClientConfigurator.pinned_version_from_launch(PackedStringArray(["python", "-m", "godot_ai", "attach"])), "")
+	assert_eq(ClientJobOwnerScript.other_version("4.5.2", "4.5.3"), "4.5.2")
+	assert_eq(ClientJobOwnerScript.other_version("4.5.2", "4.5.2"), "", "same version is not drift by version")
+	assert_eq(ClientJobOwnerScript.other_version("", "4.5.3"), "", "a dev checkout pins nothing")
+	var stale := McpClient.Status.CONFIGURED_MISMATCH
+	var results := {
+		"cursor": {"status": stale},
+		"claude_desktop": {"status": stale},
+		"gemini_cli": {"status": McpClient.Status.CONFIGURED},
+	}
+	var endpoints := {
+		"cursor": {"port": 8642, "host": "", "known": true},
+		"claude_desktop": {"port": 8642, "host": "studio.example.com", "known": true},
+		"gemini_cli": {"port": 8642, "host": "", "known": true},
+	}
+	var pins := {"cursor": "4.5.2", "claude_desktop": "4.5.2", "gemini_cli": "4.5.2"}
+	ClientJobOwnerScript._mark_other_endpoints(results, endpoints, 8642, pins, "4.5.3")
+	assert_eq(str(results.cursor.get("other_version", "")), "4.5.2")
+	assert_false(results.claude_desktop.has("other_version"), "a server on another machine is another server")
+	assert_false(results.gemini_cli.has("other_version"), "only a stale row is explained")
+
+
 func test_use_with_this_editor_notes_where_the_client_came_from() -> void:
 	## A client moved off a port another program listens on (possibly another
 	## editor) gets a note naming that port and how to move it back. A plain

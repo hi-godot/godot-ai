@@ -174,6 +174,23 @@ func test_cancelled_queued_repair_can_retry_after_reconnect() -> void:
 	jobs.free()
 
 
+func test_repair_switch_is_on_for_new_installs_and_keeps_a_saved_choice() -> void:
+	var settings := EditorInterface.get_editor_settings()
+	var key := McpClientConfigurator.SETTING_AUTO_REPAIR
+	var existed := settings.has_setting(key)
+	var previous: Variant = settings.get_setting(key) if existed else null
+	settings.erase(key)
+	var fresh := McpClientConfigurator.auto_repair_enabled()
+	settings.set_setting(key, false)
+	var saved_off := McpClientConfigurator.auto_repair_enabled()
+	if existed:
+		settings.set_setting(key, previous)
+	else:
+		settings.erase(key)
+	assert_true(fresh, "a new install starts with it on")
+	assert_false(saved_off, "an install with a saved off keeps it")
+
+
 class PausedRepairOwner:
 	extends "res://addons/godot_ai/utils/client_job_owner.gd"
 	var release := Semaphore.new()
@@ -603,7 +620,7 @@ func test_settings_switch_emits_immediate_preference_and_persists() -> void:
 	var switches := tabs.find_children("*", "CheckButton", true, false)
 	var toggle: CheckButton
 	for candidate in switches:
-		if candidate.text == "Automatically repair client configuration":
+		if candidate.text == dock.REPAIR_SWITCH_TEXT:
 			toggle = candidate
 	assert_true(toggle != null, "Settings tab contains the repair switch")
 	var captured: Array = []
