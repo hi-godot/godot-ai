@@ -22,13 +22,22 @@ func _init() -> void:
 	## directly so a later copy-on-write cannot hide an entry written to roaming.
 	## With no Store package, use the conventional roaming path. The wildcard
 	## avoids coupling to the publisher-hash suffix.
+	##
+	## Newer Claude builds moved their user data out of the virtualized Roaming
+	## folder (#1379): the app reads `%LOCALAPPDATA%\Claude-Data\<package>\` and
+	## leaves only a `.user-data-left.*` marker behind. A present `Claude-Data`
+	## package root is therefore the file the app actually loads and comes
+	## first; the legacy MSIX leaf remains for installs that never migrated,
+	## and a fresh migrated leaf is seeded from it so existing servers survive.
 	config_path_candidates = {
 		"windows": [
+			"$LOCALAPPDATA/Claude-Data/Claude_*/claude_desktop_config.json",
 			"$LOCALAPPDATA/Packages/Claude_*/LocalCache/Roaming/Claude/claude_desktop_config.json",
 			"$APPDATA/Claude/claude_desktop_config.json",
 		],
 	}
 	detect_paths = PackedStringArray([
+		"$LOCALAPPDATA/Claude-Data/Claude_*",
 		"$LOCALAPPDATA/Packages/Claude_*",
 	])
 	server_key_path = PackedStringArray(["mcpServers"])
