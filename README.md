@@ -47,10 +47,6 @@ For a new install, use **Godot 4.7 or later in the 4.x series** and an MCP clien
 5. Open a scene and ask your client, **"Which Godot project is open? Show me
    the scene tree."** Check that the nodes match the Scene dock.
 
-<p align="center">
-  <img src="docs/images/dock-v4.png" alt="Godot AI dock showing a connected server and configured clients" width="396">
-</p>
-
 ## Client setup
 
 <details>
