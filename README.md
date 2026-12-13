@@ -3,7 +3,7 @@
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/hero.png">
     <img src="docs/images/hero.webp" alt="Godot AI — The wait is over" width="700">
   </picture><br>
-  <sub>Logo <a href="https://github.com/hi-godot/godot-ai/blob/main/docs/logo/banner/animation.gd">animated</a> with Godot AI.</sub>
+  <sub>Logo <a href="https://github.com/hi-godot/godot-ai/blob/main/docs/logo/banner/animation.gd">created</a> with Godot AI.</sub>
 </p>
 
 # Godot AI
