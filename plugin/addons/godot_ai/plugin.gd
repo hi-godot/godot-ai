@@ -1433,6 +1433,8 @@ func _process(_delta: float) -> void:
 		)
 	if _vision_routing != null:
 		_vision_routing.poll_completed()
+	if _telemetry != null:
+		_telemetry.retry_pending_opt_out()
 
 
 ## Attach editor_logger.gd as a Godot logger so editor-process script

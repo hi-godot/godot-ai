@@ -2033,8 +2033,25 @@ func test_clients_summary_leads_with_what_needs_attention() -> void:
 	assert_eq(McpDockScript.clients_summary_text(1, 2), "1 configured · 2 need attention")
 
 
+func test_clients_summary_says_not_checked_until_a_check_finishes() -> void:
+	## Found while retaking #1373's screenshots: with another server on the
+	## port the check never runs, and the dock said "None configured yet"
+	## beside configured clients.
+	_dock._build_ui()
+	_dock.present_client_work_snapshot({"refresh_completed": false})
+	_dock._refresh_clients_summary()
+	assert_eq(_dock._clients_summary_label.text, "Not checked yet")
+	_dock.present_lifecycle_snapshot({"state": McpServerState.INCOMPATIBLE})
+	assert_eq(_dock._clients_summary_label.text, "Not checked while the server is blocked")
+	_dock.present_lifecycle_snapshot({"state": McpServerState.READY})
+	_dock.present_client_work_snapshot({"refresh_completed": true})
+	_dock._refresh_clients_summary()
+	assert_eq(_dock._clients_summary_label.text, "None configured yet")
+
+
 func test_clients_summary_counts_mismatched_and_failed_rows() -> void:
 	_dock._build_ui()
+	_dock.present_client_work_snapshot({"refresh_completed": true})
 	var ids := McpClientConfigurator.client_ids()
 	_dock._apply_row_status(ids[0], McpClient.Status.CONFIGURED)
 	_dock._apply_row_status(ids[1], McpClient.Status.CONFIGURED_MISMATCH)
