@@ -311,9 +311,14 @@ directories the templates name below their shared root count: a container
 such as `~/.config` exists whether or not the client does. Ambiguous wildcard
 groups return a structured resolution error that status, Configure, Remove,
 and manual instructions surface to the user. Claude Desktop uses this on
-Windows to select its MSIX `LocalCache/Roaming` config without hardcoding the
-Store publisher hash. With no Store package it uses normal roaming; the dock
-never writes divergent copies.
+Windows to select the config file the installed build actually loads without
+hardcoding the Store publisher hash: newer builds moved their user data out of
+the MSIX-virtualized Roaming folder and read
+`%LOCALAPPDATA%\Claude-Data\<package>\claude_desktop_config.json`, so a present
+`Claude-Data` package root is the first candidate; the legacy
+`Packages\Claude_*\LocalCache\Roaming` leaf stays second for installs that never
+migrated, and conventional roaming is the fallback. With no Store package it
+uses normal roaming; the dock never writes divergent copies.
 
 Use wildcard `detect_paths` alongside packaged config candidates so a fresh
 installation still receives an installed badge before it creates a config.

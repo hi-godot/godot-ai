@@ -2657,6 +2657,103 @@ func test_candidate_invalid_roaming_seed_fails_without_private_write() -> void:
 	_remove_dir_recursive(root)
 
 
+## #1379: newer Claude builds migrated their user data out of the MSIX
+## virtualized Roaming folder and read `%LOCALAPPDATA%\Claude-Data\<package>\`
+## instead. A present Claude-Data package root is the file the app actually
+## loads, so it must win over the legacy leaf — and a fresh migrated leaf is
+## seeded from the legacy one so existing servers survive the migration.
+func test_candidate_claude_data_root_is_authoritative_after_msix_migration() -> void:
+	var root := _scratch_dir.path_join("candidate_claude_data")
+	_remove_dir_recursive(root)
+	var data_root := root.path_join("Claude-Data/Claude_store")
+	var data_path := data_root.path_join("claude_desktop_config.json")
+	var legacy_path := root.path_join(
+		"Packages/Claude_store/LocalCache/Roaming/Claude/claude_desktop_config.json"
+	)
+	var roaming_path := root.path_join("Roaming/Claude/claude_desktop_config.json")
+	DirAccess.make_dir_recursive_absolute(data_root)
+	DirAccess.make_dir_recursive_absolute(root.path_join("Packages/Claude_store"))
+	var legacy_seed := JSON.stringify({
+		"mcpServers": {"someone-else": {"command": "keep-me"}},
+	})
+	_write_text(legacy_path, legacy_seed)
+	var client := _make_claude_data_candidate_client(root, roaming_path)
+	assert_eq(
+		client.resolved_config_path(),
+		data_path,
+		"a Claude-Data package root must be the effective config after the MSIX migration",
+	)
+	var configured := McpJsonStrategy.configure(client, "godot-ai", "http://new")
+	assert_eq(configured.get("status"), "ok")
+	assert_true(
+		FileAccess.file_exists(data_path),
+		"Configure must create the leaf the app actually loads",
+	)
+	var migrated = JSON.parse_string(_read_text(data_path))
+	assert_true(
+		migrated.get("mcpServers", {}).has("someone-else"),
+		"the legacy leaf must seed the migrated leaf",
+	)
+	assert_eq(migrated.get("mcpServers", {}).get("godot-ai", {}).get("url"), "http://new")
+	assert_eq(_read_text(legacy_path), legacy_seed, "the legacy seed must stay byte-identical")
+	assert_eq(
+		McpJsonStrategy.check_status(client, "godot-ai", "http://new"),
+		McpClient.Status.CONFIGURED,
+	)
+	var removed := McpJsonStrategy.remove(client, "godot-ai")
+	assert_eq(removed.get("status"), "ok")
+	var after_remove = JSON.parse_string(_read_text(data_path))
+	assert_false(after_remove.get("mcpServers", {}).has("godot-ai"))
+	assert_eq(_read_text(legacy_path), legacy_seed, "Remove must target only the effective config")
+	_remove_dir_recursive(root)
+
+
+## Installs that never migrated keep writing to the legacy MSIX leaf: an
+## absent Claude-Data root must not become a create target.
+func test_candidate_legacy_msix_leaf_still_authoritative_without_claude_data() -> void:
+	var root := _scratch_dir.path_join("candidate_legacy_msix")
+	_remove_dir_recursive(root)
+	var legacy_path := root.path_join(
+		"Packages/Claude_store/LocalCache/Roaming/Claude/claude_desktop_config.json"
+	)
+	var roaming_path := root.path_join("Roaming/Claude/claude_desktop_config.json")
+	DirAccess.make_dir_recursive_absolute(root.path_join("Packages/Claude_store"))
+	var client := _make_claude_data_candidate_client(root, roaming_path)
+	assert_eq(
+		client.resolved_config_path(),
+		legacy_path,
+		"without a Claude-Data root the legacy MSIX leaf stays authoritative",
+	)
+	var configured := McpJsonStrategy.configure(client, "godot-ai", "http://new")
+	assert_eq(configured.get("status"), "ok")
+	assert_true(FileAccess.file_exists(legacy_path))
+	assert_false(
+		FileAccess.file_exists(root.path_join("Claude-Data/Claude_store/claude_desktop_config.json")),
+		"no Claude-Data file may be created without that package root",
+	)
+	_remove_dir_recursive(root)
+
+
+## A Claude-Data directory that exists without any package child is not
+## installation evidence: the legacy leaf stays the effective config.
+func test_candidate_empty_claude_data_directory_falls_back_to_legacy() -> void:
+	var root := _scratch_dir.path_join("candidate_claude_data_empty")
+	_remove_dir_recursive(root)
+	var legacy_path := root.path_join(
+		"Packages/Claude_store/LocalCache/Roaming/Claude/claude_desktop_config.json"
+	)
+	var roaming_path := root.path_join("Roaming/Claude/claude_desktop_config.json")
+	DirAccess.make_dir_recursive_absolute(root.path_join("Claude-Data"))
+	DirAccess.make_dir_recursive_absolute(root.path_join("Packages/Claude_store"))
+	var client := _make_claude_data_candidate_client(root, roaming_path)
+	assert_eq(
+		client.resolved_config_path(),
+		legacy_path,
+		"an empty Claude-Data directory must not become the create target",
+	)
+	_remove_dir_recursive(root)
+
+
 func test_ordered_config_candidates_define_fresh_create_target() -> void:
 	var root := _scratch_dir.path_join("candidate_create")
 	_remove_dir_recursive(root)
@@ -6229,17 +6326,23 @@ func test_claude_desktop_declares_flat_attach_shape() -> void:
 	var client := McpClientRegistry.get_by_id("claude_desktop")
 	assert_eq(client.command_shape, McpClient.CommandShape.FLAT)
 	var windows_candidates: Array = client.config_path_candidates.get("windows", [])
-	assert_eq(windows_candidates.size(), 2)
-	assert_contains(str(windows_candidates[0]), "Packages/Claude_*")
+	assert_eq(windows_candidates.size(), 3)
+	assert_contains(
+		str(windows_candidates[0]),
+		"Claude-Data/Claude_*/claude_desktop_config.json",
+		"the migrated Claude-Data location is the first Windows candidate (#1379)",
+	)
+	assert_contains(str(windows_candidates[1]), "Packages/Claude_*")
 	assert_eq(
-		str(windows_candidates[1]),
+		str(windows_candidates[2]),
 		"$APPDATA/Claude/claude_desktop_config.json",
-		"the second candidate is the deterministic conventional roaming fallback",
+		"the last candidate is the deterministic conventional roaming fallback",
 	)
 	assert_false(
 		str(windows_candidates[0]).contains("pzs8sxrjxfjjc"),
 		"the Store publisher hash must not be hardcoded",
 	)
+	assert_true(client.detect_paths.has("$LOCALAPPDATA/Claude-Data/Claude_*"))
 	assert_true(client.detect_paths.has("$LOCALAPPDATA/Packages/Claude_*"))
 	assert_true(client.command_legacy_keys.has("url"), "URL migration must remove the legacy key")
 	assert_true(client.command_env_legacy_keys.has("UV_LINK_MODE"), "legacy bridge env pin must be removed")
@@ -8499,6 +8602,28 @@ func _make_opencode_shape_client(paths: PackedStringArray) -> McpClient:
 func _make_candidate_json_client(root: String, roaming_path: String) -> McpClient:
 	var client := _make_test_json_client(roaming_path)
 	var candidates := [
+		root.path_join(
+			"Packages/Claude_*/LocalCache/Roaming/Claude/claude_desktop_config.json"
+		),
+		roaming_path,
+	]
+	client.config_path_candidates = {
+		"darwin": candidates,
+		"windows": candidates,
+		"linux": candidates,
+		"unix": candidates,
+	}
+	return client
+
+
+## Candidates in the order the shipped Claude Desktop descriptor declares
+## them (#1379): the migrated `Claude-Data` package root, the legacy
+## MSIX-virtualized `LocalCache/Roaming` leaf, then conventional roaming.
+func _make_claude_data_candidate_client(root: String, roaming_path: String) -> McpClient:
+	var client := _make_test_json_client(roaming_path)
+	client.display_name = "Claude Desktop Path Test"
+	var candidates := [
+		root.path_join("Claude-Data/Claude_*/claude_desktop_config.json"),
 		root.path_join(
 			"Packages/Claude_*/LocalCache/Roaming/Claude/claude_desktop_config.json"
 		),
