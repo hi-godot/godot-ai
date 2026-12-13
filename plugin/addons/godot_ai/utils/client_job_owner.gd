@@ -731,6 +731,11 @@ func _finish_repair_attempt(client_id: String, action: String, result: Dictionar
 	var attempt: Dictionary = _repair_keys_in_flight.get(client_id, {})
 	var key := str(attempt.get("key", ""))
 	_repair_keys_in_flight.erase(client_id)
+	## A repair that found its old port in use wrote nothing: a later sweep may
+	## try again once that port is free.
+	if not key.is_empty() and result.get("status") == "deferred":
+		_repair_attempts.erase(key)
+		return false
 	if (
 		not key.is_empty() and result.get("status") == "cancelled"
 		and result.get("mutation_started", true) == false
@@ -948,6 +953,7 @@ func _run_status_refresh(
 ) -> Dictionary:
 	var results: Dictionary = {}
 	var endpoints: Dictionary = {}
+	var pins: Dictionary = {}
 	var resolved_launch := ClientConfigurator.resolve_attach_launch(context)
 	for probe in probes:
 		var client_id := String(probe.get("id", ""))
@@ -969,7 +975,15 @@ func _run_status_refresh(
 			"repair_generation": int(context.get("repair_generation", -1)),
 		}
 		_note_endpoint(results, endpoints, client_id, details)
-	_mark_other_endpoints(results, endpoints, int(context.get("http_port", ClientConfigurator.http_port())))
+		if details.has("launch_values"):
+			pins[client_id] = ClientConfigurator.pinned_version_from_launch(details["launch_values"])
+	_mark_other_endpoints(
+		results,
+		endpoints,
+		int(context.get("http_port", ClientConfigurator.http_port())),
+		pins,
+		ClientConfigurator._pypi_pin_version(str(context.get("plugin_version", ""))),
+	)
 	return {"results": results, "generation": generation}
 
 
@@ -1007,7 +1021,13 @@ static func _note_endpoint(
 ## Auto-repair and the drift banner's Reconfigure leave both kinds alone;
 ## the row's own button still moves them. One listener check per sweep, on
 ## the status worker.
-static func _mark_other_endpoints(results: Dictionary, endpoints: Dictionary, our_port: int) -> void:
+##
+## A stale entry that already names our port but pins another Godot AI
+## version (`pins`, against `our_pin`) gets `other_version`, so the drift
+## banner can say why it is stale.
+static func _mark_other_endpoints(
+	results: Dictionary, endpoints: Dictionary, our_port: int, pins: Dictionary = {}, our_pin: String = ""
+) -> void:
 	var local_ports := {}
 	for client_id in endpoints:
 		var row: Dictionary = results[client_id]
@@ -1021,6 +1041,10 @@ static func _mark_other_endpoints(results: Dictionary, endpoints: Dictionary, ou
 			row["hold"] = {"reason": "remote", "host": str(endpoint["host"]), "port": port}
 		elif port != our_port:
 			local_ports[client_id] = port
+		else:
+			var version := other_version(str(pins.get(client_id, "")), our_pin)
+			if not version.is_empty():
+				row["other_version"] = version
 	if local_ports.is_empty():
 		return
 	var occupancy := PortResolver.ports_occupancy(local_ports.values())
@@ -1035,6 +1059,12 @@ static func _mark_other_endpoints(results: Dictionary, endpoints: Dictionary, ou
 					row["hold"] = {"reason": "elsewhere", "port": port}
 			PortResolver.PortOccupancy.UNKNOWN:
 				(results[client_id] as Dictionary)["hold"] = {"reason": "unchecked", "port": port}
+
+
+## `pin` when it names a Godot AI version other than `our_pin`; "" when
+## either is unknown (a dev checkout pins nothing) or they match.
+static func other_version(pin: String, our_pin: String) -> String:
+	return pin if not pin.is_empty() and not our_pin.is_empty() and pin != our_pin else ""
 
 
 func _poll_refresh() -> void:

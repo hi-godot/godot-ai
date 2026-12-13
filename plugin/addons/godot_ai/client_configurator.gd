@@ -215,7 +215,7 @@ static func ensure_settings_registered() -> void:
 	_register_port_setting(es, McpSettings.SETTING_HTTP_PORT, DEFAULT_HTTP_PORT)
 	_register_port_setting(es, SETTING_WS_PORT, DEFAULT_WS_PORT)
 	_register_bool_setting(es, SETTING_STARTUP_TRACE, false)
-	_register_bool_setting(es, SETTING_AUTO_REPAIR, false)
+	_register_bool_setting(es, SETTING_AUTO_REPAIR, true)
 	_register_bool_setting(es, SETTING_KEEP_SERVER_ON_EXIT, false)
 	_register_string_setting(es, McpSettings.SETTING_EXCLUDED_DOMAINS, "")
 	_register_bool_setting(es, McpSettings.SETTING_TELEMETRY_ENABLED, true)
@@ -250,6 +250,16 @@ static func _register_client_scope_setting(es: EditorSettings) -> void:
 		"hint": PROPERTY_HINT_ENUM,
 		"hint_string": ",".join(PackedStringArray(McpSettings.CLIENT_SCOPES)),
 	})
+
+
+## Whether to keep this project's clients up to date on its own. On unless
+## the user turned it off: it only touches entries they set up from this
+## project with Configure, never one another running editor is using.
+static func auto_repair_enabled() -> bool:
+	var es := EditorInterface.get_editor_settings()
+	if es == null:
+		return false
+	return bool(es.get_setting(SETTING_AUTO_REPAIR)) if es.has_setting(SETTING_AUTO_REPAIR) else true
 
 
 static func _register_bool_setting(es: EditorSettings, key: String, default_value: bool) -> void:
@@ -733,6 +743,11 @@ static func _repair_locked(client: Client, context: Dictionary, launch: Dictiona
 		return {"status": "unchanged", "message": "Client configuration is current."}
 	if not bool(launch.get("ok", false)):
 		return skipped
+	## The port probe can take a moment; a cancellation that arrives during it
+	## still stops the write.
+	var port_hold := _repair_port_hold(stored.launch, context)
+	if not port_hold.is_empty():
+		return port_hold
 	if cancelled.is_valid() and cancelled.call():
 		return {"status": "cancelled", "mutation_started": false, "message": "Automatic repair cancelled before writing."}
 	var result := (
@@ -747,6 +762,47 @@ static func _repair_locked(client: Client, context: Dictionary, launch: Dictiona
 		else:
 			verified["message"] = "Configuration repaired, but ownership refresh failed; use Configure before the next automatic repair."
 	return verified
+
+
+## Test seam: a `PortResolver.PortOccupancy` value, or a Callable taking the
+## port and returning one, that `_repair_port_hold` uses instead of reading
+## this machine's listeners.
+static var _repair_occupancy_for_tests: Variant = null
+
+
+## The sweep queues a repair only when the entry's old port is free, but the
+## repair can wait behind another action while a second editor starts on that
+## port. Rechecked under the lock right before writing: when the port is in
+## use, cannot be checked, or is not on this machine, the entry stays as it is
+## and the repair is `deferred`, which keeps its attempt for a later sweep.
+## `stored_launch` is what the entry holds: the caller verified it against the
+## entry just before.
+static func _repair_port_hold(stored_launch: Dictionary, context: Dictionary) -> Dictionary:
+	var values := PackedStringArray([str(stored_launch.get("command", ""))])
+	var args: Variant = stored_launch.get("args", [])
+	if args is Array or args is PackedStringArray:
+		for arg in args:
+			values.append(str(arg))
+	var endpoint := entry_endpoint(values)
+	var local := bool(endpoint.get("known", false)) and str(endpoint.get("host", "")).is_empty()
+	var port := int(endpoint.get("port", 0))
+	if local and port == int(context.get("http_port", http_port())):
+		return {}
+	var occupancy := PortResolver.PortOccupancy.UNKNOWN
+	if local:
+		if _repair_occupancy_for_tests is int:
+			occupancy = int(_repair_occupancy_for_tests)
+		elif _repair_occupancy_for_tests is Callable:
+			occupancy = int((_repair_occupancy_for_tests as Callable).call(port))
+		else:
+			occupancy = int(PortResolver.ports_occupancy([port]).get(port, PortResolver.PortOccupancy.UNKNOWN))
+	if occupancy == PortResolver.PortOccupancy.FREE:
+		return {}
+	return {
+		"status": "deferred",
+		"mutation_started": false,
+		"message": "Automatic repair waited: the entry's current server port is in use or could not be checked.",
+	}
 
 
 static func check_status(id: String) -> Client.Status:
@@ -1436,6 +1492,16 @@ static func manual_command(id: String) -> String:
 ## and a URL entry's `scheme://host:port/...`. Returns `{"port", "host",
 ## "known"}`; `host` is empty for this machine. Any other form is not
 ## guessed at: `known` is false.
+## The `godot-ai==X` pin in an entry's launch values; "" when it has none
+## (a dev checkout runs its own venv and pins nothing).
+static func pinned_version_from_launch(launch: PackedStringArray) -> String:
+	for value in launch:
+		var at := value.find("godot-ai==")
+		if at >= 0:
+			return value.substr(at + "godot-ai==".length()).strip_edges()
+	return ""
+
+
 static func entry_endpoint(values: PackedStringArray) -> Dictionary:
 	var unknown := {"port": 0, "host": "", "known": false}
 	var port_texts: Array[String] = []

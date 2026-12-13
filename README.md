@@ -92,6 +92,33 @@ run inside that project.
 </details>
 
 <details>
+<summary><strong>Two editors at once</strong></summary>
+
+Two Godot editors share one Godot AI server and one client entry when they use
+the same ports and Godot AI version. The AI lists the connected editors with the
+`session_manage` tool's `list` op and picks one for the commands that follow
+with `session_activate`.
+
+When the AI works in both editors at once, for example with parallel agents, it
+must pass the `session_id` argument on every tool call instead of using
+`session_activate`. Switching the active editor affects the other agent too.
+
+If the projects have different Godot AI versions, the second editor cannot join.
+Change **Server Ports** in the **Settings** tab of **Clients & Tools**. This
+updates the Godot Editor Settings for every project in the same install. The
+first editor uses the new ports after it reloads and then needs its clients
+reconfigured.
+
+Most clients keep one `godot-ai` entry per user, such as in
+`~/.cursor/mcp.json`. Pressing **Configure** rewrites this shared entry. Press
+**Configure** in the second editor to redirect the client to it. To restore the
+first editor's entry, press **Configure** or **Use With This Editor** in the
+first editor. For independent ports, use a separate Godot install. Place a
+`._sc_` or `_sc_` file next to its executable for self-contained mode.
+
+</details>
+
+<details>
 <summary><strong>GDScript and C#</strong></summary>
 
 GDScript is fully supported: scripts are parse-validated, hot-reloaded,

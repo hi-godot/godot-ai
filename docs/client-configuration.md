@@ -702,9 +702,12 @@ and relocated directories follow the
 
 ## Automatic repair
 
-The Settings tab has an **Automatically repair client configuration** switch,
-which defaults to off (`godot_ai/auto_reconfigure_clients`). After the editor
-connects to an authenticated backend, enabling it repairs changed launch
+The Settings tab has a **Keep this project's clients up to date** switch,
+which is on for new installs (`godot_ai/auto_reconfigure_clients`); an install
+that existed before keeps its saved setting. It leaves alone a client whose port
+another program, such as another open editor, is listening on, and one the
+status check could not place; the button on the client's row moves those.
+After the editor connects to an authenticated backend, enabling it repairs changed launch
 settings only for entries this project explicitly configured. A successful
 Configure records the exact launch even when the switch is off. Configure from
 another project explicitly transfers ownership of that entry.

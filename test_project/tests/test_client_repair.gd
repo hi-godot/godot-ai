@@ -28,9 +28,13 @@ func setup() -> void:
 	_context = McpClientConfigurator.capture_launch_context()
 	_context["owner_project"] = "fixture-project-A"
 	_target = Ownership.target(_client, "godot-ai", PackedStringArray())
+	## Repairs here move entries off ports nothing listens on; the tests that
+	## care about a busy port say so.
+	McpClientConfigurator._repair_occupancy_for_tests = McpPortResolver.PortOccupancy.FREE
 
 
 func teardown() -> void:
+	McpClientConfigurator._repair_occupancy_for_tests = null
 	McpClientRegistry._by_id.erase(_client.id)
 	DirAccess.remove_absolute(_path)
 	DirAccess.remove_absolute(Ownership.record_path(_target))
@@ -174,6 +178,23 @@ func test_cancelled_queued_repair_can_retry_after_reconnect() -> void:
 	jobs.free()
 
 
+func test_repair_switch_is_on_for_new_installs_and_keeps_a_saved_choice() -> void:
+	var settings := EditorInterface.get_editor_settings()
+	var key := McpClientConfigurator.SETTING_AUTO_REPAIR
+	var existed := settings.has_setting(key)
+	var previous: Variant = settings.get_setting(key) if existed else null
+	settings.erase(key)
+	var fresh := McpClientConfigurator.auto_repair_enabled()
+	settings.set_setting(key, false)
+	var saved_off := McpClientConfigurator.auto_repair_enabled()
+	if existed:
+		settings.set_setting(key, previous)
+	else:
+		settings.erase(key)
+	assert_true(fresh, "a new install starts with it on")
+	assert_false(saved_off, "an install with a saved off keeps it")
+
+
 class PausedRepairOwner:
 	extends "res://addons/godot_ai/utils/client_job_owner.gd"
 	var release := Semaphore.new()
@@ -294,6 +315,67 @@ func test_cancelled_repair_preserves_other_clients_in_deferred_reconnect_refresh
 	if not completed.is_empty():
 		assert_true(completed[0].has("codex"))
 		assert_true(completed[0].has("cursor"), "retry must not displace another client's deferred reconnect status")
+	jobs.quiesce()
+	jobs.free()
+
+
+func test_repair_waits_while_a_server_listens_on_the_entry_port() -> void:
+	## The sweep saw port 8000 free and queued the repair; another editor then
+	## started there. The entry still serves that editor, so it stays.
+	## This editor's own port is pinned so it never matches the entry's.
+	_context["http_port"] = 18642
+	_enroll(_launch(8000))
+	for occupancy in [McpPortResolver.PortOccupancy.OCCUPIED, McpPortResolver.PortOccupancy.UNKNOWN]:
+		McpClientConfigurator._repair_occupancy_for_tests = occupancy
+		var held := _repair(_launch(8123))
+		assert_eq(held.get("status"), "deferred", str(occupancy))
+		assert_eq(held.get("mutation_started"), false)
+		var stored: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(_path))
+		assert_eq(stored.mcpServers["godot-ai"].args, _launch(8000).args, "the entry still names port 8000")
+		assert_eq(Ownership.read(_target).launch.args, _launch(8000).args)
+	McpClientConfigurator._repair_occupancy_for_tests = McpPortResolver.PortOccupancy.FREE
+	assert_eq(_repair(_launch(8123)).get("status"), "ok", "once the port is free, the repair goes ahead")
+
+
+func test_repair_of_an_entry_on_this_editors_port_ignores_that_port_being_busy() -> void:
+	## This editor's own server listens on the port the entry names: nothing
+	## is taken from another editor, so the repair needs no free port.
+	_context["http_port"] = 8000
+	_enroll(_launch(8000))
+	McpClientConfigurator._repair_occupancy_for_tests = McpPortResolver.PortOccupancy.OCCUPIED
+	assert_eq(_repair(_launch(8123)).get("status"), "ok")
+
+
+func test_cancellation_during_the_port_probe_still_stops_the_write() -> void:
+	_context["http_port"] = 18642
+	_enroll(_launch(8000))
+	## Repair is switched off while the probe runs; the probe still finds
+	## the port free.
+	var probed := [false]
+	McpClientConfigurator._repair_occupancy_for_tests = func(_port: int) -> int:
+		probed[0] = true
+		return McpPortResolver.PortOccupancy.FREE
+	var result := _repair(_launch(8123), func() -> bool: return probed[0])
+	assert_true(probed[0])
+	assert_eq(result.get("status"), "cancelled")
+	assert_eq(result.get("mutation_started"), false)
+	var stored: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(_path))
+	assert_eq(stored.mcpServers["godot-ai"].args, _launch(8000).args)
+
+
+func test_a_deferred_repair_keeps_its_attempt_for_a_later_sweep() -> void:
+	var jobs := Jobs.new()
+	jobs._accepting_work = true
+	jobs._repair_allowed = true
+	jobs._action_threads["occupied"] = null
+	var results := {_client.id: {"status": McpClient.Status.CONFIGURED_MISMATCH, "repair_attempt_key": "deferred-key", "repair_generation": jobs._repair_generation}}
+	jobs._queue_repairs(results)
+	jobs._pending_actions.clear()
+	assert_false(jobs._finish_repair_attempt(_client.id, "repair", {"status": "deferred", "mutation_started": false}))
+	assert_false(jobs._repair_attempts.has("deferred-key"))
+	jobs._queue_repairs(results)
+	assert_eq(jobs._pending_actions.size(), 1, "the next sweep may try again")
+	jobs._action_threads.clear()
 	jobs.quiesce()
 	jobs.free()
 
@@ -603,7 +685,7 @@ func test_settings_switch_emits_immediate_preference_and_persists() -> void:
 	var switches := tabs.find_children("*", "CheckButton", true, false)
 	var toggle: CheckButton
 	for candidate in switches:
-		if candidate.text == "Automatically repair client configuration":
+		if candidate.text == dock.REPAIR_SWITCH_TEXT:
 			toggle = candidate
 	assert_true(toggle != null, "Settings tab contains the repair switch")
 	var captured: Array = []

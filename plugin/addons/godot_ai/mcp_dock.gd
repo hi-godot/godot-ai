@@ -34,6 +34,7 @@ const PortPickerPanelScript := preload("res://addons/godot_ai/dock_panels/port_p
 const VisionRoutingScript := preload("res://addons/godot_ai/vision_routing.gd")
 
 const DEV_MODE_SETTING := McpSettings.SETTING_DEV_MODE
+const REPAIR_SWITCH_TEXT := "Keep this project's clients up to date"
 ## "Change the port + reconfigure your clients" guide. Surfaced from the crash
 ## panel when a foreign process holds the HTTP port — the one piece of recovery
 ## (per-client config rewrite) that doesn't fit in the inline crash body.
@@ -225,6 +226,9 @@ var _server_restart_in_progress := false
 ## repeated explicit refreshes don't repaint identical text. Mirrors the
 ## `_last_server_status` pattern used by the crash panel.
 var _last_mismatched_ids: Array[String] = []
+## The `other_version` each of those rows had when the banner was drawn: a
+## pin that changes or clears while the same clients stay stale redraws it.
+var _last_drift_versions: Array[String] = []
 ## Copied plugin-lifetime client-job state. This contains no Thread, mutex,
 ## cancellation map, generation, or mutable owner record.
 var _client_work_snapshot: Dictionary = {
@@ -2315,7 +2319,7 @@ func present_client_action_result(
 ) -> void:
 	_report_prewarm_outcome(client_id, prewarm)
 	_finalize_action_buttons(client_id)
-	if result.get("status") in ["cancelled", "skipped", "unchanged"]:
+	if result.get("status") in ["cancelled", "deferred", "skipped", "unchanged"]:
 		_moved_from.erase(client_id)
 		var row: Dictionary = _client_rows.get(client_id, {})
 		if not row.is_empty():
@@ -2994,8 +2998,7 @@ func _on_tools_discard_confirmed() -> void:
 func _load_repair_setting() -> void:
 	if _repair_toggle == null:
 		return
-	var settings := EditorInterface.get_editor_settings()
-	_repair_toggle.set_pressed_no_signal(settings != null and settings.has_setting(ClientConfigurator.SETTING_AUTO_REPAIR) and bool(settings.get_setting(ClientConfigurator.SETTING_AUTO_REPAIR)))
+	_repair_toggle.set_pressed_no_signal(ClientConfigurator.auto_repair_enabled())
 
 
 func _build_settings_tab(tabs: TabContainer) -> void:
@@ -3045,13 +3048,21 @@ func _build_settings_tab(tabs: TabContainer) -> void:
 	settings_tab.add_child(HSeparator.new())
 
 	_repair_toggle = CheckButton.new()
-	_repair_toggle.text = "Automatically repair client configuration"
-	_repair_toggle.tooltip_text = "Repair launch settings only for entries this project explicitly configured. Disabled, externally edited, or ambiguous entries require Configure."
+	_repair_toggle.text = REPAIR_SWITCH_TEXT
 	_load_repair_setting()
 	_repair_toggle.toggled.connect(func(enabled: bool) -> void:
 		settings_apply_requested.emit({"auto_reconfigure_clients": enabled}, false)
 	)
 	settings_tab.add_child(_repair_toggle)
+	var repair_hint := Label.new()
+	repair_hint.text = (
+		"Fixes clients you set up from this project when its ports or settings change."
+		+ " Never changes a client another open editor is using."
+	)
+	repair_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	repair_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	Palette.tint(repair_hint, Palette.ROLE_MUTED)
+	settings_tab.add_child(repair_hint)
 
 	## Same shape as the switch above (label on the button, flips on the
 	## right) so the two general preferences read as one group.
@@ -3369,6 +3380,7 @@ func present_client_status_refresh_results(results: Dictionary) -> void:
 		)
 		if _client_rows.has(String(client_id)):
 			_client_rows[String(client_id)]["hold"] = result.get("hold", {})
+			_client_rows[String(client_id)]["other_version"] = str(result.get("other_version", ""))
 	_refresh_clients_summary()
 
 
@@ -3403,9 +3415,13 @@ func _refresh_drift_banner(mismatched_ids: Array[String]) -> void:
 	## site shouldn't make us repaint identical content.
 	mismatched_ids = mismatched_ids.duplicate()
 	mismatched_ids.sort()
-	if mismatched_ids == _last_mismatched_ids:
+	var row_versions: Array[String] = []
+	for id in mismatched_ids:
+		row_versions.append(str(_client_rows.get(id, {}).get("other_version", "")))
+	if mismatched_ids == _last_mismatched_ids and row_versions == _last_drift_versions:
 		return
 	_last_mismatched_ids = mismatched_ids
+	_last_drift_versions = row_versions
 	if mismatched_ids.is_empty():
 		_drift_banner.visible = false
 		return
@@ -3422,6 +3438,16 @@ func _refresh_drift_banner(mismatched_ids: Array[String]) -> void:
 	## message, so the label counts and the tooltip names them.
 	var subject := ", ".join(names) if names.size() <= 3 else "%d clients" % names.size()
 	_drift_label.text = "%s %s match this editor's server." % [subject, verb]
+	## Same server, older or newer pin: say so, so one click explains itself.
+	var versions := {}
+	for id in mismatched_ids:
+		versions[str(_client_rows.get(id, {}).get("other_version", ""))] = true
+	if not versions.has(""):
+		_drift_label.text = "%s %s set up by a different Godot AI version (%s)." % [
+			subject,
+			"was" if mismatched_ids.size() == 1 else "were",
+			", ".join(PackedStringArray(versions.keys().map(func(v: String) -> String: return "v" + v))),
+		]
 	_drift_label.tooltip_text = _wrap_tooltip(", ".join(names)) if names.size() > 3 else ""
 	_drift_label.mouse_filter = Control.MOUSE_FILTER_PASS
 	if _drift_btn != null:
