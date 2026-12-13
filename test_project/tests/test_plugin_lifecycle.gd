@@ -818,6 +818,27 @@ func test_deferred_clients_do_not_block_startup_and_are_named_for_configure() ->
 	)
 	assert_true(label.contains("Cursor (its configuration could not be read: unexpected token)"), label)
 	assert_true(label.contains("Configure"), label)
+	## Clients that share a reason are named together and the reason is said
+	## once: a banner that defers every client must stay one sentence long.
+	var drift := "its godot-ai entry differs from what Configure wrote before the update"
+	plugin._post_update_deferred = [
+		{"id": "pi", "reason": drift},
+		{"id": "cursor", "reason": "its configuration could not be read: unexpected token"},
+		{"id": "codex", "reason": drift},
+	]
+	var grouped := plugin._post_update_complete_label()
+	assert_true(
+		grouped.ends_with(
+			" Not migrated: Pi Agent, Codex (godot-ai entry differs from what Configure wrote before the update);"
+			+ " Cursor (its configuration could not be read: unexpected token). Use Configure to replace them."
+		),
+		grouped
+	)
+	assert_eq(grouped.count("differs from what Configure wrote"), 1, grouped)
+	plugin._post_update_deferred = [
+		{"id": "pi", "reason": drift},
+		{"id": "cursor", "reason": "its configuration could not be read: unexpected token"},
+	]
 	var dock := Dock.new()
 	dock._build_ui()
 	plugin._dock = dock

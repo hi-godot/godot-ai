@@ -1267,13 +1267,26 @@ func _post_update_complete_label() -> String:
 	)
 	if _post_update_deferred.is_empty():
 		return text
-	var named: Array[String] = []
+	## Clients sharing a reason are named together and the reason is said once:
+	## an update that defers every client must not repeat one sentence per client.
+	var reasons: Array[String] = []
+	var names_by_reason := {}
 	for entry in _post_update_deferred:
 		var client_id := str(entry.get("id", ""))
 		var client := McpClientRegistry.get_by_id(client_id)
 		var name: String = client.display_name if client != null else client_id
-		named.append("%s (%s)" % [name, str(entry.get("reason", "not migrated"))])
-	return text + " Not migrated: %s. Use Configure to replace them." % ", ".join(named)
+		var reason := str(entry.get("reason", "not migrated"))
+		if not names_by_reason.has(reason):
+			reasons.append(reason)
+			names_by_reason[reason] = []
+		names_by_reason[reason].append(name)
+	var named: Array[String] = []
+	for reason in reasons:
+		var names: Array = names_by_reason[reason]
+		## "its ..." describes one client; several share the reason without it.
+		var shown := reason if names.size() == 1 else reason.trim_prefix("its ")
+		named.append("%s (%s)" % [", ".join(names), shown])
+	return text + " Not migrated: %s. Use Configure to replace them." % "; ".join(named)
 
 
 ## Sole release point for ordinary work and the server lifecycle. Keeping
