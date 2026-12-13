@@ -244,6 +244,8 @@ var _update_install_in_flight := false
 # Dev-mode only
 var _dev_section: VBoxContainer
 var _server_label: Label
+## The backend flavor, on its own line so it does not widen the dock.
+var _server_tag_label: Label
 var _reload_btn: Button
 var _setup_section: VBoxContainer
 var _setup_container: VBoxContainer
@@ -632,6 +634,9 @@ func _build_ui() -> void:
 	_server_label = Label.new()
 	Palette.tint(_server_label, Palette.ROLE_MUTED)
 	_dev_section.add_child(_server_label)
+	_server_tag_label = Label.new()
+	Palette.tint(_server_tag_label, Palette.ROLE_MUTED)
+	_dev_section.add_child(_server_tag_label)
 	_refresh_server_label()
 
 	var btn_row := HBoxContainer.new()
@@ -1387,16 +1392,16 @@ func _refresh_server_label(server_status: Dictionary = {}) -> void:
 	var ws_port := int(_lifecycle_snapshot.get("resolved_ws_port", 0))
 	if ws_port <= 0:
 		ws_port = ClientConfigurator.ws_port()
-	var text := "WS: %d  HTTP: %d" % [ws_port, ClientConfigurator.http_port()]
+	_server_label.text = "WS: %d  HTTP: %d" % [ws_port, ClientConfigurator.http_port()]
 	if server_status.is_empty():
 		server_status = _lifecycle_snapshot
 	var ownership := _server_ownership_tag(
 		int(server_status.get("state", ServerStateScript.UNINITIALIZED)),
 		int(server_status.get("server_pid", -1)),
 	)
-	if not ownership.is_empty():
-		text += "  ·  %s" % ownership
-	_server_label.text = text
+	if _server_tag_label != null:
+		_server_tag_label.text = ownership
+		_server_tag_label.visible = not ownership.is_empty()
 
 
 ## #838/#816 step 11: name which backend flavor the editor is riding.
