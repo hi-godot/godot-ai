@@ -3,7 +3,7 @@
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/hero.png">
     <img src="docs/images/hero.webp" alt="Godot AI — The wait is over" width="700">
   </picture><br>
-  <sub>Logo animated in Godot 4.8 with Godot AI. <a href="docs/logo/">View the scene</a></sub>
+  <sub>Logo animated in Godot 4.8 with Godot AI. <a href="docs/downloads/Godot-AI-Logo.zip?raw=true">Download the logo project (ZIP)</a> · <a href="docs/logo/">Source</a></sub>
 </p>
 
 # Godot AI
@@ -19,7 +19,9 @@ signals, or run tests. [Browse the tools](docs/TOOLS.md).
 
 <p align="center">
   <img src="docs/images/signal.webp" alt="The early 2026 HUD gives way to a new, interactive dashboard over a neon skyline" width="800"><br>
-  <em>We rebuilt our early 2026 HUD entirely in code with Godot AI, without using AI-generated art assets. <a href="docs/showcase/">Run the new HUD in Godot</a></em>
+  <em>We rebuilt our early 2026 HUD entirely in code with Godot AI, without using AI-generated art assets.</em><br>
+  <a href="docs/downloads/Signal-HUD.zip?raw=true">Download the HUD project (ZIP)</a> · <a href="docs/showcase/">Source and controls</a><br>
+  <sub>Extract the ZIP. Import the extracted folder in Godot and press <strong>F5</strong>.</sub>
 </p>
 
 ## Quick start
@@ -129,12 +131,6 @@ requires a .NET editor. Run the build separately to see compiler errors.
 
 - "Add a Camera3D named MainCamera under the scene root."
 - "Run the scene test suite and explain any failures."
-- "Build a block world where I can place blocks, remove them, and save my game."
-
-<p align="center">
-  <img src="docs/images/blockarena.gif" alt="Block-world game built with Godot AI" width="640"><br>
-  <em><a href="https://github.com/dsarno/save-system-godot-claude">View the block-world game source</a></em>
-</p>
 
 ## Security
 
