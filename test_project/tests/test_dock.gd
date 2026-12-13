@@ -1908,6 +1908,7 @@ func test_foreign_incompatible_body_names_concrete_free_ports() -> void:
 	## also fires for an incompatible godot-ai server that commonly holds both
 	## ports, so suggesting only http would leave the new server unable to
 	## bind ws.
+	_dock._build_ui()
 	var http_port := McpClientConfigurator.http_port()
 	var free_http := McpClientConfigurator.suggest_free_port(http_port + 1)
 	var free_ws := McpClientConfigurator.suggest_free_port(McpClientConfigurator.ws_port() + 1)

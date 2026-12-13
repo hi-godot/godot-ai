@@ -2430,7 +2430,7 @@ static func stale_pre_v4_message(port: int, version: String) -> String:
 		"Port %d is held by a Godot AI %s server that an AI client attached before the update "
 		+ "keeps alive. Quit and relaunch that client (restarting its MCP server is not enough); "
 		+ "the old server exits on its own within about three minutes, and the editor retries "
-		+ "meanwhile. Otherwise click Replace Server… afterwards."
+		+ "meanwhile. Otherwise click Reload Plugin afterwards."
 	) % [port, version]
 
 

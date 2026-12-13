@@ -11,6 +11,7 @@ func suite_name() -> String:
 	return "telemetry_toggle"
 
 
+const GodotAiPlugin := preload("res://addons/godot_ai/plugin.gd")
 const _ENV1 := "GODOT_AI_DISABLE_TELEMETRY"
 const _ENV2 := "DISABLE_TELEMETRY"
 
@@ -52,6 +53,28 @@ func _make_dock_with_toggle() -> Array:
 	var toggle := CheckButton.new()
 	dock._telemetry_toggle = toggle
 	return [dock, toggle]
+
+
+func test_turning_telemetry_off_reaches_the_launch_policy_without_a_reload() -> void:
+	## CodeRabbit #1373: the switch applies at once, so the next Configure
+	## must write `--disable-telemetry`; the resolved endpoints are kept.
+	var saved_policy: Dictionary = McpClientConfigurator._endpoint_policy_snapshot.duplicate(true)
+	var saved_context: Dictionary = McpClientConfigurator._launch_context_snapshot.duplicate(true)
+	var plugin := GodotAiPlugin.new()
+	plugin._endpoint_policy = {
+		"http_port": 18642, "ws_port": 19542, "excluded_domains": "", "allow_hosts": "",
+		"keep_alive": false, "telemetry_enabled": true,
+	}
+	plugin._on_dock_settings_apply_requested({"telemetry_enabled": false}, false)
+	var policy: Dictionary = plugin._endpoint_policy.duplicate(true)
+	var context: Dictionary = McpClientConfigurator._launch_context_snapshot.duplicate(true)
+	plugin.free()
+	McpClientConfigurator._endpoint_policy_snapshot = saved_policy
+	McpClientConfigurator._launch_context_snapshot = saved_context
+	assert_false(bool(policy.get("telemetry_enabled", true)))
+	assert_eq(int(policy.get("http_port", 0)), 18642, "the resolved endpoint is kept")
+	assert_eq(int(policy.get("ws_port", 0)), 19542)
+	assert_false(bool(context.get("telemetry_enabled", true)), "Configure's launch context carries the opt-out")
 
 
 func test_toggle_disabled_when_godot_ai_disable_telemetry_set() -> void:

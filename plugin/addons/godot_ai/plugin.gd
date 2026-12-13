@@ -1046,6 +1046,13 @@ func _on_dock_settings_apply_requested(changes: Dictionary, reload: bool) -> voi
 	## re-asserts it from `Telemetry._on_connection_state_changed` anyway.
 	if _telemetry != null:
 		_telemetry.assert_opt_out()
+	## Telemetry applies without a reload, so the launch policy Configure
+	## writes from must carry the new value: the opt-out rides the attach
+	## argv (`--disable-telemetry`). The resolved endpoints stay as they are.
+	if changes.has("telemetry_enabled") and not reload and not _endpoint_policy.is_empty():
+		var policy := _endpoint_policy.duplicate(true)
+		policy["telemetry_enabled"] = McpSettings.telemetry_enabled()
+		_set_endpoint_policy(policy)
 	if reload:
 		_on_dock_plugin_reload_requested("endpoint_settings")
 
