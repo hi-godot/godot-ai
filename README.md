@@ -3,7 +3,7 @@
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/hero.png">
     <img src="docs/images/hero.webp" alt="Godot AI — The wait is over" width="700">
   </picture><br>
-  <sub>Logo animated in Godot 4.8 with Godot AI. <a href="docs/downloads/Godot-AI-Logo.zip?raw=true">Download the logo project (ZIP)</a> · <a href="https://github.com/hi-godot/godot-ai/blob/main/docs/logo/banner.tscn">View <code>banner.tscn</code> on GitHub</a></sub>
+  <sub>Logo <a href="https://github.com/hi-godot/godot-ai/blob/main/docs/logo/banner.tscn">animated</a> with Godot AI.</sub>
 </p>
 
 # Godot AI
@@ -19,9 +19,7 @@ signals, or run tests. [Browse the tools](docs/TOOLS.md).
 
 <p align="center">
   <img src="docs/images/signal.webp" alt="The early 2026 HUD gives way to a new, interactive dashboard over a neon skyline" width="800"><br>
-  <em>We rebuilt our early 2026 HUD entirely in code with Godot AI, without using AI-generated art assets.</em><br>
-  <a href="docs/downloads/Signal-HUD.zip?raw=true">Download the HUD project (ZIP)</a> · <a href="docs/showcase/">Source and controls</a><br>
-  <sub>Extract the ZIP. Import the extracted folder in Godot and press <strong>F5</strong>.</sub>
+  <em>We rebuilt this <a href="docs/showcase/">HUD</a> entirely in code with Godot AI, without AI-generated art assets.</em>
 </p>
 
 ## Quick start
