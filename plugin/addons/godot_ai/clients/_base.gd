@@ -597,10 +597,7 @@ func _resolve_ordered_config_path_candidates(templates: Variant) -> Dictionary:
 			}
 		var group := McpPathTemplate.expand_path_candidates(template)
 		if group.size() > 1:
-			var message := (
-				"%s has multiple matching config package paths for %s: %s. "
-				+ "Remove the stale package installation or edit the intended config manually."
-			) % [display_name, template, ", ".join(group)]
+			var message := _ambiguous_config_path_error(template, group)
 			_warn_config_path_once(message)
 			return {"path": "", "error": message}
 		if group.is_empty():
@@ -744,14 +741,29 @@ func _first_existing_later_candidate(templates: Array, start_index: int) -> Dict
 				"error": unresolved_config_path_error(display_name, expanded_template),
 			}
 		var group := McpPathTemplate.expand_path_candidates(template)
-		# A seed is optional. Never choose among an ambiguous later wildcard;
-		# the authoritative target was already resolved by the earlier group.
-		if group.size() != 1:
+		# A seed is optional, but an ambiguous package root cannot be skipped
+		# silently: one of those packages may hold the servers this write is
+		# supposed to carry over (Claude Desktop's migrated Claude-Data root,
+		# #1379). Failing closed lets the user resolve the ambiguity instead of
+		# creating a private config without those servers.
+		if group.size() > 1:
+			var message := _ambiguous_config_path_error(template, group)
+			_warn_config_path_once(message)
+			return {"path": "", "error": message}
+		if group.size() == 0:
 			continue
 		var path := String(group[0])
 		if FileAccess.file_exists(path):
 			return {"path": path, "error": ""}
 	return {"path": "", "error": ""}
+
+
+## One ambiguity message shared by candidate resolution and seed discovery.
+func _ambiguous_config_path_error(template: String, group: PackedStringArray) -> String:
+	return (
+		"%s has multiple matching config package paths for %s: %s. "
+		+ "Remove the stale package installation or edit the intended config manually."
+	) % [display_name, template, ", ".join(group)]
 
 
 func _warn_config_path_once(message: String) -> void:

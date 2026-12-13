@@ -2657,6 +2657,75 @@ func test_candidate_invalid_roaming_seed_fails_without_private_write() -> void:
 	_remove_dir_recursive(root)
 
 
+## An ambiguous legacy package group must fail closed when the migrated leaf
+## would be created: one of those packages may hold the servers this write is
+## supposed to carry over (#1379 review).
+func test_candidate_ambiguous_legacy_seed_fails_before_creating_migrated_config() -> void:
+	var root := _scratch_dir.path_join("candidate_ambiguous_seed")
+	_remove_dir_recursive(root)
+	var data_root := root.path_join("Claude-Data/Claude_A")
+	var data_path := data_root.path_join("claude_desktop_config.json")
+	var legacy_path := root.path_join(
+		"Packages/Claude_A/LocalCache/Roaming/Claude/claude_desktop_config.json"
+	)
+	DirAccess.make_dir_recursive_absolute(data_root)
+	DirAccess.make_dir_recursive_absolute(root.path_join("Packages/Claude_A"))
+	DirAccess.make_dir_recursive_absolute(root.path_join("Packages/Claude_B"))
+	_write_text(
+		legacy_path,
+		JSON.stringify({"mcpServers": {"someone-else": {"command": "keep-me"}}}),
+	)
+	var roaming_path := root.path_join("Roaming/Claude/claude_desktop_config.json")
+	var client := _make_claude_data_candidate_client(root, roaming_path)
+	var resolution := client.resolved_config_path_details()
+	assert_true(
+		not str(resolution.get("error", "")).is_empty(),
+		"an ambiguous legacy package group must surface a resolution error",
+	)
+	assert_contains(str(resolution.get("error", "")), "multiple matching config package paths")
+	var configured := McpJsonStrategy.configure(client, "godot-ai", "http://new")
+	assert_eq(configured.get("status"), "error")
+	assert_false(
+		FileAccess.file_exists(data_path),
+		"an ambiguous seed must not create a migrated config without the legacy servers",
+	)
+	assert_true(FileAccess.file_exists(legacy_path), "the legacy config must stay untouched")
+	_remove_dir_recursive(root)
+
+
+## A migrated leaf that already exists wins before any seed search, so an
+## ambiguous legacy group cannot block an update of an existing config
+## (#1379 review).
+func test_candidate_existing_migrated_leaf_ignores_ambiguous_legacy_group() -> void:
+	var root := _scratch_dir.path_join("candidate_existing_migrated")
+	_remove_dir_recursive(root)
+	var data_path := root.path_join("Claude-Data/Claude_A/claude_desktop_config.json")
+	var legacy_path := root.path_join(
+		"Packages/Claude_A/LocalCache/Roaming/Claude/claude_desktop_config.json"
+	)
+	DirAccess.make_dir_recursive_absolute(root.path_join("Claude-Data/Claude_A"))
+	DirAccess.make_dir_recursive_absolute(root.path_join("Packages/Claude_A"))
+	DirAccess.make_dir_recursive_absolute(root.path_join("Packages/Claude_B"))
+	_write_text(
+		data_path,
+		JSON.stringify({"mcpServers": {"someone-else": {"command": "keep-me"}}}),
+	)
+	_write_text(legacy_path, JSON.stringify({"mcpServers": {"legacy": {"command": "old"}}}))
+	var roaming_path := root.path_join("Roaming/Claude/claude_desktop_config.json")
+	var client := _make_claude_data_candidate_client(root, roaming_path)
+	assert_eq(
+		client.resolved_config_path(),
+		data_path,
+		"an existing migrated leaf must resolve without an ambiguity error",
+	)
+	var configured := McpJsonStrategy.configure(client, "godot-ai", "http://new")
+	assert_eq(configured.get("status"), "ok")
+	var data = JSON.parse_string(_read_text(data_path))
+	assert_true(data.get("mcpServers", {}).has("someone-else"))
+	assert_eq(data.get("mcpServers", {}).get("godot-ai", {}).get("url"), "http://new")
+	_remove_dir_recursive(root)
+
+
 ## #1379: newer Claude builds migrated their user data out of the MSIX
 ## virtualized Roaming folder and read `%LOCALAPPDATA%\Claude-Data\<package>\`
 ## instead. A present Claude-Data package root is the file the app actually
