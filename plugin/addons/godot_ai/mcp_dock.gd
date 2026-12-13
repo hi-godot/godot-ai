@@ -34,6 +34,7 @@ const PortPickerPanelScript := preload("res://addons/godot_ai/dock_panels/port_p
 const VisionRoutingScript := preload("res://addons/godot_ai/vision_routing.gd")
 
 const DEV_MODE_SETTING := McpSettings.SETTING_DEV_MODE
+const LOG_HEIGHT_SETTING := McpSettings.SETTING_LOG_HEIGHT
 const REPAIR_SWITCH_TEXT := "Keep this project's clients up to date"
 ## "Change the port + reconfigure your clients" guide. Surfaced from the crash
 ## panel when a foreign process holds the HTTP port — the one piece of recovery
@@ -92,6 +93,11 @@ var _live_server_probe_result: Dictionary = {}
 var _redock_btn: Button
 var _status_icon: StatusDot
 var _status_label: Label
+## The page above and the MCP log below share the dock's height; the
+## grabber between them resizes the log (#1378).
+var _log_split: VSplitContainer
+## The log's height in pixels; 0 is its minimum height.
+var _log_height := 0
 var _body_scroll: ScrollContainer
 var _body: VBoxContainer
 var _client_grid: VBoxContainer
@@ -507,13 +513,22 @@ func _build_ui() -> void:
 	_install_label.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(_install_label)
 
+	_log_split = VSplitContainer.new()
+	_log_split.name = "DockLogSplit"
+	_log_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_log_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_child(_log_split)
+
 	_body_scroll = ScrollContainer.new()
 	_body_scroll.name = "DockBodyScroll"
 	_body_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_body_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	## Neither side of the split expands: Godot then reads the split offset
+	## as the page's height, which `_apply_log_height` sets so the log keeps
+	## its height and the page takes what is left.
+	_body_scroll.size_flags_vertical = Control.SIZE_FILL
 	_body_scroll.custom_minimum_size = Vector2(0, 48)
 	_body_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	add_child(_body_scroll)
+	_log_split.add_child(_body_scroll)
 
 	_body = VBoxContainer.new()
 	_body.name = "DockBody"
@@ -788,10 +803,16 @@ func _build_ui() -> void:
 	_body.add_child(dev_toggle_row)
 	_body.add_child(_dev_section)
 
-	# --- Log section (dev-only) ---
+	# --- Log section (dev-only), below the split so its height can be
+	# dragged. Hidden with Developer mode off, which leaves the page the
+	# whole height.
 	_log_viewer = LogViewerScript.new()
 	_log_viewer.setup()
-	_body.add_child(_log_viewer)
+	_log_split.add_child(_log_viewer)
+	_log_height = _load_log_height()
+	_log_split.resized.connect(_apply_log_height)
+	_log_split.drag_ended.connect(_on_log_split_drag_ended)
+	_apply_log_height()
 
 	# Apply initial dev-mode visibility
 	_apply_dev_mode_visibility()
@@ -1526,6 +1547,36 @@ func _load_dev_mode() -> bool:
 	return bool(es.get_setting(DEV_MODE_SETTING))
 
 
+## A dragged log height comes back after a restart; 0 is the minimum height.
+func _load_log_height() -> int:
+	var es := EditorInterface.get_editor_settings()
+	if es == null or not es.has_setting(LOG_HEIGHT_SETTING):
+		return 0
+	return maxi(0, int(es.get_setting(LOG_HEIGHT_SETTING)))
+
+
+## Places the split so the log is `_log_height` tall. The split clamps it:
+## the log never gets shorter than its minimum, nor the page than its own.
+func _apply_log_height() -> void:
+	if _log_split == null:
+		return
+	var separation := _log_split.get_theme_constant("separation")
+	_log_split.split_offsets = PackedInt32Array([int(_log_split.size.y) - _log_height - separation])
+
+
+## Read from the split, not the log's size: the split lays its children out
+## only after the drag ends.
+func _on_log_split_drag_ended() -> void:
+	if _log_split == null or _log_split.split_offsets.is_empty() or _log_viewer == null:
+		return
+	var separation := _log_split.get_theme_constant("separation")
+	var minimum := int(_log_viewer.get_combined_minimum_size().y)
+	_log_height = maxi(minimum, int(_log_split.size.y) - int(_log_split.split_offsets[0]) - separation)
+	var es := EditorInterface.get_editor_settings()
+	if es != null:
+		es.set_setting(LOG_HEIGHT_SETTING, _log_height)
+
+
 func _on_dev_mode_toggled(enabled: bool) -> void:
 	var es := EditorInterface.get_editor_settings()
 	if es != null:
@@ -1543,6 +1594,7 @@ func _apply_dev_mode_visibility() -> void:
 	_dev_section.visible = dev
 	if _log_viewer != null:
 		_log_viewer.visible = dev
+		_apply_log_height()
 	## Setup is a developer diagnostic under the switch, or, without
 	## Developer mode, a problem a user must fix (uv missing) near the top.
 	if _setup_section != null and _setup_section.get_parent() == _dev_section.get_parent():

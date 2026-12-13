@@ -2499,6 +2499,61 @@ func test_configure_phase_is_ignored_for_an_unknown_row() -> void:
 	dock.free()
 
 
+func test_mcp_log_sits_below_a_split_the_user_can_drag() -> void:
+	## #1378: the page scrolls above, the log fills what is below the
+	## grabber, and with no saved height the log keeps its minimum height.
+	var es := EditorInterface.get_editor_settings()
+	var had := es.has_setting(McpDockScript.LOG_HEIGHT_SETTING)
+	var prev: Variant = es.get_setting(McpDockScript.LOG_HEIGHT_SETTING) if had else null
+	if had:
+		es.erase(McpDockScript.LOG_HEIGHT_SETTING)
+	_dock._build_ui()
+	var split: VSplitContainer = _dock._log_split
+	var children := [split.get_child(0), split.get_child(1)]
+	split.size = Vector2(400, 600)
+	_dock._apply_log_height()
+	var offsets: PackedInt32Array = split.split_offsets
+	var separation := split.get_theme_constant("separation")
+	var log_expands := bool(_dock._log_viewer._log_display.size_flags_vertical & Control.SIZE_EXPAND)
+	var page_expands := bool(_dock._body_scroll.size_flags_vertical & Control.SIZE_EXPAND)
+	if had:
+		es.set_setting(McpDockScript.LOG_HEIGHT_SETTING, prev)
+	assert_eq(split.get_parent(), _dock, "the split replaces the page in the dock")
+	assert_eq(children, [_dock._body_scroll, _dock._log_viewer])
+	assert_eq(_dock._log_height, 0)
+	assert_eq(offsets, PackedInt32Array([600 - separation]), "the page takes all it can; the split keeps the log at its minimum")
+	assert_true(log_expands, "the log text takes the height below the grabber")
+	assert_false(page_expands, "Godot reads the offset as the page's height only when neither side expands")
+
+
+func test_mcp_log_height_survives_a_restart_and_a_resized_dock() -> void:
+	var es := EditorInterface.get_editor_settings()
+	var had := es.has_setting(McpDockScript.LOG_HEIGHT_SETTING)
+	var prev: Variant = es.get_setting(McpDockScript.LOG_HEIGHT_SETTING) if had else null
+	es.set_setting(McpDockScript.LOG_HEIGHT_SETTING, 250)
+	_dock._build_ui()
+	var split: VSplitContainer = _dock._log_split
+	var separation := split.get_theme_constant("separation")
+	split.size = Vector2(400, 600)
+	_dock._apply_log_height()
+	var restored: PackedInt32Array = split.split_offsets
+	## The user drags the log to 320 px and lets go.
+	split.split_offsets = PackedInt32Array([600 - 320 - separation])
+	split.drag_ended.emit()
+	var saved: Variant = es.get_setting(McpDockScript.LOG_HEIGHT_SETTING)
+	## A taller dock gives the page the extra room; the log keeps its height.
+	split.size = Vector2(400, 800)
+	_dock._apply_log_height()
+	var taller: PackedInt32Array = split.split_offsets
+	if had:
+		es.set_setting(McpDockScript.LOG_HEIGHT_SETTING, prev)
+	else:
+		es.erase(McpDockScript.LOG_HEIGHT_SETTING)
+	assert_eq(restored, PackedInt32Array([600 - 250 - separation]), "a new dock opens at the saved height")
+	assert_eq(int(saved), 320, "letting go of the grabber saves the height")
+	assert_eq(taller, PackedInt32Array([800 - 320 - separation]))
+
+
 func test_log_viewer_snapshot_recovers_from_buffer_clear() -> void:
 	## Regression: McpLogBuffer.clear() resets the monotonic
 	## `total_logged()` counter to 0, flipping the sequence backward. The
