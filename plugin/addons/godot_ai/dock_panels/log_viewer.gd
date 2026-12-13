@@ -39,6 +39,8 @@ func _build_ui() -> void:
 	_log_display = RichTextLabel.new()
 	## Tall enough to read a few exchanges, scaled with the editor.
 	_log_display.custom_minimum_size = Vector2(0, 140 * EditorInterface.get_editor_scale())
+	## Takes the height the user drags the dock's log split to (#1378).
+	_log_display.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_log_display.scroll_following = true
 	_log_display.bbcode_enabled = false
 	_log_display.selection_enabled = true

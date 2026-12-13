@@ -19,6 +19,9 @@ const SETTING_ALLOW_HOSTS := "godot_ai/allow_remote_hosts"
 ## Developer mode (dock toggle). It also decides MCP request logging: the
 ## dock's log panel and the per-request lines in the Godot console.
 const SETTING_DEV_MODE := "godot_ai/dev_mode"
+## The dock's MCP log height in pixels, set by dragging the split above it
+## (#1378). 0 keeps the log at its minimum height.
+const SETTING_LOG_HEIGHT := "godot_ai/log_height"
 ## Which scope CLI-configured clients register the server in. Claude Code's
 ## `--scope user` writes the global block of ~/.claude.json, which that client
 ## loads in EVERY workspace — so the server gets spawned in unrelated,
