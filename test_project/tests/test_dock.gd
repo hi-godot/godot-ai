@@ -2949,6 +2949,25 @@ func test_server_ownership_tag_distinguishes_backend_flavor() -> void:
 		"terminal diagnoses keep the plain ports label")
 
 
+func test_backend_tag_sits_under_the_ports_so_the_dock_can_stay_narrow() -> void:
+	## On one line, "WS: 9500  HTTP: 8000  ·  plugin-managed backend" was the
+	## widest thing in the dock and set its minimum width in Developer mode.
+	_dock._build_ui()
+	_dock._refresh_server_label({"state": McpServerState.READY, "server_pid": 12345})
+	var ports: String = _dock._server_label.text
+	var tag: String = _dock._server_tag_label.text
+	var tag_shown: bool = _dock._server_tag_label.visible
+	var same_section: bool = _dock._server_tag_label.get_parent() == _dock._server_label.get_parent()
+	var below: bool = _dock._server_tag_label.get_index() == _dock._server_label.get_index() + 1
+	_dock._refresh_server_label({"state": McpServerState.CRASHED, "server_pid": -1})
+	assert_true(ports.begins_with("WS: "), ports)
+	assert_false(ports.contains("backend"), ports)
+	assert_eq(tag, "plugin-managed backend")
+	assert_true(tag_shown)
+	assert_true(same_section and below, "the tag is the line right under the ports")
+	assert_false(_dock._server_tag_label.visible, "no tag line when there is no tag")
+
+
 func test_client_transport_tag_tracks_descriptor_shape() -> void:
 	## #838: the row tag must always agree with what Configure writes, so it
 	## derives from descriptor command_shape — attach for every advertised client.
