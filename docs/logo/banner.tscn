@@ -1,0 +1,6 @@
+[gd_scene format=3 uid="uid://cga7358xpr83v"]
+
+[ext_resource type="Script" uid="uid://ddihbx3ruxhim" path="res://banner/animation.gd" id="1_2iyem"]
+
+[node name="Banner" type="Node2D" unique_id=1319355331]
+script = ExtResource("1_2iyem")

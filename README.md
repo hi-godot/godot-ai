@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="docs/hero.png" alt="Godot AI — The wait is over" width="700">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/hero.png">
+    <img src="docs/images/hero.webp" alt="Godot AI — The wait is over" width="700">
+  </picture><br>
+  <sub>Logo animated in Godot 4.8 with Godot AI. <a href="docs/logo/">View the scene</a></sub>
 </p>
 
 # Godot AI
@@ -14,8 +18,8 @@ to your running Godot editor. Ask it to build a scene, edit a script, connect
 signals, or run tests. [Browse the tools](docs/TOOLS.md).
 
 <p align="center">
-  <img src="docs/images/huddemo.gif" alt="Cyberpunk HUD demo" width="800"><br>
-  <em>Built in about two hours with Godot AI. <a href="https://github.com/hi-godot/cyberpunk-hud-demo">View source</a></em>
+  <img src="docs/images/signal.webp" alt="The early 2026 HUD gives way to a new, interactive dashboard over a neon skyline" width="800"><br>
+  <em>Our early 2026 HUD, rebuilt from scratch with Godot AI. <a href="docs/showcase/">Run the new HUD in Godot</a></em>
 </p>
 
 ## Quick start
