@@ -1045,6 +1045,8 @@ func _on_dock_settings_apply_requested(changes: Dictionary, reload: bool) -> voi
 	## Best-effort: the reload may cut the socket first, and the reconnect
 	## re-asserts it from `Telemetry._on_connection_state_changed` anyway.
 	if _telemetry != null:
+		if changes.has("telemetry_enabled"):
+			_telemetry.refresh_enabled()
 		_telemetry.assert_opt_out()
 	## Telemetry applies without a reload, so the launch policy Configure
 	## writes from must carry the new value: the opt-out rides the attach

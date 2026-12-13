@@ -12,6 +12,7 @@ func suite_name() -> String:
 
 
 const GodotAiPlugin := preload("res://addons/godot_ai/plugin.gd")
+const TelemetryScript := preload("res://addons/godot_ai/telemetry.gd")
 const _ENV1 := "GODOT_AI_DISABLE_TELEMETRY"
 const _ENV2 := "DISABLE_TELEMETRY"
 
@@ -60,6 +61,7 @@ func test_turning_telemetry_off_reaches_the_launch_policy_without_a_reload() -> 
 	## must write `--disable-telemetry`; the resolved endpoints are kept.
 	var saved_policy: Dictionary = McpClientConfigurator._endpoint_policy_snapshot.duplicate(true)
 	var saved_context: Dictionary = McpClientConfigurator._launch_context_snapshot.duplicate(true)
+	var saved_ws_port: int = GodotAiPlugin._resolved_ws_port
 	var plugin := GodotAiPlugin.new()
 	plugin._endpoint_policy = {
 		"http_port": 18642, "ws_port": 19542, "excluded_domains": "", "allow_hosts": "",
@@ -71,10 +73,37 @@ func test_turning_telemetry_off_reaches_the_launch_policy_without_a_reload() -> 
 	plugin.free()
 	McpClientConfigurator._endpoint_policy_snapshot = saved_policy
 	McpClientConfigurator._launch_context_snapshot = saved_context
+	GodotAiPlugin._resolved_ws_port = saved_ws_port
 	assert_false(bool(policy.get("telemetry_enabled", true)))
 	assert_eq(int(policy.get("http_port", 0)), 18642, "the resolved endpoint is kept")
 	assert_eq(int(policy.get("ws_port", 0)), 19542)
 	assert_false(bool(context.get("telemetry_enabled", true)), "Configure's launch context carries the opt-out")
+
+
+func test_editor_events_follow_the_switch_without_a_reload() -> void:
+	## CodeRabbit #1373: the helper read the setting once at startup, so an
+	## opt-in in Settings left editor events suppressed until a reload.
+	OS.unset_environment(_ENV1)
+	OS.unset_environment(_ENV2)
+	var es := EditorInterface.get_editor_settings()
+	var helper = TelemetryScript.new(null)
+	var plugin := GodotAiPlugin.new()
+	plugin._telemetry = helper
+	es.set_setting(McpSettings.SETTING_TELEMETRY_ENABLED, false)
+	helper.refresh_enabled()
+	var off_at_start: bool = helper.is_disabled()
+	plugin._on_dock_settings_apply_requested({"telemetry_enabled": true}, false)
+	var after_opt_in: bool = helper.is_disabled()
+	plugin._on_dock_settings_apply_requested({"telemetry_enabled": false}, false)
+	var after_opt_out: bool = helper.is_disabled()
+	plugin._telemetry = null
+	plugin.free()
+	_restore_env(_ENV1, _saved_env1)
+	_restore_env(_ENV2, _saved_env2)
+	es.set_setting(McpSettings.SETTING_TELEMETRY_ENABLED, _saved_setting)
+	assert_true(off_at_start)
+	assert_false(after_opt_in, "an opt-in resumes editor events at once")
+	assert_true(after_opt_out, "an opt-out stops them at once")
 
 
 func test_toggle_disabled_when_godot_ai_disable_telemetry_set() -> void:

@@ -154,6 +154,19 @@ func assert_opt_out() -> bool:
 		return false
 	return bool(_connection.send_event(OPT_OUT_EVENT, {}))
 
+## Re-reads the setting after the dock changes it without a reload, so
+## editor events stop at once on an opt-out and resume on an opt-in. A
+## server that latched an opt-out stays off until it is replaced.
+func refresh_enabled() -> void:
+	_disabled = not McpSettings.telemetry_enabled()
+	if _disabled:
+		_pending.clear()
+
+
+func is_disabled() -> bool:
+	return _disabled
+
+
 func _flush() -> void:
 	if _pending.is_empty():
 		return
