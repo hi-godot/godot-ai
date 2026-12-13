@@ -6,210 +6,184 @@
 
 [![CI](https://github.com/hi-godot/godot-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/hi-godot/godot-ai/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/hi-godot/godot-ai/graph/badge.svg)](https://codecov.io/gh/hi-godot/godot-ai)
+[![4,000+ GitHub stars](https://img.shields.io/github/stars/hi-godot/godot-ai?style=flat&logo=github)](https://github.com/hi-godot/godot-ai/stargazers)
 [![Discord](https://img.shields.io/badge/Discord-Join%20chat-5865F2?logo=discord&logoColor=white)](https://discord.gg/FDZ5fr2QkP)
 
-**Godot AI connects Claude Code, Codex, Cursor, and other
-[MCP](https://modelcontextprotocol.io/introduction) clients to a live Godot
-editor.** Its [46 tools and 120+ operations](docs/TOOLS.md) build scenes, edit
-nodes and scripts, wire signals, and configure UI, materials, animation,
-particles, cameras, and environments.
-
-**21,000+ monthly active installs · 30M+ tool calls in the last three months · 3,200+ GitHub stars**
-<br><sub>Install and tool-call counts come from anonymous telemetry and exclude opted-out installs: the 30 days, and July 27 onward, to October 25, 2026.</sub>
+Connect Claude Code, Codex, Cursor, or another [MCP client](https://modelcontextprotocol.io/introduction)
+to your running Godot editor. Ask it to build a scene, edit a script, connect
+signals, or run tests. [Browse the tools](docs/TOOLS.md).
 
 <p align="center">
   <img src="docs/images/huddemo.gif" alt="Cyberpunk HUD demo" width="800"><br>
-  <em>Built in ~2 hours with Godot AI, without hand-written code or image generation — <a href="https://github.com/hi-godot/cyberpunk-hud-demo">source</a></em>
+  <em>Built in about two hours with Godot AI. <a href="https://github.com/hi-godot/cyberpunk-hud-demo">View source</a></em>
 </p>
 
 ## Quick start
 
-You need **Godot 4.7+**, [uv](https://docs.astral.sh/uv/getting-started/installation/)
-(it runs the Python server), and an MCP client.
+**Already installed?** Click **Update** in the Godot AI dock. Never extract a
+new version over an existing add-on. [Upgrading from v3](docs/v4-migration.md).
 
-1. **Install uv** (once):
-   - macOS/Linux:
-     ```sh
-     curl -LsSf https://astral.sh/uv/install.sh | sh
-     ```
-   - Windows (PowerShell):
-     ```powershell
-     irm https://astral.sh/uv/install.ps1 | iex
-     ```
-2. **Install the add-on** from the Asset Store (Godot's **AssetLib** tab), or
-   from a [GitHub release](https://github.com/hi-godot/godot-ai/releases) into
-   `your-project/addons/godot_ai/`.
-3. **Enable it:** **Project → Project Settings → Plugins → Godot AI**.
-4. **Connect your client:** in the **Godot AI** dock, press **Configure** next
-   to your client. Restart the client if it doesn't
-   notice the change.
+For a new install, use **Godot 4.7 or later in the 4.x series** and an MCP client.
 
-<p align="center">
-  <img src="docs/images/dock-v4.png" alt="Godot AI dock showing a connected server and configured clients" width="396">
-</p>
+1. [Install uv](https://docs.astral.sh/uv/getting-started/installation/) to run the Python server.
 
-**Already installed?** Click **Update** in the dock. Never extract a new
-version over an existing `addons/godot_ai/`. From v3, the same button migrates
-you to v4 ([migration guide](docs/v4-migration.md)).
+   **macOS and Linux**
+   ```sh
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   ```
+
+   **Windows PowerShell**
+   ```powershell
+   irm https://astral.sh/uv/install.ps1 | iex
+   ```
+
+2. Install **Godot AI** from Godot's **AssetLib** tab. For a manual install,
+   extract [`godot-ai-v4-plugin.zip`](https://github.com/hi-godot/godot-ai/releases/latest)
+   into the project root, next to `project.godot`. Check that
+   `addons/godot_ai/plugin.cfg` exists.
+3. Enable **Godot AI** under **Project → Project Settings → Plugins**.
+4. In the **Godot AI** dock, open **Clients & Tools** and click **Configure**
+   next to your client. Restart the client if it doesn't pick up the change.
+5. Open a scene and ask your client, **"Which Godot project is open? Show me
+   the scene tree."** Check that the nodes match the Scene dock.
+
+## Client setup
 
 <details>
-<summary><strong>Supported clients and exceptions</strong></summary>
+<summary><strong>Connecting a client</strong></summary>
 
-The dock configures 26 clients, including Claude Code, Claude Desktop, Codex,
-Cursor, VS Code, Antigravity, Gemini CLI, and Hermes Agent, and shows a
-**Run this manually** command for the rest.
+If the dock shows **Run this manually**, copy the command. It starts
+`godot-ai attach` with the right version, ports, and tools.
+A bare HTTP URL cannot authenticate.
 
-- Use the dock-generated command: it pins the matching version, ports, and
-  tool domains. v4 clients connect through `godot-ai attach` over stdio; a bare
-  `http://127.0.0.1:8642/mcp` entry cannot authenticate.
-- Updates repin owned client entries automatically. The default scope is
-  global, so this also redirects other projects still on an older version;
-  update them too. Reconfigure after changing ports, telemetry preferences, or
-  tool domains.
-- Pi Coding Agent needs an MCP extension that reads `~/.pi/agent/mcp.json`.
-  Cherry Studio is not supported in v4; remove stale v3 entries in Cherry
-  Studio itself.
+Pi Coding Agent needs an MCP extension that reads `~/.pi/agent/mcp.json`.
+Godot AI v4 doesn't support Cherry Studio. Remove its v3 entry in Cherry Studio.
 
-Details: [client configuration](docs/client-configuration.md).
+[Client configuration](docs/client-configuration.md) ·
+[Remote clients and containers](docs/client-configuration.md#agents-on-another-machine-or-in-a-container)
 
 </details>
 
 <details>
-<summary><strong>Per-project configuration</strong></summary>
+<summary><strong>Keeping client settings up to date</strong></summary>
 
-CLI-configured clients default to global `user` scope. Set **Editor Settings →
-Plugins → `godot_ai/mcp_client_scope`** to `project` (or `local`, where supported),
-then press **Configure** again.
+New installs turn on **Keep this project's clients up to date** in
+**Clients & Tools → Settings**. Upgrades keep your saved preference.
+When ports or settings change, Godot AI repairs supported entries you
+configured from this project. It skips clients another editor is using.
+If prompted, reload the client's MCP connection.
 
-**Configure** removes existing `godot-ai` entries from every scope before
-writing the selected one. This can modify a checked-in `.mcp.json`, but does not
-touch other server entries. **Remove** affects only the selected scope.
-
-Launch Godot from the project directory so the client CLI writes configuration
-in the right place. Claude Code also requires one-time approval from `claude`
-run inside that project.
+[How automatic repair works](docs/client-configuration.md#automatic-repair)
 
 </details>
 
 <details>
-<summary><strong>Two editors at once</strong></summary>
+<summary><strong>Configuring a client for one project</strong></summary>
 
-Two Godot editors share one Godot AI server and one client entry when they use
-the same ports and Godot AI version. The AI lists the connected editors with the
-`session_manage` tool's `list` op and picks one for the commands that follow
-with `session_activate`.
+CLI clients default to `user` scope. Launch Godot from the project directory.
+In **Editor Settings → Plugins**, set `godot_ai/mcp_client_scope` to
+`project` or, where supported, `local`.
 
-When the AI works in both editors at once, for example with parallel agents, it
-must pass the `session_id` argument on every tool call instead of using
-`session_activate`. Switching the active editor affects the other agent too.
+**Configure** removes existing `godot-ai` entries across scopes before writing
+the selected one. This can change a checked-in `.mcp.json`. **Remove** only
+affects the selected scope.
 
-If the projects have different Godot AI versions, the second editor cannot join.
-Change **Server Ports** in the **Settings** tab of **Clients & Tools**. This
-updates the Godot Editor Settings for every project in the same install. The
-first editor uses the new ports after it reloads and then needs its clients
-reconfigured.
+Click **Configure** again. For Claude Code, run `claude` in the project
+directory to approve the entry once.
 
-Most clients keep one `godot-ai` entry per user, such as in
-`~/.cursor/mcp.json`. Pressing **Configure** rewrites this shared entry. Press
-**Configure** in the second editor to redirect the client to it. To restore the
-first editor's entry, press **Configure** or **Use With This Editor** in the
-first editor. For independent ports, use a separate Godot install. Place a
-`._sc_` or `_sc_` file next to its executable for self-contained mode.
+</details>
+
+<details>
+<summary><strong>Using two editors</strong></summary>
+
+Editors with the same Godot AI version and ports share a server.
+Ask your client to list editors with `session_manage(op="list")` and select
+one with `session_activate`. For parallel agents, pass `session_id` on each
+call. Changing the active editor affects both agents.
+
+For different versions, use separate ports. Changes under **Clients & Tools
+→ Settings → Server Ports** affect every project in that Godot install. For independent
+settings, use a separate self-contained Godot install with a `_sc_` or
+`._sc_` file next to its executable.
+
+Most clients share one `godot-ai` entry across projects. **Configure** or
+**Use With This Editor** redirects that entry to the current editor.
 
 </details>
 
 <details>
 <summary><strong>GDScript and C#</strong></summary>
 
-GDScript is fully supported: scripts are parse-validated, hot-reloaded,
-attached, and outlined. C# is **text-only**: `script_create` / `script_patch`
-write `.cs` files and `script_manage(op="find_symbols")` outlines them, but
-Godot AI does not build .NET or report compiler errors. Attaching a `.cs` needs
-a .NET-enabled editor build. [C# support](docs/TOOLS.md#c-support).
+Godot AI checks GDScript syntax, reloads scripts, and attaches them to nodes.
+For C#, it can write, patch, and outline `.cs` files. Attaching a C# script
+requires a .NET editor. Run the build separately to see compiler errors.
+[C# support](docs/TOOLS.md#c-support)
 
 </details>
 
-### Try it
+## Try it
 
-- *"Show me the current scene hierarchy."*
-- *"Create a Camera3D named MainCamera under /Main."*
-- *"Run the scene test suite."*
-- *"Build a voxel block-world game with a player, blocks to place and destroy, and save slots."*
+- "Add a Camera3D named MainCamera under the scene root."
+- "Run the scene test suite and explain any failures."
+- "Build a block world where I can place blocks, remove them, and save my game."
 
 <p align="center">
   <img src="docs/images/blockarena.gif" alt="Block-world game built with Godot AI" width="640"><br>
-  <em>A block-world game with a save system, built from a handful of prompts — <a href="https://github.com/dsarno/save-system-godot-claude">source</a></em>
+  <em><a href="https://github.com/dsarno/save-system-godot-claude">View the block-world game source</a></em>
 </p>
 
 ## Security
 
-Godot AI has prioritized security from the start. Today that includes:
-
-- **Signed releases.** The in-editor updater verifies the signature and every
-  file before it installs anything.
-- **Authenticated local connections.** The server and the editor accept only
-  connections that present rotating credentials, and the editor connection is
-  loopback-only.
-- **Project confinement.** Writes stay inside your project, and
-  `project.godot`, `override.cfg`, and `.godot/` are off-limits.
-- **A guarded release pipeline.** Pinned dependencies, qualification on Linux,
-  macOS, and Windows, and a human approval before anything is published.
-- **Open disclosure.** Vulnerabilities are fixed and published as
-  [security advisories](https://github.com/hi-godot/godot-ai/security/advisories).
-
-**Update promptly.** 4.3.1, for example, removes the emSign root certificates
-compromised in October 2026.
-
-That said, attacks on open-source supply chains are increasing, and more critical
-vulnerabilities will appear in Godot AI, its dependencies, and the tools
-around it. Following advisories and the wider security landscape is your
-responsibility. Godot AI is MIT-licensed open source, provided as is; you use
-it at your own risk.
+The updater verifies the release signature and every file before installation.
+Keep Godot AI up to date and follow the
+[security advisories](https://github.com/hi-godot/godot-ai/security/advisories).
 
 <details>
-<summary><strong>How it works</strong></summary>
+<summary><strong>How connections work</strong></summary>
 
 ```text
 MCP client
   → godot-ai attach (stdio)
-  → Python server (authenticated HTTP, port 8642)
-  → Godot editor plugin (authenticated WebSocket, port 9500)
+  → Python server (authenticated HTTP)
+  → Godot editor plugin (authenticated WebSocket)
 ```
 
-Both local hops use independent rotating capabilities; neither falls back to
-unauthenticated access, and the editor WebSocket stays loopback-only. These
-controls do not protect against a compromised same-user process, and Windows
-does not claim isolation from other local accounts. See the
-[security model](docs/plugin-architecture.md#security-model),
-[package trust boundaries](docs/packaging-distribution.md), and
-[agents on another machine or in a container](docs/client-configuration.md#agents-on-another-machine-or-in-a-container).
+New installs use HTTP port `8642` and WebSocket port `9500`. Upgrades keep
+your saved ports. Both connections use separate rotating credentials.
+The editor WebSocket accepts only local connections.
+
+These controls cannot protect you from a compromised process running as
+your user. On Windows, Godot AI does not guarantee isolation from other
+local accounts.
+
+[Security model](docs/plugin-architecture.md#security-model) ·
+[Package trust boundaries](docs/packaging-distribution.md)
 
 </details>
 
 ## Privacy
 
-Anonymous telemetry records an installation UUID, event, outcome, duration,
-platform, and version, never code, scene contents, or project or file names.
-Opt out with `GODOT_AI_DISABLE_TELEMETRY=true` or `DISABLE_TELEMETRY=true`, or
-in the editor. [Details](docs/TELEMETRY.md).
+Telemetry records a random installation ID, tool usage, errors, timing,
+platform, and version. It excludes code, scene contents, and project and file
+names. [Opt out](docs/TELEMETRY.md) in the editor or set
+`GODOT_AI_DISABLE_TELEMETRY=true` or `DISABLE_TELEMETRY=true`.
 
 ## Docs and help
 
 - [Tools, operations, and resources](docs/TOOLS.md) ·
   [Write and run tests for your game](docs/testing.md) ·
   [Community addons and custom tools](docs/community-addons.md)
-- [Upgrading from v3](docs/v4-migration.md) ·
-  [Linux troubleshooting](docs/troubleshooting-linux.md) (Bazzite, Steam, Flatpak) ·
+- [Linux troubleshooting](docs/troubleshooting-linux.md) (Bazzite, Steam, Flatpak) ·
   [Changelog](CHANGELOG.md)
 - [Contributing](docs/CONTRIBUTING.md) ·
   [Discord](https://discord.gg/FDZ5fr2QkP) for questions and showcases ·
   [GitHub Issues](https://github.com/hi-godot/godot-ai/issues) for bugs
 
-## Star History
+## Star history
 
 <!-- Generated by .github/workflows/star-history.yml on the star-history branch. -->
 <a href="https://github.com/hi-godot/godot-ai/stargazers">
   <img src="https://raw.githubusercontent.com/hi-godot/godot-ai/star-history/star-history.svg" alt="Star History Chart" width="700">
 </a>
 
-**License:** [MIT](LICENSE)
+[MIT license](LICENSE)
