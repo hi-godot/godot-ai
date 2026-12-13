@@ -19,7 +19,7 @@ signals, or run tests. [Browse the tools](docs/TOOLS.md).
 
 <p align="center">
   <img src="docs/images/signal.webp" alt="The early 2026 HUD gives way to a new, interactive dashboard over a neon skyline" width="800"><br>
-  <em>Our early 2026 HUD, rebuilt from scratch with Godot AI. <a href="docs/showcase/">Run the new HUD in Godot</a></em>
+  <em>We rebuilt our early 2026 HUD entirely in code with Godot AI, without using AI-generated art assets. <a href="docs/showcase/">Run the new HUD in Godot</a></em>
 </p>
 
 ## Quick start
@@ -41,7 +41,7 @@ For a new install, use **Godot 4.7 or later in the 4.x series** and an MCP clien
    irm https://astral.sh/uv/install.ps1 | iex
    ```
 
-2. Install **Godot AI** from Godot's **AssetLib** tab. For a manual install,
+2. Install **Godot AI** from Godot's **Asset Store** tab. For a manual install,
    extract [`godot-ai-v4-plugin.zip`](https://github.com/hi-godot/godot-ai/releases/latest)
    into the project root, next to `project.godot`. Check that
    `addons/godot_ai/plugin.cfg` exists.
