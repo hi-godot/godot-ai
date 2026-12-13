@@ -5,6 +5,36 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
+## 4.6.0 (2026-12-13)
+
+### Changed
+
+- New installs use HTTP port `8642` to avoid conflicts with development
+  servers on `8000`. Upgrades keep your saved ports.
+- **Keep this project's clients up to date** is on for new installs. Godot AI
+  repairs supported client entries when you change ports or settings.
+  Upgrades keep your saved preference.
+- Configure clients individually in **Clients & Tools**. **Configure All**
+  is gone. If another editor is using a client, choose **Use With This
+  Editor** to move it. Automatic repair leaves that client alone.
+- Turn on **Developer mode** to see the MCP log and per-request output.
+  Drag the divider above the log to resize it. The dock remembers the height.
+- The dock fits narrower panels and uses the editor theme. Status icons
+  distinguish states by shape as well as color.
+
+### Fixed
+
+- Updating Godot AI no longer silently replaces another editor's server.
+  The update banner groups clients that need the same follow-up.
+- On Windows, **Configure** now finds Claude Desktop's migrated
+  `Claude-Data` settings and preserves existing servers.
+
+### Known issue
+
+- In macOS stress tests, some commands timed out while the screen was
+  locked. The same workloads completed with App Nap disabled for the test
+  editors. The cause is still under investigation.
+
 ## 4.5.3 (2026-12-07)
 
 ### Fixed
