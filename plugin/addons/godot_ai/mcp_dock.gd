@@ -194,9 +194,6 @@ var _client_rows: Dictionary = {}
 var _drift_banner: VBoxContainer
 var _drift_label: Label
 var _drift_btn: Button
-## Whether the Clients summary says no check has finished yet; a lifecycle
-## change then rewords it without a full summary refresh.
-var _clients_summary_unchecked := false
 ## Clients set up for another running editor: a neutral line, not a warning.
 var _elsewhere_label: Label
 ## Why the drift banner's Reconfigure left some clients alone.
@@ -339,13 +336,7 @@ func present_transport_snapshot(snapshot: Dictionary) -> void:
 
 func present_lifecycle_snapshot(snapshot: Dictionary) -> void:
 	_lifecycle_snapshot = snapshot.duplicate(true)
-	if _clients_summary_unchecked and _clients_summary_label != null:
-		_clients_summary_label.text = _unchecked_clients_text()
 	_follow_confirmed_replacement()
-
-
-func _unchecked_clients_text() -> String:
-	return "Not checked while the server is blocked" if _server_blocks_client_health() else "Not checked yet"
 
 
 ## After a confirmed replacement, a snapshot that settles on a different
@@ -3233,12 +3224,12 @@ func _refresh_clients_summary() -> void:
 	## Until a status check finishes, an unset row still reads "not
 	## configured", so "None configured yet" would claim what nobody has
 	## checked. The check waits while another server blocks this one.
-	_clients_summary_unchecked = (
+	var unchecked := (
 		configured == 0 and mismatched_ids.is_empty() and failed == 0
 		and not _client_status_refresh_has_completed()
 	)
-	if _clients_summary_unchecked:
-		text = _unchecked_clients_text()
+	if unchecked:
+		text = "Not checked yet"
 	if ClientRefreshStateScript.should_show_checking_badge(refresh_state):
 		text += (
 			" · checking…"
@@ -3246,7 +3237,11 @@ func _refresh_clients_summary() -> void:
 			else " · check still running"
 		)
 	_clients_summary_label.text = text
-	_clients_summary_label.tooltip_text = "%s\n%d clients supported." % [text, _client_rows.size()]
+	_clients_summary_label.tooltip_text = (
+		"Clients are checked once this editor's server is running.\n%d clients supported." % _client_rows.size()
+		if unchecked
+		else "%s\n%d clients supported." % [text, _client_rows.size()]
+	)
 	_refresh_drift_banner(mismatched_ids)
 	_refresh_elsewhere_line(elsewhere_ids)
 	if _client_empty_cta_btn != null:
