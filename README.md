@@ -3,7 +3,7 @@
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/hero.png">
     <img src="docs/images/hero.webp" alt="Godot AI — The wait is over" width="700">
   </picture><br>
-  <sub>Logo animated in Godot 4.8 with Godot AI. <a href="docs/logo/">View the scene</a></sub>
+  <sub>Logo <a href="https://github.com/hi-godot/godot-ai/blob/main/docs/logo/banner/animation.gd">created</a> with Godot AI.</sub>
 </p>
 
 # Godot AI
@@ -19,7 +19,7 @@ signals, or run tests. [Browse the tools](docs/TOOLS.md).
 
 <p align="center">
   <img src="docs/images/signal.webp" alt="The early 2026 HUD gives way to a new, interactive dashboard over a neon skyline" width="800"><br>
-  <em>Our early 2026 HUD, rebuilt from scratch with Godot AI. <a href="docs/showcase/">Run the new HUD in Godot</a></em>
+  <em>Update of our early 2026 <a href="https://github.com/hi-godot/cyberpunk-hud-demo">HUD</a> demo above. Built entirely in code with Godot AI, no AI-generated art.</em>
 </p>
 
 ## Quick start
@@ -41,7 +41,7 @@ For a new install, use **Godot 4.7 or later in the 4.x series** and an MCP clien
    irm https://astral.sh/uv/install.ps1 | iex
    ```
 
-2. Install **Godot AI** from Godot's **AssetLib** tab. For a manual install,
+2. Install **Godot AI** from Godot's **Asset Store** tab. For a manual install,
    extract [`godot-ai-v4-plugin.zip`](https://github.com/hi-godot/godot-ai/releases/latest)
    into the project root, next to `project.godot`. Check that
    `addons/godot_ai/plugin.cfg` exists.
@@ -129,11 +129,13 @@ requires a .NET editor. Run the build separately to see compiler errors.
 
 - "Add a Camera3D named MainCamera under the scene root."
 - "Run the scene test suite and explain any failures."
-- "Build a block world where I can place blocks, remove them, and save my game."
+- "Make a pixel-art firebreather. Animate him in a few frames and use special effects for a super-realistic plume of smoke and fire":
 
 <p align="center">
-  <img src="docs/images/blockarena.gif" alt="Block-world game built with Godot AI" width="640"><br>
-  <em><a href="https://github.com/dsarno/save-system-godot-claude">View the block-world game source</a></em>
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/emberfall-still.webp">
+    <img src="docs/images/emberfall.webp" alt="A pixel-art firebreather exhales a rolling plume of fire and smoke above a crowd under strings of lights" width="800">
+  </picture>
 </p>
 
 ## Security

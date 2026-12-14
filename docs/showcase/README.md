@@ -1,6 +1,12 @@
 # Signal HUD
 
-Open [project.godot](project.godot) in Godot 4.7 or 4.8 and press **F5**. The demo starts in autoplay. It runs without any plugins.
+[Download the complete HUD project (ZIP)](../downloads/Signal-HUD.zip?raw=true)
+
+1. Extract the ZIP. Keep all the files together in the `Signal-HUD` folder.
+2. In the Godot 4.7 or 4.8 Project Manager, click **Import** and select that folder.
+3. Open the project and press **F5**. The demo starts in autoplay. No plugins are required.
+
+Avoid downloading `project.godot` by itself. Godot scans its entire folder for assets, including unrelated files if you open it in Downloads.
 
 Press a key or click its icon to take control. **Space** switches between manual control and autoplay. Damage, regeneration, radar and credit transactions continue in both modes.
 
