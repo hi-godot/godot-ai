@@ -615,3 +615,41 @@ class TestRuntimeTelemetryOptOut:
         self._dispatch(reg, "demo@a3f2", {})
 
         assert tel.live_telemetry_enabled() is False
+
+
+class TestUpdateStartIsSentAtOnce:
+    """The update that follows a `started` event hard-kills the server, which
+    skips the shutdown flush, so that one event is flushed as it is recorded."""
+
+    def _send(self, captured, monkeypatch, status: str) -> list[str]:
+        from godot_ai.transport import websocket as ws_mod
+
+        flushes: list[str] = []
+        monkeypatch.setattr(ws_mod, "flush_now_if_initialized", lambda: flushes.append(status))
+        reg = SessionRegistry()
+        reg.register(
+            Session(
+                session_id="demo@a3f2",
+                godot_version="4.4.1",
+                project_path="/tmp/demo",
+                plugin_version="0.0.1",
+            )
+        )
+        captured.clear()
+        _run_handle_event(
+            types.SimpleNamespace(registry=reg),  # type: ignore[arg-type]
+            "demo@a3f2",
+            {
+                "type": "event",
+                "event": "plugin_event",
+                "data": {"name": "self_update", "data": {"status": status}},
+            },
+        )
+        _wait_for_plugin_events(captured, 1)
+        return flushes
+
+    def test_started_flushes(self, captured, monkeypatch) -> None:
+        assert self._send(captured, monkeypatch, "started") == ["started"]
+
+    def test_outcomes_wait_for_the_interval(self, captured, monkeypatch) -> None:
+        assert self._send(captured, monkeypatch, "success") == []

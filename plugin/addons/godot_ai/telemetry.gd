@@ -220,6 +220,9 @@ func refresh_enabled() -> void:
 	_disabled = not McpSettings.telemetry_enabled()
 	if _disabled:
 		_pending.clear()
+		## A blocked start held from before the opt-out must not be sent if
+		## the user opts back in before the next connect.
+		_clear_pending_server_start_blocked()
 
 
 func is_disabled() -> bool:
@@ -285,18 +288,39 @@ func flush_pending_plugin_reload() -> void:
 
 
 ## Send the ``server_start_blocked`` event held by
-## ``record_pending_server_start_blocked``, if there is one. The key is
-## cleared even when telemetry is off, so an event recorded before an opt-out
-## is dropped, not kept for later.
+## ``record_pending_server_start_blocked``, if there is one. While telemetry
+## is off the held event is dropped, not kept for later. Otherwise the key is
+## cleared only once the connection accepts the event, so a refused send (no
+## connection, or a full outbound buffer) leaves it for the next connect.
 func flush_pending_server_start_blocked() -> void:
-	var parsed = _drain_editor_setting_dict(PENDING_SERVER_START_BLOCKED_KEY)
-	if parsed == null:
+	if _disabled:
+		_clear_pending_server_start_blocked()
+		return
+	if _connection == null or not _connection.is_connected:
+		return
+	var settings := EditorInterface.get_editor_settings()
+	if settings == null or not settings.has_setting(PENDING_SERVER_START_BLOCKED_KEY):
+		return
+	var raw := str(settings.get_setting(PENDING_SERVER_START_BLOCKED_KEY))
+	if raw == "":
+		return
+	var parsed = JSON.parse_string(raw)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		_clear_pending_server_start_blocked()
 		return
 	var state := str(parsed.get("state", "other"))
-	record_event(
-		"server_start_blocked",
-		{"state": state if SERVER_START_BLOCKED_STATES.has(state) else "other"},
-	)
+	var accepted := bool(_connection.send_event("plugin_event", {
+		"name": "server_start_blocked",
+		"data": {"state": state if SERVER_START_BLOCKED_STATES.has(state) else "other"},
+	}))
+	if accepted:
+		_clear_pending_server_start_blocked()
+
+
+static func _clear_pending_server_start_blocked() -> void:
+	var settings := EditorInterface.get_editor_settings()
+	if settings != null and settings.has_setting(PENDING_SERVER_START_BLOCKED_KEY):
+		settings.set_setting(PENDING_SERVER_START_BLOCKED_KEY, "")
 
 # --- test seam -------------------------------------------------------------
 

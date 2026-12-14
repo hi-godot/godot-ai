@@ -446,6 +446,56 @@ func test_blocked_start_is_not_held_while_opted_out() -> void:
 	)
 
 
+func test_blocked_start_is_dropped_by_an_opt_out_then_opt_in() -> void:
+	## Disable then re-enable before the next connect: the event recorded
+	## before the opt-out must not come back.
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	Telemetry.record_pending_server_start_blocked("foreign_port")
+	var conn := StubConnection.new()
+	conn.is_connected = false
+	var t := Telemetry.new(conn)
+
+	EditorInterface.get_editor_settings().set_setting(
+		McpSettings.SETTING_TELEMETRY_ENABLED, false
+	)
+	t.refresh_enabled()
+	EditorInterface.get_editor_settings().set_setting(
+		McpSettings.SETTING_TELEMETRY_ENABLED, true
+	)
+	t.refresh_enabled()
+	conn.is_connected = true
+	t._on_connection_state_changed(true)
+
+	assert_eq(conn.sent.size(), 0, "the pre-opt-out event is gone")
+
+
+func test_blocked_start_stays_held_until_the_socket_accepts_it() -> void:
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	Telemetry.record_pending_server_start_blocked("port_excluded")
+	var conn := StubConnection.new()
+	conn.is_connected = true
+	conn.accepts = false  # full outbound buffer
+	var t := Telemetry.new(conn)
+	t._test_set_state(conn, false)
+
+	t.flush_pending_server_start_blocked()
+	assert_eq(conn.sent.size(), 0)
+	assert_ne(
+		str(EditorInterface.get_editor_settings().get_setting(
+			Telemetry.PENDING_SERVER_START_BLOCKED_KEY
+		)),
+		"",
+		"a refused send leaves the event for the next connect",
+	)
+
+	conn.accepts = true
+	t.flush_pending_server_start_blocked()
+	assert_eq(conn.sent.size(), 1)
+	assert_eq(conn.sent[0]["data"]["data"]["state"], "port_excluded")
+
+
 func test_blocked_start_held_before_an_opt_out_is_discarded() -> void:
 	_enable_telemetry_setting()
 	_clear_pending_block()

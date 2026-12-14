@@ -172,9 +172,14 @@ def test_invalid_exclude_domains_use_parser_error(monkeypatch, capsys) -> None:
 
 
 def test_http_lease_failure_uses_stderr_only(monkeypatch, capsys) -> None:
+    from godot_ai import telemetry
+
     async def fail(*_args):
         raise httpx.ConnectError("lease refused")
 
+    reported: list[object] = []
+    monkeypatch.setattr(telemetry, "record_failure", lambda *args: reported.append(args))
+    monkeypatch.setattr(telemetry, "shutdown_if_initialized", lambda: None)
     monkeypatch.setattr(attach_main_module, "run_attach", fail)
 
     with pytest.raises(SystemExit) as exc_info:
@@ -185,6 +190,8 @@ def test_http_lease_failure_uses_stderr_only(monkeypatch, capsys) -> None:
     assert captured.out == ""
     assert "ATTACH_START_FAILED" in captured.err
     assert "lease refused" in captured.err
+    ## Reported under a fixed category; the exception text stays local.
+    assert reported == [("attach", "ATTACH_START_FAILED")]
 
 
 def _fail_with(code: str):
@@ -257,4 +264,4 @@ def test_reported_startup_failures_cover_every_code_the_bridge_raises() -> None:
         ):
             raised.add(literal or enum_member)
     assert raised, "found no AttachStartupError codes; regex drift?"
-    assert raised == set(attach_main_module._REPORTED_STARTUP_FAILURES)
+    assert raised | {"ATTACH_START_FAILED"} == set(attach_main_module._REPORTED_STARTUP_FAILURES)

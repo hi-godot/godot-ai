@@ -35,7 +35,12 @@ from godot_ai.protocol.envelope import (
 from godot_ai.protocol.errors import EditorTransportError, EditorTransportSubCode
 from godot_ai.services.custom_tool_service import CustomToolDefinition, CustomToolService
 from godot_ai.sessions.registry import Session, SessionRegistry
-from godot_ai.telemetry import RecordType, latch_runtime_opt_out, record_telemetry
+from godot_ai.telemetry import (
+    RecordType,
+    flush_now_if_initialized,
+    latch_runtime_opt_out,
+    record_telemetry,
+)
 from godot_ai.transport.origin_guard import make_websocket_request_guard
 
 logger = logging.getLogger(__name__)
@@ -794,11 +799,17 @@ class GodotWebSocketServer:
                 payload = PluginTelemetryEvent.model_validate(event_data)
                 if payload.name in _PLUGIN_EVENT_NAMES:
                     try:
+                        sanitized = _sanitized_plugin_event_data(payload.name, payload.data)
                         record_telemetry(
                             RecordType.PLUGIN_EVENT,
-                            _sanitized_plugin_event_data(payload.name, payload.data),
+                            sanitized,
                             session_id=session_id,
                         )
+                        ## The update that follows hard-kills this process,
+                        ## which skips the shutdown flush. Send the attempt
+                        ## now, or it is never sent.
+                        if payload.name == "self_update" and sanitized.get("status") == "started":
+                            flush_now_if_initialized()
                     except Exception:  # noqa: BLE001
                         logger.debug("plugin event telemetry failed", exc_info=True)
                 else:

@@ -87,7 +87,9 @@ Allowlist (mirrored in `plugin/addons/godot_ai/telemetry.gd` and
 - `plugin_reload` — `set_plugin_enabled(false→true)` outcome
 - `self_update` — `started` when an update begins downloading, then
   `success`, `failed_clean`, or `failed_mixed` after the restart. Comparing
-  the two shows updates that began and never reported an outcome.
+  the two shows updates that began and never reported an outcome. `started`
+  is sent at once instead of with the next batch, because the update stops
+  the server before a batch would go out.
 - `dev_server_toggle` — managed server start/restart/stop button activity (the
   legacy event name is retained for telemetry-schema continuity)
 - `server_start_blocked` — the editor could not start or adopt a server. It
@@ -95,8 +97,9 @@ Allowlist (mirrored in `plugin/addons/godot_ai/telemetry.gd` and
   `port_excluded`, `foreign_port`, `unsupported_config` or `other`. No port
   number, path or message is sent. A blocked start usually has no server to
   report through, so the event is held in EditorSettings and sent the next
-  time an editor connects; at most one is ever waiting. Nothing is held
-  while telemetry is off, and an event held before an opt-out is discarded.
+  time an editor connects; at most one is ever waiting, and it stays held
+  until a connection accepts it. Nothing is held while telemetry is off, and
+  an event held before an opt-out is discarded when the opt-out is applied.
 
 ### Attach bridge startup failures
 When `godot-ai attach` (the bridge an AI client launches) cannot start, it
@@ -106,7 +109,8 @@ sends one `failure` record before exiting:
   `CAPABILITY_DIR_INACCESSIBLE`, `BACKEND_START_FAILED`,
   `BACKEND_START_TIMEOUT`, `BACKEND_CAPABILITY_UNAVAILABLE`,
   `BACKEND_UNVERIFIABLE`, `NEW_CLIENT_SESSION_REQUIRED`, `ATTACH_LOCK_ERROR`,
-  `ATTACH_LOCK_TIMEOUT`, `ATTACH_RUNTIME_DIR_ERROR`, or `other`
+  `ATTACH_LOCK_TIMEOUT`, `ATTACH_RUNTIME_DIR_ERROR`, `ATTACH_START_FAILED`
+  (the backend lease could not be set up), or `other`
 
 No port number, path or message is sent. The bridge honors the same opt-out
 as the server, including its `--disable-telemetry` flag, and waits at most

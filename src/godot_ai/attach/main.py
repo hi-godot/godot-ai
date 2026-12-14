@@ -74,7 +74,8 @@ async def run_attach(port: int, ws_port: int, exclude_domains: tuple[str, ...]) 
         await lease.close()
 
 
-## The startup failures the bridge reports, by AttachStartupError code. A code
+## The startup failures the bridge reports: every AttachStartupError code,
+## plus ATTACH_START_FAILED for a backend lease that could not be set up. A code
 ## outside this set is recorded as "other", so a future code cannot carry
 ## unreviewed text into telemetry.
 _REPORTED_STARTUP_FAILURES: frozenset[str] = frozenset(
@@ -82,6 +83,7 @@ _REPORTED_STARTUP_FAILURES: frozenset[str] = frozenset(
         "ATTACH_LOCK_ERROR",
         "ATTACH_LOCK_TIMEOUT",
         "ATTACH_RUNTIME_DIR_ERROR",
+        "ATTACH_START_FAILED",
         "BACKEND_CAPABILITY_UNAVAILABLE",
         "BACKEND_START_FAILED",
         "BACKEND_START_TIMEOUT",
@@ -134,6 +136,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         _report_startup_failure(exc.code)
         raise SystemExit(exc.exit_code) from exc
     except httpx.HTTPError as exc:
+        _report_startup_failure("ATTACH_START_FAILED")
         print(
             f"godot-ai attach [ATTACH_START_FAILED]: failed to establish the backend lease. {exc}",
             file=sys.stderr,
