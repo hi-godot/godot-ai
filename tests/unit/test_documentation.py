@@ -113,10 +113,11 @@ def test_link_checker_handles_fragments_and_embeds(tmp_path):
     )
     assert _parse(source).anchors == {"a-name", "a-name-1"}
     assert _parse(source).links == ["#a-name-1", "file.png", "one.png", "two.png"]
-    readme = ROOT / "README.md"
-    assert _broken(readme, "docs/self-update.md#known-limits-400")
-    assert _broken(readme, "docs/no-such-image.png?raw=true")
-    assert not _broken(readme, "docs/self-update.md?raw=true#known-limits")
+    readme = ROOT / "docs/README.md"
+    assert readme in DOCS
+    assert _broken(readme, "self-update.md#known-limits-400")
+    assert _broken(readme, "no-such-image.png?raw=true")
+    assert not _broken(readme, "self-update.md?raw=true#known-limits")
 
 
 async def test_documented_tool_inventory():

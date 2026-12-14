@@ -2138,7 +2138,7 @@ def prepare_v3_crossing_project(
     create_signed_v4_bundle(release_tree, bundle, target_version, private_key, public_key)
 
     capsule_tree = work / "capsule-tree" / "addons" / "godot_ai"
-    shutil.copytree(ROOT / "migration_bridge", capsule_tree)
+    shutil.copytree(ROOT / "script/migration_bridge", capsule_tree)
     (capsule_tree / "utils").mkdir()
     for name in CAPSULE_INSTALLER_SCRIPTS:
         shutil.copy2(PLUGIN_ROOT / "utils" / name, capsule_tree / "utils" / name)

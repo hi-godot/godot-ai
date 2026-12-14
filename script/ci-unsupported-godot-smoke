@@ -118,7 +118,7 @@ def main() -> int:
     root = args.source_root.resolve(strict=True)
     cases = (
         (root / "plugin/addons/godot_ai", REFUSAL, "v4 runtime"),
-        (root / "migration_bridge", BRIDGE_REFUSAL, "v3 bridge"),
+        (root / "script/migration_bridge", BRIDGE_REFUSAL, "v3 bridge"),
     )
     for source, refusal, label in cases:
         digest = run_case(godot, source.resolve(strict=True), refusal, label)
