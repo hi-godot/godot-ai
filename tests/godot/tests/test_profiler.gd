@@ -61,8 +61,11 @@ signal stopped
 var calls: Array = []
 var sent: Array = []
 var active := true
+var breaked := false
 func is_active() -> bool:
 	return active
+func is_breaked() -> bool:
+	return breaked
 func toggle_profiler(profiler: String, enable: bool, data: Array = []) -> void:
 	calls.append([profiler, enable, data])
 func send_message(message: String, data: Array) -> void:
@@ -153,12 +156,21 @@ func test_worker_thread_script_time_past_frame_time_is_kept() -> void:
 
 # --- aggregation -----------------------------------------------------------------
 
+## A decoded frame with its function ids replaced by signatures, as the
+## handler records it.
+func _named_frame(raw: Array, signatures: Dictionary) -> Dictionary:
+	var f: Dictionary = ProfilerHandler.decode_servers_frame(raw)
+	for fn in f.functions:
+		fn[0] = signatures[fn[0]]
+	return f
+
+
 func test_functions_sorted_and_named_from_signatures() -> void:
 	var capture = ProfilerHandler.Capture.new()
-	capture.add_servers_frame(ProfilerHandler.decode_servers_frame(SERVERS_FRAME))
-	capture.add_servers_frame(ProfilerHandler.decode_servers_frame(SERVERS_FRAME))
 	var signatures := {0: "res://a.gd::12::_process", 1: "res://b.gd::4::helper"}
-	var rows: Array = ProfilerHandler.summarize_functions(capture, signatures, 10, "self")
+	capture.add_servers_frame(_named_frame(SERVERS_FRAME, signatures))
+	capture.add_servers_frame(_named_frame(SERVERS_FRAME, signatures))
+	var rows: Array = ProfilerHandler.summarize_functions(capture, 10, "self")
 	assert_eq(rows.size(), 2)
 	assert_eq(rows[0].function, "_process")
 	assert_eq(rows[0].script, "res://a.gd")
@@ -169,7 +181,7 @@ func test_functions_sorted_and_named_from_signatures() -> void:
 	assert_eq(rows[0].frames_seen, 2)
 	assert_eq(rows[0].self_ms_median, 2.0)
 	assert_eq(rows[0].total_ms_median, 3.0)
-	var top_one: Array = ProfilerHandler.summarize_functions(capture, signatures, 1, "calls")
+	var top_one: Array = ProfilerHandler.summarize_functions(capture, 1, "calls")
 	assert_eq(top_one.size(), 1)
 	assert_eq(top_one[0].function, "_process")
 
@@ -179,8 +191,8 @@ func test_capture_sums_frames_instead_of_storing_them() -> void:
 	for i in 300:
 		capture.add_servers_frame(ProfilerHandler.decode_servers_frame(_servers_frame(i)))
 	assert_eq(capture.script_frames(), 300)
-	assert_eq(capture.timing.size(), 300 * ProfilerHandler.Capture.TIMING_STRIDE,
-		"one compact timing row per frame")
+	assert_eq(capture.timing_frame.size(), 300, "one frame number per frame")
+	assert_eq(capture.frame_ms.size(), 300, "one value per frame in each timing column")
 	var fn: Array = capture.functions[0]
 	assert_eq(fn[0], 600, "calls are summed")
 	assert_eq(fn[3], 300, "frames_seen counts every frame")
@@ -218,7 +230,8 @@ func test_monitor_samples_stop_at_the_cap() -> void:
 	var raw := _monitor_frame([])
 	for i in ProfilerHandler.Capture.MAX_MONITOR_FRAMES + 5:
 		capture.add_monitor_frame([], raw)
-	assert_eq(capture.monitors.size(), ProfilerHandler.Capture.MAX_MONITOR_FRAMES)
+	assert_eq(capture.monitor_frames, ProfilerHandler.Capture.MAX_MONITOR_FRAMES)
+	assert_eq(capture.monitor_series[0].size(), ProfilerHandler.Capture.MAX_MONITOR_FRAMES)
 	assert_true(capture.truncated)
 
 
@@ -241,7 +254,7 @@ func test_per_frame_page_is_one_row_per_frame_number_in_order() -> void:
 	capture.add_servers_frame(ProfilerHandler.decode_servers_frame(_servers_frame(11)))
 	capture.add_visual_frame(ProfilerHandler.decode_visual_frame(_visual_frame(9)))
 	capture.add_visual_frame(ProfilerHandler.decode_visual_frame(_visual_frame(10)))
-	var page: Dictionary = ProfilerHandler.per_frame_page(capture.timing, capture.render, 0, 10)
+	var page: Dictionary = ProfilerHandler.per_frame_page(capture, 0, 0, 10)
 	var rows: Array = page.rows
 	assert_eq(rows.map(func(r): return r.frame), [9, 10, 11])
 	assert_false(rows[0].has("frame_ms"), "frame 9 has only render times")
@@ -256,11 +269,11 @@ func test_per_frame_page_walks_in_bounded_pages() -> void:
 	var capture = ProfilerHandler.Capture.new()
 	for i in 25:
 		capture.add_servers_frame(ProfilerHandler.decode_servers_frame(_servers_frame(i)))
-	var first: Dictionary = ProfilerHandler.per_frame_page(capture.timing, capture.render, 0, 10)
+	var first: Dictionary = ProfilerHandler.per_frame_page(capture, 0, 0, 10)
 	assert_eq(first.rows.size(), 10)
 	assert_eq(first.total, 25)
 	assert_eq(first.next_offset, 10)
-	var last: Dictionary = ProfilerHandler.per_frame_page(capture.timing, capture.render, 20, 10)
+	var last: Dictionary = ProfilerHandler.per_frame_page(capture, 0, 20, 10)
 	assert_eq(last.rows.map(func(r): return r.frame), [20, 21, 22, 23, 24])
 	assert_eq(last.next_offset, null)
 
@@ -474,11 +487,15 @@ func test_start_accepts_a_session_the_editor_did_not_launch() -> void:
 	var result: Dictionary = _handler.profiler_start({"max_functions": 64})
 	assert_has_key(result, "data")
 	assert_true(result.data.capturing)
-	assert_eq(session.calls, [["servers", true, [64, false]], ["visual", true, []]])
+	assert_eq(session.calls, [
+		["servers", false, []], ["servers", true, [64, false]],
+		["visual", false, []], ["visual", true, []],
+	], "each profiler is switched off first, so the game marks where the old stream ends")
+	debugger.emit_signal("debug_data", "servers:profile_total", SERVERS_FRAME)
 	debugger.emit_signal("debug_data", "servers:profile_frame", SERVERS_FRAME)
 	assert_eq(_handler.profiler_status({}).data.frames.scripts, 1)
 	_handler.profiler_stop({})
-	assert_eq(session.calls.slice(2), [["servers", false, []], ["visual", false, []]])
+	assert_eq(session.calls.slice(4), [["servers", false, []], ["visual", false, []]])
 	assert_false(debugger.is_connected("debug_data", _handler._on_debug_data),
 		"the handler listens only while it captures")
 
@@ -489,7 +506,7 @@ func test_teardown_switches_the_game_profilers_off() -> void:
 	_handler._target_finder = func(): return {"session": session, "debugger": debugger}
 	_handler.profiler_start({"profilers": ["scripts"]})
 	_handler.on_teardown()
-	assert_eq(session.calls, [["servers", true, [128, false]], ["servers", false, []]])
+	assert_eq(session.calls, [["servers", false, []], ["servers", true, [128, false]], ["servers", false, []]])
 	assert_false(debugger.is_connected("debug_data", _handler._on_debug_data))
 	assert_false(_handler.profiler_status({}).data.capturing)
 	assert_eq(_handler.profiler_status({}).data.frames.scripts, 0, "teardown frees the capture")
@@ -508,10 +525,10 @@ func test_stop_after_reload_switches_off_profilers_left_running() -> void:
 	var data: Dictionary = reloaded.profiler_stop({}).data
 	assert_false(data.was_capturing)
 	assert_true(data.untracked_profilers_stopped)
-	assert_eq(session.calls.slice(2), [["servers", false, []], ["visual", false, []]])
+	assert_eq(session.calls.slice(4), [["servers", false, []], ["visual", false, []]])
 	assert_false(reloaded.profiler_stop({}).data.untracked_profilers_stopped,
 		"a second stop finds nothing left running")
-	assert_eq(session.calls.size(), 4)
+	assert_eq(session.calls.size(), 6)
 	_handler.on_teardown()
 
 
@@ -530,14 +547,15 @@ func test_reaching_the_frame_cap_ends_the_capture() -> void:
 	_handler._target_finder = func(): return {"session": session, "debugger": debugger}
 	_handler.profiler_start({"profilers": ["scripts"]})
 	var one_slot_left := PackedFloat64Array()
-	one_slot_left.resize((ProfilerHandler.Capture.MAX_FRAMES - 1) * ProfilerHandler.Capture.TIMING_STRIDE)
-	_handler._capture.timing = one_slot_left
+	one_slot_left.resize(ProfilerHandler.Capture.MAX_FRAMES - 1)
+	_handler._capture.timing_frame = one_slot_left
+	debugger.emit_signal("debug_data", "servers:profile_total", [])
 	debugger.emit_signal("debug_data", "servers:profile_frame", SERVERS_FRAME)
 	var data: Dictionary = _handler.profiler_status({}).data
 	assert_false(data.capturing, "the frame that fills the cap ends the capture")
 	assert_true(data.truncated)
 	assert_eq(data.frames.scripts, ProfilerHandler.Capture.MAX_FRAMES)
-	assert_eq(session.calls, [["servers", true, [128, false]], ["servers", false, []]],
+	assert_eq(session.calls, [["servers", false, []], ["servers", true, [128, false]], ["servers", false, []]],
 		"the game's profiler is switched off at the cap")
 	assert_false(debugger.is_connected("debug_data", _handler._on_debug_data))
 
@@ -550,3 +568,206 @@ func test_stop_leaves_an_inactive_session_alone() -> void:
 	_handler._target_finder = func(): return {"session": session, "debugger": debugger}
 	assert_false(_handler.profiler_stop({}).data.untracked_profilers_stopped)
 	assert_eq(session.calls, [])
+
+
+# --- restarts, breaks and the editor's own panels -------------------------------
+
+## A servers frame whose only script function is game id `sig_id`.
+func _one_function_frame(frame: int, sig_id: int) -> Array:
+	var raw := SERVERS_FRAME.slice(0, 11)
+	raw[0] = frame
+	raw.append_array([5, sig_id, 1, 0.002, 0.003, 0.0])
+	return raw
+
+
+func _start_capture(profilers: Array = ["scripts", "visual"]) -> Array:
+	var session := _fake_session()
+	var debugger := _fake_debugger()
+	_handler._target_finder = func(): return {"session": session, "debugger": debugger}
+	_handler.profiler_start({"profilers": profilers})
+	return [session, debugger]
+
+
+func test_restart_drops_frames_sent_before_the_game_switched_off() -> void:
+	var started := _start_capture()
+	var debugger: Node = started[1]
+	## Still in flight from before the start, under the old capture's ids.
+	debugger.emit_signal("debug_data", "servers:function_signature", ["res://old.gd::1::stale", 0])
+	debugger.emit_signal("debug_data", "servers:profile_frame", _one_function_frame(5, 0))
+	debugger.emit_signal("debug_data", "visual:profile_frame", _visual_frame(5))
+	## The game's answers to "off", then to "on" (visual sends hardware_info for both).
+	debugger.emit_signal("debug_data", "servers:profile_total", [])
+	debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])
+	debugger.emit_signal("debug_data", "visual:profile_frame", _visual_frame(6))
+	debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])
+	## The new capture: its ids start at 0 again.
+	debugger.emit_signal("debug_data", "servers:function_signature", ["res://a.gd::12::_process", 0])
+	debugger.emit_signal("debug_data", "servers:profile_frame", _one_function_frame(7, 0))
+	debugger.emit_signal("debug_data", "visual:profile_frame", _visual_frame(7))
+	_handler.profiler_stop({})
+	var data: Dictionary = _handler.profiler_get({"per_frame": true}).data
+	assert_eq(data.frames, {"scripts": 1, "visual": 1, "monitors": 0})
+	assert_eq(data.functions.map(func(f): return f.function), ["_process"],
+		"a stale frame must not credit its time to a new function")
+	assert_eq(data.per_frame.map(func(r): return r.frame), [7])
+	assert_eq(data.hardware, {"cpu": "cpu", "gpu": "gpu"})
+	assert_false(data.scripts_interrupted, "start's own off is not an interruption")
+
+
+func test_the_editor_panel_stopping_scripts_marks_the_capture_interrupted() -> void:
+	var debugger: Node = _start_capture(["scripts"])[1]
+	debugger.emit_signal("debug_data", "servers:profile_total", [])
+	debugger.emit_signal("debug_data", "servers:profile_frame", _one_function_frame(1, 0))
+	debugger.emit_signal("debug_data", "servers:profile_total", [])
+	var data: Dictionary = _handler.profiler_status({}).data
+	assert_true(data.scripts_interrupted, "an unrequested profile_total means someone else switched it off")
+	assert_true(data.capturing)
+	assert_eq(data.frames.scripts, 1)
+	_handler.on_teardown()
+
+
+func test_functions_stay_apart_when_the_game_restarts_its_ids() -> void:
+	## The editor's Profiler panel switching the script profiler on mid-capture
+	## restarts the game's ids at 0; the signatures tell the functions apart.
+	_handler._capturing = true
+	_handler._profilers.assign(["scripts"])
+	_handler._on_debug_data("servers:function_signature", ["res://a.gd::1::first", 0])
+	_handler._on_debug_data("servers:profile_frame", _one_function_frame(1, 0))
+	_handler._on_debug_data("servers:function_signature", ["res://b.gd::2::second", 0])
+	_handler._on_debug_data("servers:profile_frame", _one_function_frame(2, 0))
+	_handler._capturing = false
+	var rows: Array = _handler.profiler_get({}).data.functions
+	var names := rows.map(func(f): return f.function)
+	names.sort()
+	assert_eq(names, ["first", "second"])
+	assert_eq(rows.map(func(f): return f.frames_seen), [1, 1])
+
+
+func test_start_refuses_a_game_at_a_debugger_break() -> void:
+	var started := _start_capture(["scripts"])
+	var session: Object = started[0]
+	session.breaked = true
+	var result: Dictionary = _handler.profiler_start({"profilers": ["scripts"]})
+	assert_is_error(result, ErrorCodes.EVAL_GAME_NOT_READY)
+	assert_eq(result.error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_BREAK)
+	assert_eq(session.calls.size(), 2, "the refused start sends nothing to the game")
+	assert_true(_handler.profiler_status({}).data.capturing, "the running capture is left alone")
+	_handler.on_teardown()
+
+
+func test_status_and_get_report_a_break_during_a_capture() -> void:
+	var session: Object = _start_capture(["scripts"])[0]
+	assert_false(_handler.profiler_status({}).data.has("game_paused"))
+	session.breaked = true
+	var status: Dictionary = _handler.profiler_status({}).data
+	assert_eq(status.game_paused.sub_code, ErrorCodes.GAME_NOT_READY_SUB_BREAK)
+	assert_true(status.capturing, "a break pauses the capture; it does not end it")
+	assert_eq(_handler.profiler_get({}).data.game_paused.sub_code, ErrorCodes.GAME_NOT_READY_SUB_BREAK)
+	_handler.on_teardown()
+
+
+func test_stop_reports_a_game_that_exited_with_its_signal_missed() -> void:
+	var session: Object = _start_capture(["scripts"])[0]
+	session.active = false
+	var data: Dictionary = _handler.profiler_stop({}).data
+	assert_true(data.game_exited)
+	assert_false(data.capturing)
+
+
+# --- finding the game's debugger ------------------------------------------------
+
+func test_pick_session_id_prefers_the_bound_game() -> void:
+	var idle := _fake_session()
+	idle.active = false
+	var a := _fake_session()
+	var b := _fake_session()
+	var sessions := [idle, a, b]
+	assert_eq(ProfilerHandler.pick_session_id(sessions, 2), 2, "the bound game wins")
+	assert_eq(ProfilerHandler.pick_session_id(sessions, 0), 1, "an inactive bound session falls back")
+	assert_eq(ProfilerHandler.pick_session_id(sessions, -1), 1, "no binding takes the first active")
+	assert_eq(ProfilerHandler.pick_session_id(sessions, 9), 1, "an out-of-range binding falls back")
+	assert_eq(ProfilerHandler.pick_session_id([idle], -1), -1)
+
+
+func test_match_debugger_uses_the_tab_index() -> void:
+	var tabs := TabContainer.new()
+	track(tabs)
+	var debuggers: Array[Node] = []
+	for i in 3:
+		var dbg := Control.new()
+		dbg.add_user_signal("debug_data")
+		tabs.add_child(dbg)
+		debuggers.append(dbg)
+	assert_eq(ProfilerHandler.match_debugger(debuggers, 1), debuggers[1])
+	assert_eq(ProfilerHandler.match_debugger(debuggers, 2), debuggers[2])
+	assert_eq(ProfilerHandler.match_debugger(debuggers, 5), null)
+	var lone: Array[Node] = [debuggers[2]]
+	assert_eq(ProfilerHandler.match_debugger(lone, 0), debuggers[2],
+		"a single debugger serves whatever session id the plugin reports")
+
+
+func test_editor_debugger_tabs_match_what_the_profiler_assumes() -> void:
+	## The real editor: every ScriptEditorDebugger has the debug_data signal the
+	## capture listens on, sits in the debugger TabContainer, and is found by
+	## its own tab index.
+	var debuggers: Array[Node] = []
+	ProfilerHandler._collect_debuggers(EditorInterface.get_base_control(), debuggers)
+	assert_true(debuggers.size() >= 1, "the editor has at least one debugger tab")
+	for dbg in debuggers:
+		assert_true(dbg.has_signal("debug_data"), "ScriptEditorDebugger emits debug_data")
+		assert_true(dbg.get_parent() is TabContainer, "debuggers are tabs")
+		var index: int = (dbg.get_parent() as TabContainer).get_tab_idx_from_control(dbg)
+		if debuggers.size() > 1:
+			assert_eq(ProfilerHandler.match_debugger(debuggers, index), dbg)
+
+
+# --- profiler_get cost -----------------------------------------------------------
+
+## The rows a full merge of both tails produces, for checking per_frame_page.
+func _merged_frames(capture, last_frames: int) -> Array:
+	var tf: PackedFloat64Array = capture.timing_frame
+	var rf: PackedFloat64Array = capture.render_frame
+	var frames := {}
+	for f in tf.slice(ProfilerHandler._tail_start(tf.size(), last_frames)):
+		frames[int(f)] = true
+	for f in rf.slice(ProfilerHandler._tail_start(rf.size(), last_frames)):
+		frames[int(f)] = true
+	var out := frames.keys()
+	out.sort()
+	return out
+
+
+func test_per_frame_page_seeks_like_a_full_merge() -> void:
+	var capture = ProfilerHandler.Capture.new()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 42
+	var t := 0
+	var r := 0
+	for i in 400:
+		## Both streams skip frames, render trails, and some frames are in both.
+		t += rng.randi_range(1, 3)
+		capture.add_servers_frame(ProfilerHandler.decode_servers_frame(_servers_frame(t)))
+		if rng.randf() < 0.8:
+			r = maxi(r + 1, t - rng.randi_range(0, 2))
+			capture.add_visual_frame(ProfilerHandler.decode_visual_frame(_visual_frame(r)))
+	for last_frames in [0, 1, 37, 250, 1000]:
+		var expected := _merged_frames(capture, last_frames)
+		for offset in [0, 1, 99, expected.size() - 3, expected.size(), expected.size() + 5]:
+			var page: Dictionary = ProfilerHandler.per_frame_page(capture, last_frames, maxi(offset, 0), 50)
+			assert_eq(page.total, expected.size(), "total, last_frames=%d" % last_frames)
+			assert_eq(page.rows.map(func(row): return row.frame), expected.slice(maxi(offset, 0), maxi(offset, 0) + 50),
+				"rows, last_frames=%d offset=%d" % [last_frames, offset])
+
+
+func test_column_stats_match_a_full_sort() -> void:
+	var series = ProfilerHandler.Series.new()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	var values := []
+	for i in 500:
+		var v := snappedf(rng.randf() * 40.0, 0.001)
+		series.add(v)
+		values.append(v)
+	assert_eq(series.stats(), ProfilerHandler.stats(values), "whole column")
+	assert_eq(series.stats(120), ProfilerHandler.stats(values.slice(380)), "newest 120")
+	assert_eq(series.stats(9999), ProfilerHandler.stats(values), "a tail longer than the column")

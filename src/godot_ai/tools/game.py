@@ -93,27 +93,42 @@ to this editor's debugger: one started with project_run, or one launched with
         render pass. "monitors": the Performance monitors (FPS, memory,
         objects, draw calls) the game sends about once a second.
         max_functions (16..512) is how many of each frame's slowest functions
-        the game reports. Calling it again restarts the capture. A capture
-        ends by itself (truncated=true) after 36000 frames or 3600 monitor
-        samples.
+        the game reports. Calling it again restarts the capture and drops
+        frames still in flight from the old one. A capture ends by itself
+        (truncated=true) after 36000 frames or 3600 monitor samples.
+        The game-side profilers are the ones the editor's Profiler and
+        Visual Profiler panels use: start sets the panel's max-functions
+        value, and stop (or a capture ending) switches the panels' profilers
+        off too. Refused with EVAL_GAME_NOT_READY (sub_code
+        GAME_NOT_READY_BREAK) while the game is paused at a debugger break.
   - profiler_stop()
         Turn the game-side profilers off. Captured data stays readable.
   - profiler_status()
-        Whether a capture is running, its duration and frame counts.
+        Whether a capture is running, its duration and frame counts, plus:
+        dropped_frames (frames claiming impossible script time), truncated,
+        game_exited, scripts_interrupted (something else, such as the
+        editor's Profiler panel, switched the script profiler off mid-
+        capture) and, while the game sits at a debugger break, game_paused
+        {sub_code, message}: no frames arrive until it resumes.
   - profiler_get(top_n=20, sort_by="self", last_frames=0, per_frame=False,
                  per_frame_offset=0, per_frame_limit=500)
-        Aggregate the capture (while running or after stop): frame/process/
-        physics/script time stats (avg, min, p50, p90, p99, max, in ms), the
-        top_n (max 200) script functions by "self", "total" or "calls",
-        server step averages, render CPU/GPU stats and per-pass averages,
-        monitor stats (custom monitors under custom_monitors), and frame_cap
-        (capped=true when frames sat at the vsync interval; max_fps never
-        counts, as frame time excludes its delay). Functions, servers and
-        render passes cover the whole capture; last_frames=N limits the time
-        stats and per-frame rows to the newest N frames of each stream.
-        per_frame=True adds per-frame timing rows, paged by
-        per_frame_offset/per_frame_limit (max 2000); follow
-        per_frame_page.next_offset for the rest."""
+        Aggregate the capture (while running or after stop), with the
+        profiler_status fields: frame_times (frame/process/physics/script
+        stats: count, avg, min, p50, p90, p99, max, in ms), functions (the
+        top_n, max 200, script functions by "self", "total" or "calls", with
+        totals, per-frame averages and medians), servers (ms per frame per
+        server step), visual (render cpu_ms/gpu_ms stats and the 200 most
+        expensive passes and categories), monitors and custom_monitors (stats
+        plus last value; custom monitor IDs stay apart from built-in names),
+        hardware, and frame_cap (capped=true when frames sat at the vsync
+        interval; max_fps never counts, as frame time excludes its delay).
+        Functions, servers, render passes and monitors cover the whole
+        capture; last_frames=N limits frame_times, visual times and per-frame
+        rows to the newest N frames of each stream. per_frame=True adds
+        per-frame timing rows, paged by per_frame_offset/per_frame_limit
+        (max 2000); follow per_frame_page.next_offset for the rest. Render
+        rows use the renderer's frame number, which can trail the process
+        frame, so a row may carry only script or only render times."""
 
 
 def register_game_tools(mcp: FastMCP) -> None:

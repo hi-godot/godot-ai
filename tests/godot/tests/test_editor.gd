@@ -927,6 +927,13 @@ func test_debugger_plugin_ignores_unknown_messages() -> void:
 	assert_true(not plugin._capture("mcp:not_a_real_message", [], 0), "Unknown mcp message returns false")
 
 
+func test_debugger_plugin_claims_the_profiler_monitor_names_reply() -> void:
+	## The profiler reads the reply from ScriptEditorDebugger.debug_data; the
+	## plugin claims it so the editor does not warn about an unknown message.
+	var plugin := McpDebuggerPlugin.new()
+	assert_true(plugin._capture("mcp:monitor_names_response", [["ai/agents"]], 0))
+
+
 func test_debugger_plugin_screenshot_error_unknown_request() -> void:
 	## _on_screenshot_error for an unknown request_id must silently drop
 	## (the request already timed out or was reaped) without crashing.

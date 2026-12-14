@@ -104,6 +104,8 @@ var _last_frames_advance_msec: int = -1
 ## reply reports whether the _process beacon is actually advancing rather
 ## than merely proving that the capture was registered once.
 var _last_eval_liveness_reply: Dictionary = {}
+## Test/diagnostic seam: the custom monitor names last sent to the profiler.
+var _last_monitor_names_reply: Array = []
 var _last_input_msec := -1
 var _last_input_report_msec := -1
 const MCP_INJECTED_INPUT := &"godot_ai_injected"
@@ -245,8 +247,9 @@ func _on_debug_message(message: String, data: Array) -> bool:
 ## capture started later would see unlabeled values. The editor asks here
 ## when a capture starts.
 func _reply_monitor_names() -> void:
+	var names: Array = Performance.get_custom_monitor_names().map(func(n): return str(n))
+	_last_monitor_names_reply = names
 	if EngineDebugger.is_active():
-		var names: Array = Performance.get_custom_monitor_names().map(func(n): return str(n))
 		EngineDebugger.send_message("mcp:monitor_names_response", [names])
 
 
