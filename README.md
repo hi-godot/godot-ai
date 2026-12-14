@@ -129,6 +129,14 @@ requires a .NET editor. Run the build separately to see compiler errors.
 
 - "Add a Camera3D named MainCamera under the scene root."
 - "Run the scene test suite and explain any failures."
+- "Make a pixel-art firebreather. Animate him in a few frames and use special effects for a super-realistic plume of smoke and fire":
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/emberfall-still.webp">
+    <img src="docs/images/emberfall.webp" alt="A pixel-art firebreather exhales a rolling plume of fire and smoke above a crowd under strings of lights" width="800">
+  </picture>
+</p>
 
 ## Security
 
