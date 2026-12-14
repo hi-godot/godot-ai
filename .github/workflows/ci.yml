@@ -556,7 +556,7 @@ jobs:
 
       - name: Run capture smoke test
         # Phase ceilings: registration240 + readiness180 + capture120,
-        # setup251 + diagnostics60 + stop10 =861s; allow cleanup/I/O margin.
+        # setup280 + diagnostics30 + stop10 =860s; allow cleanup/I/O margin.
         timeout-minutes: 16
         shell: bash
         env:

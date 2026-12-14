@@ -544,19 +544,19 @@ def _screenshot(session_id, args, request_id, deadline, *, artifact=None):
 def _capture_attempt(
     session_id: str, request_id: int, max_resolution: int = 0,
     original: tuple[int, int] | None = None, *, deadline: float | None = None,
-) -> tuple[list[str], bytes | None]:
+) -> list[str]:
     args = {"source": "game", "max_resolution": max_resolution}
     if not max_resolution:
         meta = _tool_call(session_id, "editor_screenshot", {**args, "include_image": False},
                           request_id, timeout=_remaining_timeout(40, deadline), deadline=deadline)
         if "error" in meta:
-            return [f"editor_screenshot returned error: {meta['error']}"], None
+            return [f"editor_screenshot returned error: {meta['error']}"]
         native = _dimensions(meta, "game", 0)
     try:
         info, img, png = _screenshot(session_id, args, request_id + 1, deadline,
                                      artifact="last-capture.png")
     except _CaptureUnavailable as exc:
-        return [str(exc)], None
+        return [str(exc)]
     if not max_resolution and native != img.size:
         raise ValueError(f"Metadata-only size {native} disagrees with PNG {img.size}")
     if original and original != (info["original_width"], info["original_height"]):
@@ -583,7 +583,7 @@ def _capture_attempt(
             f"frame is uniform {samples[0]} — likely captured before the scene's first draw"
         )
     _remaining_timeout(40, deadline)
-    return (failures, png)
+    return failures
 
 
 def _editor_pin(session_id: str, deadline: float) -> dict:
@@ -597,23 +597,36 @@ def _editor_pin(session_id: str, deadline: float) -> dict:
     return {"session_id": matching[0]["session_id"]}
 
 
-def _wait_for_scene(session_id: str, pin: dict, deadline: float) -> None:
-    # A cold Windows editor can finish opening after the bridge times out.
-    # Read back state until ready without issuing a second scene_open.
+def _wait_for_scene(session_id: str, pin: dict, deadline: float, target: str = "") -> None:
+    # Registration can precede loading the project scene. A live editor_state
+    # also refreshes the server's cached readiness before we attempt a write.
     state = None
     while time.monotonic() < deadline:
         state = _tool_call(session_id, "editor_state", pin, 41, deadline=deadline)
         remaining = deadline - time.monotonic()
-        if remaining > 0 and state.get("current_scene") == SCENE_PATH:
-            return
+        scene = state.get("current_scene")
+        if remaining > 0 and state.get("readiness") == "ready" and scene:
+            if not target or scene == target:
+                return
         time.sleep(min(0.5, max(0, remaining)))
-    raise RuntimeError(f"Timed out waiting for {SCENE_PATH} in the pinned editor: {state}")
+    expected = target or "the initial editor scene"
+    raise RuntimeError(f"Timed out waiting for {expected} in the pinned editor: {state}")
+
+
+def _open_capture_scene(session_id: str, deadline: float) -> None:
+    pin = _editor_pin(session_id, deadline)
+    _wait_for_scene(session_id, pin, deadline)
+    print(f"Opening {SCENE_PATH}")
+    opened = _tool_call(session_id, "scene_open", {**pin, "path": SCENE_PATH}, 10,
+                        deadline=deadline)
+    if "error" in opened:
+        print(f"Checking scene after scene_open error: {opened['error']}")
+    # A cold editor can finish opening after the bridge times out. Only retry reads.
+    _wait_for_scene(session_id, pin, deadline, SCENE_PATH)
 
 
 def _check_2d_target_after_batch(session_id: str, history: list[str], deadline: float) -> None:
     pin = _editor_pin(session_id, deadline)
-    _wait_for_scene(session_id, pin, min(deadline, time.monotonic() + 30))
-
     name = "_FramedBatchMarker"
     target = f"/Root/{name}"
     found = _tool_call(session_id, "node_find", {**pin, "name": name}, 42, deadline=deadline)
@@ -663,14 +676,11 @@ def _check_2d_target_after_batch(session_id: str, history: list[str], deadline: 
             raise RuntimeError(f"Could not remove the framing marker: {removed}")
 
 
-def _write_diag_artifacts(attempt_log: list[str], last_png: bytes | None) -> None:
+def _write_diag_artifacts(attempt_log: list[str]) -> None:
     try:
         os.makedirs(DIAG_DIR, exist_ok=True)
         with open(os.path.join(DIAG_DIR, "attempts.log"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(attempt_log) + "\n")
-        if last_png:
-            with open(os.path.join(DIAG_DIR, "last-capture.png"), "wb") as fh:
-                fh.write(last_png)
         print(f"Diagnostics written to {DIAG_DIR}/", file=sys.stderr)
     except OSError as exc:
         print(f"(diag) failed to write artifacts: {exc}", file=sys.stderr)
@@ -822,14 +832,11 @@ def main() -> int:
     session_id: str | None = None
     run_attempted = False
     attempt_log: list[str] = []
-    last_png: bytes | None = None
     editor_log = _EditorLogTail(EDITOR_LOG, print)
     try:
         session_id = _initialize_session()
         _wait_for_godot_session(session_id, editor_log=editor_log, history=attempt_log)
-        print(f"Opening {SCENE_PATH}")
-        _tool_call(session_id, "scene_open", {"path": SCENE_PATH}, 10,
-                   deadline=time.monotonic() + 30)
+        _open_capture_scene(session_id, time.monotonic() + 60)
         _check_editor_capture(session_id, attempt_log, time.monotonic() + 110)
         if os.environ.get("CAPTURE_CHECK_ENCODER") == "true":
             _check_encoder(session_id)
@@ -848,20 +855,18 @@ def main() -> int:
             print(f"Capturing source='game' (attempt {attempt})")
             try:
                 for limit in (0, 64):
-                    failures, png = _capture_attempt(
+                    failures = _capture_attempt(
                         session_id, 100 + attempt * 100 + limit, limit, viewport, deadline=deadline
                     )
                     if failures:
                         break
                 _remaining_timeout(40, deadline)
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                failures, png = ([f"transport error: {exc}"], None)
+                failures = [f"transport error: {exc}"]
             if not failures:
                 print(f"\nCapture smoke test PASSED (attempt {attempt})")
                 return 0
             last_failures = failures
-            if png:
-                last_png = png
             summary = "; ".join(failures)
             attempt_log.append(f"attempt {attempt}: {summary}")
             remaining = deadline - time.monotonic()
@@ -877,7 +882,7 @@ def main() -> int:
             print(f"  - {failure}")
         _dump_diagnostics(session_id)
         editor_log.flush()
-        _write_diag_artifacts(attempt_log, last_png)
+        _write_diag_artifacts(attempt_log)
         return 1
     except Exception:
         print("\nCapture smoke test raised — dumping diagnostics:", file=sys.stderr)
@@ -885,7 +890,7 @@ def main() -> int:
             _dump_diagnostics(session_id)
         editor_log.flush()
         attempt_log.append(traceback.format_exc().rstrip())
-        _write_diag_artifacts(attempt_log, last_png)
+        _write_diag_artifacts(attempt_log)
         raise
     finally:
         editor_log.flush()

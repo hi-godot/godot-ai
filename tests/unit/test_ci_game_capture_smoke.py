@@ -255,7 +255,7 @@ def test_session_wait_budget_covers_the_measured_macos_boot() -> None:
     steps = workflow["jobs"]["game-capture-smoke"]["steps"]
     step, = [s for s in steps if "script/ci-game-capture-smoke" in s.get("run", "")]
     budget = (module.SESSION_WAIT_SEC + module.GAME_READY_WAIT_SEC + module.CAPTURE_BUDGET_SEC
-              + 111 + 2 * module.DIAGNOSTICS_BUDGET_SEC + 10 + 140)
+              + 110 + module.DIAGNOSTICS_BUDGET_SEC + 10 + 170)
     assert budget <= step["timeout-minutes"] * 60
 
 
@@ -376,21 +376,39 @@ def test_post_uses_remaining_socket_allowance_and_rejects_late_body(smoke, monke
     assert observed == [1], "an expired phase must not send an HTTP request"
 
 
-def test_late_scene_activation_only_retries_pinned_reads(smoke, monkeypatch):
+def test_cold_editor_waits_before_open_and_only_retries_pinned_reads(smoke, monkeypatch):
     module, clock, _ = smoke
-    replies = iter([{"error": "timeout"}, {"current_scene": "res://main.tscn"},
-                    {"current_scene": module.SCENE_PATH}])
+    pin = {"session_id": "pinned"}
+    monkeypatch.setattr(module, "_editor_pin", lambda *args: pin)
+    ready = {"readiness": "ready", "current_scene": "res://main.tscn"}
+    replies = iter([
+        ("editor_state", {"readiness": "no_scene", "current_scene": ""}),
+        ("editor_state", {**ready, "readiness": "importing"}),
+        ("editor_state", ready),
+        ("scene_open", {"error": "bridge timed out"}),
+        ("editor_state", {"error": "timeout"}),
+        ("editor_state", ready),
+        ("editor_state", {**ready, "current_scene": module.SCENE_PATH}),
+    ])
 
-    def read(session, name, args, *rest, **kwargs):
-        assert name == "editor_state" and args == {"session_id": "pinned"}
-        return next(replies)
+    def call(session, name, args, *rest, **kwargs):
+        expected, result = next(replies)
+        assert name == expected and args["session_id"] == "pinned"
+        if name == "scene_open":
+            assert args["path"] == module.SCENE_PATH
+        return result
 
-    monkeypatch.setattr(module, "_tool_call", read)
-    module._wait_for_scene("sid", {"session_id": "pinned"}, clock.now + 2)
-    assert clock.slept == [0.5, 0.5]
-    monkeypatch.setattr(module, "_tool_call", lambda *a, **k: {"error": "unavailable"})
-    with pytest.raises(RuntimeError, match="Timed out"):
-        module._wait_for_scene("sid", {}, clock.now + 1)
+    monkeypatch.setattr(module, "_tool_call", call)
+    module._open_capture_scene("sid", clock.now + 10)
+    assert next(replies, None) is None
+
+    def unavailable(session, name, *args, **kwargs):
+        assert name == "editor_state"
+        return {"error": "unavailable"}
+
+    monkeypatch.setattr(module, "_tool_call", unavailable)
+    with pytest.raises(RuntimeError, match="initial editor scene"):
+        module._open_capture_scene("sid", clock.now + 1)
 
 
 def _meta(width, height):
@@ -430,11 +448,17 @@ def test_game_screenshot_contract(smoke, monkeypatch, sse, limit, size, metadata
 
     monkeypatch.setattr(module, "authorization_header", lambda url: "fixture")
     monkeypatch.setattr(module, "_request_body", respond)
+    artifact = Path(module.DIAG_DIR) / "last-capture.png"
+    artifact.parent.mkdir(exist_ok=True)
+    artifact.write_bytes(b"previous attempt")
     if error:
         with pytest.raises(ValueError, match=error):
             module._capture_attempt("sid", 12, limit, (128, 72))
     else:
-        assert module._capture_attempt("sid", 12, limit, (128, 72)) == ([], png)
+        assert module._capture_attempt("sid", 12, limit, (128, 72)) == []
+    module._write_diag_artifacts(["finished"])
+    # An invalid metadata-only reply fails before a new PNG is requested.
+    assert artifact.read_bytes() == (b"previous attempt" if error and not limit else png)
 
 
 def test_capture_metadata_and_image_share_one_allowance(smoke, monkeypatch):
@@ -452,7 +476,7 @@ def test_capture_metadata_and_image_share_one_allowance(smoke, monkeypatch):
 
     monkeypatch.setattr(module, "_tool_call", metadata)
     monkeypatch.setattr(module, "_post", image)
-    failures, _ = module._capture_attempt("sid", 12, deadline=1001)
+    failures = module._capture_attempt("sid", 12, deadline=1001)
     assert failures == ["not ready"]
     assert calls == [("metadata", 1, 1001), ("image", 0.25, 1001)]
 
@@ -493,6 +517,8 @@ def test_main_preserves_failure_artifacts_and_never_replays_writes(smoke, monkey
 
     def tool(session, name, args, request_id, **kwargs):
         calls.append(name)
+        if name == "editor_state":
+            return {"readiness": "ready", "current_scene": module.SCENE_PATH}
         if name == "test_run":
             return {"passed": 5}
         if name == phase:
@@ -501,8 +527,9 @@ def test_main_preserves_failure_artifacts_and_never_replays_writes(smoke, monkey
 
     def capture(*args, **kwargs):
         clock.now = kwargs["deadline"] + 0.1
-        return [], b"late image"
+        return []
 
+    monkeypatch.setattr(module, "_editor_pin", lambda *a: {"session_id": "pinned"})
     monkeypatch.setattr(module, "_check_editor_capture", lambda *a, **k: None)
     monkeypatch.setattr(module, "_check_game_rendering", lambda *a, **k: None)
     monkeypatch.setattr(module, "_initialize_session", initialize)
@@ -512,7 +539,7 @@ def test_main_preserves_failure_artifacts_and_never_replays_writes(smoke, monkey
     monkeypatch.setattr(module, "_dump_diagnostics", lambda *a: None)
     monkeypatch.setattr(module, "_capture_attempt", capture)
     monkeypatch.setattr(
-        module, "_write_diag_artifacts", lambda history, png: artifacts.append(history[:])
+        module, "_write_diag_artifacts", lambda history: artifacts.append(history[:])
     )
     if phase == "capture":
         assert module.main() == 1
@@ -729,6 +756,8 @@ def test_cancelled_response_keeps_artifacts_and_single_stop(real_http_smoke, mon
     monkeypatch.setattr(module, "_dump_diagnostics", lambda *a, **k: None)
     def tool_call(sid, name, args, *a, **k):
         calls.append(name)
+        if name == "editor_state":
+            return {"readiness": "ready", "current_scene": module.SCENE_PATH}
         if name == "project_manage":
             assert args == {"op": "stop"}
         return {"passed": 5} if name == "test_run" else {}
@@ -737,6 +766,7 @@ def test_cancelled_response_keeps_artifacts_and_single_stop(real_http_smoke, mon
         module._post("session", {}, deadline=deadline)
         raise AssertionError("dripping response must expire")
     monkeypatch.setattr(module, "_capture_attempt", capture)
+    monkeypatch.setattr(module, "_editor_pin", lambda *a: {"session_id": "pinned"})
     monkeypatch.setattr(module, "_check_editor_capture", lambda *a, **k: None)
     monkeypatch.setattr(module, "_check_game_rendering", lambda *a, **k: None)
     assert module.main() == 1
