@@ -149,6 +149,8 @@ link, a short description, supported Godot and Godot AI versions, and installati
 instructions in the addon's README. Keep entries focused on available addons;
 proposals can be listed once there is something users can install.
 
-Integrations with paid or third-party cloud services ship as addons, not in
-core. Core tools work on the local editor and project, need no vendor account
-or API key, and make no calls to third-party services on the user's behalf.
+New integrations with paid or third-party cloud services ship as addons, not
+in core. Core tools work on the local editor and project and need no vendor
+account or API key. The one existing exception is
+[vision routing](testing.md#vision-routing), which is off by default and sends
+screenshots to a provider the user selects.
