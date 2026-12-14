@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/hero.png">
-    <img src="docs/images/hero.webp" alt="Godot AI — The wait is over" width="700">
+    <source media="(prefers-reduced-motion: reduce)" srcset="hero.png">
+    <img src="images/hero.webp" alt="Godot AI — The wait is over" width="700">
   </picture><br>
   <sub>Logo <a href="https://github.com/hi-godot/godot-ai/blob/main/docs/logo/banner/animation.gd">created</a> with Godot AI.</sub>
 </p>
@@ -15,17 +15,17 @@
 
 Connect Claude Code, Codex, Cursor, or another [MCP client](https://modelcontextprotocol.io/introduction)
 to your running Godot editor. Ask it to build a scene, edit a script, connect
-signals, or run tests. [Browse the tools](docs/TOOLS.md).
+signals, or run tests. [Browse the tools](TOOLS.md).
 
 <p align="center">
-  <img src="docs/images/signal.webp" alt="The early 2026 HUD gives way to a new, interactive dashboard over a neon skyline" width="800"><br>
+  <img src="images/signal.webp" alt="The early 2026 HUD gives way to a new, interactive dashboard over a neon skyline" width="800"><br>
   <em>Update of our early 2026 <a href="https://github.com/hi-godot/cyberpunk-hud-demo">HUD</a> demo above. Built entirely in code with Godot AI, no AI-generated art.</em>
 </p>
 
 ## Quick start
 
 **Already installed?** Click **Update** in the Godot AI dock. Never extract a
-new version over an existing add-on. [Upgrading from v3](docs/v4-migration.md).
+new version over an existing add-on. [Upgrading from v3](v4-migration.md).
 
 For a new install, use **Godot 4.7 or later in the 4.x series** and an MCP client.
 
@@ -63,8 +63,8 @@ A bare HTTP URL cannot authenticate.
 Pi Coding Agent needs an MCP extension that reads `~/.pi/agent/mcp.json`.
 Godot AI v4 doesn't support Cherry Studio. Remove its v3 entry in Cherry Studio.
 
-[Client configuration](docs/client-configuration.md) ·
-[Remote clients and containers](docs/client-configuration.md#agents-on-another-machine-or-in-a-container)
+[Client configuration](client-configuration.md) ·
+[Remote clients and containers](client-configuration.md#agents-on-another-machine-or-in-a-container)
 
 </details>
 
@@ -77,7 +77,7 @@ When ports or settings change, Godot AI repairs supported entries you
 configured from this project. It skips clients another editor is using.
 If prompted, reload the client's MCP connection.
 
-[How automatic repair works](docs/client-configuration.md#automatic-repair)
+[How automatic repair works](client-configuration.md#automatic-repair)
 
 </details>
 
@@ -121,7 +121,7 @@ Most clients share one `godot-ai` entry across projects. **Configure** or
 Godot AI checks GDScript syntax, reloads scripts, and attaches them to nodes.
 For C#, it can write, patch, and outline `.cs` files. Attaching a C# script
 requires a .NET editor. Run the build separately to see compiler errors.
-[C# support](docs/TOOLS.md#c-support)
+[C# support](TOOLS.md#c-support)
 
 </details>
 
@@ -133,8 +133,8 @@ requires a .NET editor. Run the build separately to see compiler errors.
 
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/emberfall-still.webp">
-    <img src="docs/images/emberfall.webp" alt="A pixel-art firebreather exhales a rolling plume of fire and smoke above a crowd under strings of lights" width="800">
+    <source media="(prefers-reduced-motion: reduce)" srcset="images/emberfall-still.webp">
+    <img src="images/emberfall.webp" alt="A pixel-art firebreather exhales a rolling plume of fire and smoke above a crowd under strings of lights" width="800">
   </picture>
 </p>
 
@@ -162,8 +162,8 @@ These controls cannot protect you from a compromised process running as
 your user. On Windows, Godot AI does not guarantee isolation from other
 local accounts.
 
-[Security model](docs/plugin-architecture.md#security-model) ·
-[Package trust boundaries](docs/packaging-distribution.md)
+[Security model](plugin-architecture.md#security-model) ·
+[Package trust boundaries](packaging-distribution.md)
 
 </details>
 
@@ -171,17 +171,17 @@ local accounts.
 
 Telemetry records a random installation ID, tool usage, errors, timing,
 platform, and version. It excludes code, scene contents, and project and file
-names. [Opt out](docs/TELEMETRY.md) in the editor or set
+names. [Opt out](TELEMETRY.md) in the editor or set
 `GODOT_AI_DISABLE_TELEMETRY=true` or `DISABLE_TELEMETRY=true`.
 
 ## Docs and help
 
-- [Tools, operations, and resources](docs/TOOLS.md) ·
-  [Write and run tests for your game](docs/testing.md) ·
-  [Community addons and custom tools](docs/community-addons.md)
-- [Linux troubleshooting](docs/troubleshooting-linux.md) (Bazzite, Steam, Flatpak) ·
-  [Changelog](docs/CHANGELOG.md)
-- [Contributing](docs/CONTRIBUTING.md) ·
+- [Tools, operations, and resources](TOOLS.md) ·
+  [Write and run tests for your game](testing.md) ·
+  [Community addons and custom tools](community-addons.md)
+- [Linux troubleshooting](troubleshooting-linux.md) (Bazzite, Steam, Flatpak) ·
+  [Changelog](CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md) ·
   [Discord](https://discord.gg/FDZ5fr2QkP) for questions and showcases ·
   [GitHub Issues](https://github.com/hi-godot/godot-ai/issues) for bugs
 
@@ -192,4 +192,4 @@ names. [Opt out](docs/TELEMETRY.md) in the editor or set
   <img src="https://raw.githubusercontent.com/hi-godot/godot-ai/star-history/star-history.svg" alt="Star History Chart" width="700">
 </a>
 
-[MIT license](LICENSE)
+[MIT license](../LICENSE)
