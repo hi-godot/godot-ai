@@ -266,12 +266,12 @@ after editing preloaded dependencies.
 - Diagnostic hints arrive on the next editor command response. A server-local
   session listing does not consume them. For game errors, check the editor
   log for script details too.
-- Poll the editor logger with `logs_read(source="editor", since_cursor=0)`.
-  Use `next_cursor` as the next `since_cursor`. Read immediately while `has_more`
-  is true, then save the last `next_cursor` for the next poll.
-- For reload errors shown only in the Debugger **Errors** tab, omit the cursor.
-  Start with `logs_read(source="editor", offset=0)`. Increase `offset` by
-  `returned_count` until it reaches `total_count` or the page is empty.
+- Poll each editor with `logs_read(source="editor", since_cursor=0)`. Reset to zero
+  after an editor restart or plugin reload. Pass `next_cursor` as `since_cursor`
+  immediately while `has_more` is true, then save it for the next poll.
+  `truncated=true` means earlier entries are no longer available.
+- Cursor reads miss Debugger-only errors. For **Errors** rows use `logs_read(source="editor", offset=0)`.
+  Add `returned_count` to `offset` until it reaches `total_count` or the page is empty.
 - After patching an open script, check `script_editor` for unsaved edits
   and `reloaded` or `reload_reason` for the cached script.
 
