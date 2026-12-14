@@ -113,7 +113,7 @@ def _repository(root: Path, public_key: str) -> tuple[Path, str]:
         plugin / "utils/uv_resolution_policy.gd",
     )
     _seed_installer_scripts(plugin)
-    shutil.copytree(ROOT / "migration_bridge", repo / "migration_bridge")
+    shutil.copytree(ROOT / "script/migration_bridge", repo / "script/migration_bridge")
     (repo / "pyproject.toml").write_text(
         '[project]\nname="godot-ai"\nversion="4.0.0"\n', encoding="utf-8"
     )
@@ -132,7 +132,7 @@ def _repository(root: Path, public_key: str) -> tuple[Path, str]:
     _run("git", "tag", v4_release.FINAL_V3_REF, cwd=repo)
     (plugin / "plugin.cfg").write_bytes(v4_config)
     (plugin / "plugin.gd").write_bytes(v4_script)
-    _run("git", "add", "plugin", "migration_bridge", "pyproject.toml", cwd=repo)
+    _run("git", "add", "plugin", "script/migration_bridge", "pyproject.toml", cwd=repo)
     _run("git", "commit", "-q", "-m", "fixture", cwd=repo)
     source = _run("git", "rev-parse", "HEAD", cwd=repo).decode().strip()
     _run("git", "tag", "v4.0.0", cwd=repo)
@@ -346,7 +346,7 @@ def test_release_set_adds_one_deterministic_signed_v3_migration_capsule(signed_r
         assert not any(name.endswith("bridge_exec.gd") for name in names)
         bridge_names = {
             f"{v4_release.PLUGIN_PREFIX}{path.name}"
-            for path in (signed_release["repo"] / "migration_bridge").iterdir()
+            for path in (signed_release["repo"] / "script/migration_bridge").iterdir()
         }
         assert bridge_names <= set(names)
         # The final v3 add-on rides along, re-packed at its live path, so a
