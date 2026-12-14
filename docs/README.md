@@ -176,12 +176,7 @@ names. [Opt out](TELEMETRY.md) in the editor or set
 
 ## Docs and help
 
-- [Tools, operations, and resources](TOOLS.md) ·
-  [Write and run tests for your game](testing.md) ·
-  [Community addons and custom tools](community-addons.md)
-- [Linux troubleshooting](troubleshooting-linux.md) (Bazzite, Steam, Flatpak) ·
-  [Changelog](../CHANGELOG.md)
-- [Contributing](CONTRIBUTING.md) ·
+  [Changelog](CHANGELOG.md)
   [Discord](https://discord.gg/FDZ5fr2QkP) for questions and showcases ·
   [GitHub Issues](https://github.com/hi-godot/godot-ai/issues) for bugs
 

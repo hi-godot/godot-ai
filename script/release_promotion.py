@@ -297,7 +297,7 @@ def github_preflight(record: dict[str, Any]) -> dict[str, Any] | None:
 def release_notes(record: dict[str, Any], previous: str) -> str:
     """The GitHub Release body: pinned guide links, then GitHub's generated notes.
 
-    The migration guide and CHANGELOG.md are linked at the promoted source
+    The migration guide and docs/CHANGELOG.md are linked at the promoted source
     commit so the notes describe exactly the published tree. The generated
     "What's Changed" list covers the previous published tag to that commit.
     Release notes are mutable and are not a trust anchor (the signed manifest
@@ -307,7 +307,7 @@ def release_notes(record: dict[str, Any], previous: str) -> str:
     blob = f"https://github.com/{support.REPOSITORY}/blob/{record['source']}"
     lines = [
         f"See the version-pinned migration guide: {blob}/docs/v4-migration.md",
-        f"Changelog: {blob}/CHANGELOG.md",
+        f"Changelog: {blob}/docs/CHANGELOG.md",
     ]
     try:
         generated = gh(
