@@ -727,7 +727,7 @@ func _take_screenshot_impl(params: Dictionary) -> Dictionary:
 					RenderingServer.camera_set_perspective(cam_rid, preset.fov, saved_near, saved_far)
 					RenderingServer.camera_set_transform(cam_rid, xform)
 				RenderingServer.force_draw(false)
-				var img: Image = viewport.get_texture().get_image()
+				var img := _read_viewport_image(viewport)
 				if img != null and not img.is_empty():
 					var entry := _finalize_image(img, "viewport", max_resolution, false, McpScreenshotEncode.MAX_PNG_BYTES / angles.size())
 					entry.data["label"] = preset.label
@@ -874,8 +874,7 @@ func _capture_viewport_image(viewport: SubViewport, render_mode: String, cam: Ca
 
 
 func _read_viewport_image(viewport: Viewport) -> Image:
-	var texture := viewport.get_texture()
-	return texture.get_image() if texture != null else null
+	return McpScreenshotEncode.read_viewport_texture(viewport.get_texture())
 
 
 static func _find_editor_ancestor(node: Node, native_class: StringName) -> Node:
@@ -1103,8 +1102,7 @@ func _capture_framed_2d_image(viewport: SubViewport, transform: Transform2D) -> 
 
 
 func _read_viewport_2d_image(viewport: SubViewport) -> Image:
-	var texture := viewport.get_texture()
-	return texture.get_image() if texture != null else null
+	return McpScreenshotEncode.read_viewport_texture(viewport.get_texture())
 
 
 func _take_cinematic_screenshot(max_resolution: int, params: Dictionary = {}) -> Dictionary:
@@ -1165,7 +1163,7 @@ func _take_cinematic_screenshot(max_resolution: int, params: Dictionary = {}) ->
 	cam.force_update_transform()
 
 	RenderingServer.force_draw(false)
-	var image: Image = sub_vp.get_texture().get_image()
+	var image := _read_viewport_image(sub_vp)
 
 	scene_root.remove_child(sub_vp)
 	sub_vp.queue_free()

@@ -13,7 +13,7 @@ name: Star history chart
 ## Since 2026-07-24 the stargazers endpoint refuses every credential class
 ## (403 demanding `contents=write` to read a public list; anonymous gets 401),
 ## so runs currently take the fallback path: extend the stored series with the
-## repo's stargazers_count. Diagnosis and evidence in docs/star-history.md.
+## repo's stargazers_count. Diagnosis and evidence in docs/images/README.md#star-history.
 on:
   workflow_dispatch:
   schedule:

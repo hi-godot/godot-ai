@@ -121,16 +121,44 @@ var _update_manager
 ## Process identity continuity and the immutable terminal outcome cross only
 ## as values. The coordinator retains neither this plugin nor its objects.
 var _post_update_outcome: Dictionary = {}
+var _update_port_thread: Thread
+var _update_port_checked := false
+var _update_port_notice := ""
 ## The version an update just replaced. An AI client attached through the
 ## update may spawn a backend of that version into the restart window; the
 ## restarted editor replaces it once instead of asking the user to.
 var _post_update_replaced_version := ""
+## Instance id of the server this editor owned when it started the update
+## (from the update marker). The only editor-launched server the reloaded
+## plugin may replace without the user's click.
+var _post_update_owned_instance_id := ""
+var _pre_update_owned_instance_id := ""
+var _post_update_owned_recorded := false
+var _post_update_refusal_logged := ""
 ## Clients the post-update migration left unchanged (`{id, reason}`), named
 ## in the dock's completion banner so the user knows to click Configure.
 ## Untyped on purpose: a typed collection field is the hot-reload crash
 ## class (#245) the self-update smoke injects to prove the swap survives it.
 var _post_update_deferred := []
+## The post-update completion banner is on screen. It is withdrawn once no
+## client is left to configure and the server is ready, after a short minimum
+## so the reconnect advice can be read; until then it tracks Configure.
+var _post_update_banner_active := false
+## -1 until the user has seen the banner: the readable minimum starts on the
+## first editor focus, so someone away during the restart still sees it.
+var _post_update_banner_since_msec := -1
+var _post_update_banner_recheck_pending := false
+var banner_timer_factory: Callable = Callable()
+## Tests inject this; returns whether the editor window has focus now.
+var banner_focus_probe: Callable = Callable()
+## Tests inject this so banner ages never depend on the engine's uptime.
+var banner_clock: Callable = Callable()
+## `_fan_post_update_outcome` clears the outcome right after the banner is
+## first shown; later refreshes (a deferred client configured) reuse these.
+var _post_update_banner_versions := {}
+const POST_UPDATE_BANNER_MIN_MSEC := 20000
 var _last_logged_block := ""
+var _last_reported_block_state := ""
 ## Bounded re-probes while that backend is still binding its port: a port
 ## that is bound but not yet answering status reads as merely occupied.
 const POST_UPDATE_REPROBE_LIMIT := 10
@@ -266,10 +294,12 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	_startup_trace_phase("settings_registered")
 
 	_log_buffer = LogBuffer.new()
-	## Apply the persisted dock "Log" toggle before anything logs through the
-	## buffer. Without this the choice only took effect after a manual toggle
-	## and reset to noisy on every editor restart (#626).
-	_log_buffer.enabled = McpSettings.mcp_logging_enabled()
+	## Lifecycle lines ("plugin loaded", "started server", connection state)
+	## always reach the Output panel. Developer mode adds the bracketed detail
+	## lines, including the dispatcher's per-request [recv]/[send] (#626). The
+	## ring records every line either way, so the log panel and get_logs keep
+	## the history from before Developer mode was turned on.
+	_log_buffer.detail_echo = McpSettings.mcp_logging_enabled()
 
 	## Capture desired endpoint settings without probing the OS. WS reservation
 	## is an activation effect on Windows (`netsh`), so it runs only after every
@@ -305,7 +335,6 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	_surfaced_error_tracker = SurfacedErrorTracker.new(_editor_log_buffer, _game_log_buffer)
 	_attach_editor_logger()
 	_dispatcher = Dispatcher.new(_log_buffer, _surfaced_error_tracker)
-	_dispatcher.mcp_logging = _log_buffer.enabled
 	_startup_trace_phase("core_objects")
 
 	_connection = Connection.new()
@@ -644,6 +673,8 @@ func _continue_enter_tree_after_update_barrier() -> void:
 ## Endpoint selection is retryable before the immutable launch policy or any
 ## client migration worker exists. An old bridge keeps its own ports.
 func _activate_startup_endpoints() -> void:
+	if _update_port_thread != null:
+		return
 	if str(_post_update_outcome.get("outcome", "")) == "success":
 		var prepare_started := _startup_trace_call_begin("prepare_upgrade_endpoints")
 		var prepared := ClientConfigurator.prepare_major_upgrade_endpoints(
@@ -672,6 +703,9 @@ func _activate_startup_endpoints() -> void:
 	):
 		_present_endpoint_setup_failure("Choose distinct HTTP and WebSocket ports between %d and %d in Godot AI settings." % [ClientConfigurator.MIN_PORT, ClientConfigurator.MAX_PORT])
 		return
+	## Check before freezing the launch policy or rewriting any client pins.
+	if not _update_port_checked and _begin_update_port_check(resolved_policy):
+		return
 	var ws_started := _startup_trace_call_begin("resolve_ws_port")
 	var resolved_ws := _resolve_ws_port(configured_ws)
 	_startup_trace_call_end("resolve_ws_port", ws_started)
@@ -691,6 +725,7 @@ func _activate_startup_endpoints() -> void:
 		_connection.ws_port = resolved_ws
 	if _post_update_action == "retry_endpoints":
 		_post_update_action = ""
+		_post_update_banner_active = false
 		if _dock != null:
 			_dock.present_update_state({"post_update_action": "", "status_text": "", "label_text": "", "banner_visible": false})
 	## #691: publish every environment/setting value before the first worker.
@@ -706,8 +741,86 @@ func _activate_startup_endpoints() -> void:
 	_startup_trace_call_end("startup_release", release_started)
 
 
+func _begin_update_port_check(policy: Dictionary) -> bool:
+	var outcome := _post_update_outcome
+	var previous := str(outcome.get("from_version", ""))
+	if (
+		outcome.get("outcome") != "success" or not is_inside_tree()
+		or outcome.get("to_version") != _loaded_plugin_version
+		or not McpServerVersionCheck.is_older_same_major(previous, _loaded_plugin_version)
+		or bool(outcome.get("manual_migration", false))
+		or bool(outcome.get("replace_owned_mismatches", false))
+		or not str(outcome.get("owned_server_instance_id", "")).is_empty()
+		or not str(policy.allow_hosts).is_empty()
+	):
+		return false
+	var path := TransportCapability.path_for_http_port(policy.http_port)
+	if not FileAccess.file_exists(path):
+		return false
+	_update_port_thread = Thread.new()
+	if _update_port_thread.start(_find_update_ports.bind(policy, path, previous)) != OK:
+		_update_port_thread = null
+		return false
+	return true
+
+
+static func _find_update_ports(policy: Dictionary, path: String, previous: String) -> Dictionary:
+	var peer := ServerLifecycleManager.probe_update_peer(policy.http_port, policy.ws_port, path, previous)
+	if peer.is_empty():
+		return {}
+	var occupancy := PortResolver.windows_listener_snapshot() if OS.get_name() == "Windows" else {}
+	return _select_peer_ports(policy, peer, previous, occupancy, ClientConfigurator.suggest_free_port)
+
+
+static func _select_peer_ports(policy: Dictionary, peer: Dictionary, previous: String, occupancy: Dictionary, suggest: Callable) -> Dictionary:
+	# A verified peer still owns the original ports even if no alternative is free.
+	var result := {
+		"policy": policy, "ports": {},
+		"project": str(peer.get("editor_project", "")), "version": previous,
+	}
+	# Leave space for both searches. Otherwise suggest_free_port can clamp
+	# both starting points to the same port near the top of the range.
+	const SPAN := 1024
+	var start := mini(maxi(policy.http_port, policy.ws_port) + 1, ClientConfigurator.MAX_PORT - 2 * SPAN + 1)
+	var http := int(suggest.call(start, SPAN, occupancy))
+	if http == 0 or http in [policy.http_port, policy.ws_port]:
+		return result
+	var ws := int(suggest.call(http + 1, SPAN, occupancy))
+	if ws == 0 or ws in [http, policy.http_port, policy.ws_port]:
+		return result
+	result.ports = {"http_port": http, "ws_port": ws}
+	return result
+
+
+func _finish_update_port_check() -> void:
+	var result: Dictionary = _update_port_thread.wait_to_finish()
+	_update_port_thread = null
+	_apply_update_port_check(result)
+
+
+func _apply_update_port_check(result: Dictionary) -> void:
+	if not result.is_empty():
+		if result.policy != ClientConfigurator.capture_endpoint_policy():
+			_activate_startup_endpoints()
+			return
+		if result.ports.is_empty():
+			_present_endpoint_setup_failure(
+				"Another editor is still running. Your AI apps kept their settings. Close an unused editor and try again."
+			)
+			return
+		ClientConfigurator.session_ports = result.ports
+		var peer := "Another editor" if str(result.project).is_empty() else str(result.project)
+		_update_port_notice = "Updated. %s is still running." % peer
+		print("MCP | Peer v%s kept port %d. This session uses port %d." % [
+			result.version, result.policy.http_port, result.ports.http_port,
+		])
+	_update_port_checked = true
+	_activate_startup_endpoints()
+
+
 func _present_endpoint_setup_failure(error: String) -> void:
 	_post_update_action = "retry_endpoints"
+	_post_update_banner_active = false
 	_lifecycle._block_without_effect("endpoint_setup_failed", error)
 	if _dock != null:
 		_dock.present_update_state({
@@ -757,6 +870,15 @@ func _on_client_work_snapshot_changed(snapshot: Dictionary) -> void:
 func _on_client_status_refresh_completed(results: Dictionary) -> void:
 	if _dock != null:
 		_dock.present_client_status_refresh_results(results)
+	## A deferred client the user fixed or removed by hand reads as
+	## configured or absent; either way the update's note no longer applies.
+	for client_id in results:
+		var result: Variant = results[client_id]
+		if not (result is Dictionary):
+			continue
+		var status := int((result as Dictionary).get("status", McpClient.Status.ERROR))
+		if status == McpClient.Status.CONFIGURED or status == McpClient.Status.NOT_CONFIGURED:
+			_drop_post_update_deferred(str(client_id))
 
 
 func _on_mcp_client_status_completed(
@@ -778,6 +900,100 @@ func _on_client_action_completed(
 ) -> void:
 	if _dock != null:
 		_dock.present_client_action_result(client_id, action, result, prewarm)
+	## Configure settles the entry; Remove takes it away, so nothing is left
+	## for the update to have migrated.
+	if action in ["configure", "remove"] and str(result.get("status", "")) == "ok":
+		_drop_post_update_deferred(client_id)
+
+
+## A client the update could not migrate is settled once the user's Configure
+## succeeds; the banner stops naming it (and its "client setup needed" line).
+func _drop_post_update_deferred(client_id: String) -> void:
+	var kept := []
+	for entry in _post_update_deferred:
+		if not (entry is Dictionary and str(entry.get("id", "")) == client_id):
+			kept.append(entry)
+	if kept.size() == _post_update_deferred.size():
+		return
+	_post_update_deferred = kept
+	if not _post_update_banner_active:
+		return
+	_present_post_update_complete(true)
+	_refresh_post_update_banner()
+
+
+## Returns an object with a `timeout` signal, or null outside the tree.
+## Tests inject `banner_timer_factory` to drive the recheck.
+func _schedule_banner_recheck(seconds: float) -> Variant:
+	if banner_timer_factory.is_valid():
+		return banner_timer_factory.call(seconds)
+	if is_inside_tree():
+		return get_tree().create_timer(seconds)
+	return null
+
+
+func _banner_now_msec() -> int:
+	if banner_clock.is_valid():
+		return int(banner_clock.call())
+	return Time.get_ticks_msec()
+
+
+func _editor_has_focus() -> bool:
+	if banner_focus_probe.is_valid():
+		return bool(banner_focus_probe.call())
+	return DisplayServer.window_is_focused()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_on_editor_focus_in()
+
+
+## The first focus after the banner appeared starts its readable minimum.
+func _on_editor_focus_in() -> void:
+	if not _post_update_banner_active or _post_update_banner_since_msec >= 0:
+		return
+	_post_update_banner_since_msec = _banner_now_msec()
+	_refresh_post_update_banner()
+
+
+func _recheck_post_update_banner() -> void:
+	_post_update_banner_recheck_pending = false
+	_refresh_post_update_banner()
+
+
+## Withdraw the completion banner once nothing is left for the user to do:
+## no deferred client, and the server is ready. A banner younger than the
+## minimum is re-checked when that minimum has passed.
+func _refresh_post_update_banner(snapshot: Dictionary = {}) -> void:
+	if not _post_update_banner_active or _post_update_deferred.any(
+		func(entry: Dictionary) -> bool: return not bool(entry.get("preserved", false))
+	):
+		return
+	var blocked: bool = (
+		bool(snapshot.get("connection_blocked", true))
+		if not snapshot.is_empty()
+		else (_lifecycle == null or _lifecycle.is_connection_blocked())
+	)
+	if blocked:
+		return
+	if _post_update_banner_since_msec < 0:
+		return
+	var age := _banner_now_msec() - _post_update_banner_since_msec
+	if age < POST_UPDATE_BANNER_MIN_MSEC:
+		if not _post_update_banner_recheck_pending:
+			var timer: Variant = _schedule_banner_recheck(float(POST_UPDATE_BANNER_MIN_MSEC - age) / 1000.0)
+			if timer != null:
+				_post_update_banner_recheck_pending = true
+				timer.timeout.connect(_recheck_post_update_banner, CONNECT_ONE_SHOT)
+		return
+	_post_update_banner_active = false
+	if _dock != null:
+		_dock.present_update_state({
+			"status_text": "",
+			"label_text": "",
+			"banner_visible": false,
+		})
 
 
 func _on_client_action_timed_out(client_id: String, action: String, detail: String) -> void:
@@ -854,7 +1070,11 @@ func _on_dock_lifecycle_action_requested(action: int) -> void:
 	var accepted := false
 	match action:
 		Dock.LifecycleAction.RECOVER_INCOMPATIBLE:
-			accepted = bool(await recover_incompatible_server())
+			var confirmed: Dictionary = (
+				_dock.take_confirmed_replacement()
+				if _dock != null and _dock.has_method("take_confirmed_replacement") else {}
+			)
+			accepted = bool(await recover_incompatible_server(true, "", confirmed))
 		Dock.LifecycleAction.RESTART_SERVER:
 			accepted = force_restart_server()
 	if _dock != null:
@@ -879,10 +1099,8 @@ func _on_dock_dev_server_action_requested(action: int) -> void:
 
 
 func _on_dock_mcp_logging_changed(enabled: bool) -> void:
-	if _dispatcher != null:
-		_dispatcher.mcp_logging = enabled
 	if _log_buffer != null:
-		_log_buffer.enabled = enabled
+		_log_buffer.detail_echo = enabled
 
 
 func _on_dock_log_snapshot_requested(after_sequence: int) -> void:
@@ -920,17 +1138,42 @@ func _on_dock_settings_apply_requested(changes: Dictionary, reload: bool) -> voi
 	## Best-effort: the reload may cut the socket first, and the reconnect
 	## re-asserts it from `Telemetry._on_connection_state_changed` anyway.
 	if _telemetry != null:
+		if changes.has("telemetry_enabled"):
+			_telemetry.refresh_enabled()
 		_telemetry.assert_opt_out()
+	## Telemetry applies without a reload, so the launch policy Configure
+	## writes from must carry the new value: the opt-out rides the attach
+	## argv (`--disable-telemetry`). The resolved endpoints stay as they are.
+	if changes.has("telemetry_enabled") and not reload and not _endpoint_policy.is_empty():
+		var policy := _endpoint_policy.duplicate(true)
+		policy["telemetry_enabled"] = McpSettings.telemetry_enabled()
+		_set_endpoint_policy(policy)
 	if reload:
 		_on_dock_plugin_reload_requested("endpoint_settings")
 
 
 func _on_dock_update_requested() -> void:
 	if _update_manager != null and _update_manager.has_install_candidate():
+		var to_version: String = _update_manager.candidate_version()
 		_update_manager.start_install(_preflight_update())
+		if _update_manager.is_install_in_flight():
+			_record_update_started(to_version)
+
+
+## Count an update attempt while the connection is still up. The outcome is
+## recorded after the restart, and an update that leaves the editor unable
+## to connect never reports one; attempts minus outcomes is that gap.
+func _record_update_started(to_version: String) -> void:
+	if _telemetry != null:
+		_telemetry.record_self_update(
+			"started", ClientConfigurator.get_plugin_version(), to_version, ""
+		)
 
 
 func _on_update_check_completed(result: Dictionary) -> void:
+	## A newer release owns the banner from here; never withdraw its offer.
+	if not str(result.get("version", "")).is_empty():
+		_post_update_banner_active = false
 	if _dock != null:
 		_dock.present_update_check(result)
 
@@ -940,6 +1183,8 @@ func _on_update_install_state_changed(state: Dictionary) -> void:
 		_client_jobs.resume_after_quiesce()
 	if not bool(state.get("install_in_flight", true)) and not _update_swapped:
 		UpdateInstaller.release_lock()
+	## Another install's banner owns the slot now; never withdraw it.
+	_post_update_banner_active = false
 	if _dock != null:
 		_dock.present_update_state(state)
 
@@ -971,6 +1216,7 @@ func _begin_startup_release() -> void:
 		_present_post_update_barrier_failure(str(started.get("error", "Client migration could not start.")))
 		return
 	_post_update_action = ""
+	_post_update_banner_active = false
 	if _dock != null:
 		_dock.present_update_state({
 			"install_in_flight": true,
@@ -997,6 +1243,8 @@ func _on_post_update_repin_completed(result: Dictionary) -> void:
 	for entry in result.get("deferred", []):
 		if entry is Dictionary:
 			_post_update_deferred.append((entry as Dictionary).duplicate(true))
+			if bool(entry.get("preserved", false)):
+				continue
 			push_warning(
 				"MCP | %s was not migrated automatically because %s; it was left unchanged. Use Configure in the dock."
 				% [str(entry.get("id", "")), str(entry.get("reason", ""))]
@@ -1011,6 +1259,7 @@ func _on_post_update_repin_completed(result: Dictionary) -> void:
 
 func _present_post_update_barrier_failure(error: String) -> void:
 	_post_update_action = "retry"
+	_post_update_banner_active = false
 	push_error("MCP | post-update client migration blocked startup: %s" % error)
 	if _dock != null:
 		_dock.present_update_state({
@@ -1045,12 +1294,14 @@ func _finish_post_update() -> void:
 	## files until a fresh editor process can safely prune older generations.
 	if not get_tree().root.has_meta("godot_ai_retained_update_scripts"):
 		UpdateInstaller.prune_backups(str(_post_update_outcome.get("from_version", "")))
-	_post_update_replaced_version = str(_post_update_outcome.get("from_version", ""))
+	_adopt_post_update_identity(_post_update_outcome)
 	_post_update_reprobes_left = POST_UPDATE_REPROBE_LIMIT
 	_post_update_stale_reprobes_left = POST_UPDATE_STALE_REPROBE_LIMIT
 	_post_update_replacements_left = POST_UPDATE_REPLACEMENT_LIMIT
 	var to_version := str(_post_update_outcome.get("to_version", ""))
-	if McpServerVersionCheck.attached_bridges_follow(_post_update_replaced_version, to_version):
+	if not _update_port_notice.is_empty():
+		print("MCP | ", _update_port_notice)
+	elif McpServerVersionCheck.attached_bridges_follow(_post_update_replaced_version, to_version):
 		print("MCP | AI clients using v%s can reconnect to v%s; relaunch clients still using older versions" % [_post_update_replaced_version, to_version])
 	else:
 		print(
@@ -1062,10 +1313,20 @@ func _finish_post_update() -> void:
 	_release_normal_startup()
 
 
+## What the update record says about the server this editor owned before
+## the update. Plugins with the field always write it ("" when they owned no
+## server); only a record from an older plugin lacks it entirely.
+func _adopt_post_update_identity(outcome: Dictionary) -> void:
+	_post_update_replaced_version = str(outcome.get("from_version", ""))
+	_post_update_owned_instance_id = str(outcome.get("owned_server_instance_id", ""))
+	_post_update_owned_recorded = outcome.has("owned_server_instance_id")
+
+
 func _present_post_update_failure() -> void:
 	var error := str(_post_update_outcome.get("error", ""))
 	var to_version := str(_post_update_outcome.get("to_version", ""))
 	push_error("MCP | update to %s failed; the previous version is live: %s" % [to_version, error])
+	_post_update_banner_active = false
 	if _dock != null:
 		_dock.present_update_state({
 			"install_in_flight": false,
@@ -1077,38 +1338,73 @@ func _present_post_update_failure() -> void:
 		})
 
 
-func _present_post_update_complete() -> void:
+## `refresh` re-renders the same banner (a deferred client was settled). It
+## omits the install keys, which would re-arm or end the dock's
+## "Finishing update" state that only the server's own progress decides.
+func _present_post_update_complete(refresh := false) -> void:
 	_post_update_action = ""
+	if not _post_update_banner_active:
+		_post_update_banner_active = true
+		_post_update_banner_since_msec = _banner_now_msec() if _editor_has_focus() else -1
+	if not _post_update_outcome.is_empty():
+		_post_update_banner_versions = {
+			"from_version": str(_post_update_outcome.get("from_version", "")),
+			"to_version": str(_post_update_outcome.get("to_version", "")),
+		}
 	if _dock != null:
-		_dock.present_update_state({
-			"install_in_flight": false,
+		var state := {
 			"status_text": "Godot AI installed" if _post_update_deferred.is_empty() else "Installed — client setup needed",
 			"button_disabled": true,
 			"label_text": _post_update_complete_label(),
 			"banner_visible": true,
 			"post_update_action": "",
-			"outcome": "success",
-		})
+		}
+		state["deferred_count"] = _post_update_deferred.size()
+		if not _update_port_notice.is_empty():
+			state["status_text"] = _update_port_notice
+			state["preserved_clients"] = true
+		if not refresh:
+			state["install_in_flight"] = false
+			state["outcome"] = "success"
+		_dock.present_update_state(state)
 
 
 func _post_update_complete_label() -> String:
-	var to_version := str(_post_update_outcome.get("to_version", ""))
-	var from_version := str(_post_update_outcome.get("from_version", ""))
+	var versions := _post_update_outcome if not _post_update_outcome.is_empty() else _post_update_banner_versions
+	var to_version := str(versions.get("to_version", ""))
+	var from_version := str(versions.get("from_version", ""))
 	var text := (
 		"AI clients already using v%s can reconnect to v%s without restarting. Refresh older MCP connections and reload their configuration; relaunch the AI app if needed." % [from_version, to_version]
 		if McpServerVersionCheck.attached_bridges_follow(from_version, to_version)
 		else "Refresh the Godot AI MCP connection and reload its configuration once to use v%s. If the AI app cannot reload its configuration, quit and relaunch it."
 		% to_version
 	)
+	if not _update_port_notice.is_empty():
+		text = "Your AI apps kept their settings. To switch one, open Clients & Tools and choose Use With This Editor."
 	if _post_update_deferred.is_empty():
 		return text
-	var named: Array[String] = []
+	## Clients sharing a reason are named together and the reason is said once:
+	## an update that defers every client must not repeat one sentence per client.
+	var reasons: Array[String] = []
+	var names_by_reason := {}
 	for entry in _post_update_deferred:
 		var client_id := str(entry.get("id", ""))
 		var client := McpClientRegistry.get_by_id(client_id)
 		var name: String = client.display_name if client != null else client_id
-		named.append("%s (%s)" % [name, str(entry.get("reason", "not migrated"))])
-	return text + " Not migrated: %s. Use Configure to replace them." % ", ".join(named)
+		var reason := str(entry.get("reason", "not migrated"))
+		if not names_by_reason.has(reason):
+			reasons.append(reason)
+			names_by_reason[reason] = []
+		names_by_reason[reason].append(name)
+	var named: Array[String] = []
+	for reason in reasons:
+		var names: Array = names_by_reason[reason]
+		## "its ..." describes one client; several share the reason without it.
+		var shown := reason if names.size() == 1 else reason.trim_prefix("its ")
+		named.append("%s (%s)" % [", ".join(names), shown])
+	if not _update_port_notice.is_empty():
+		return text + " Unchanged: %s." % "; ".join(named)
+	return text + " Not migrated: %s. Use Configure to replace them." % "; ".join(named)
 
 
 ## Sole release point for ordinary work and the server lifecycle. Keeping
@@ -1169,6 +1465,9 @@ func _exit_tree() -> void:
 	if _unsupported_engine:
 		return
 	set_process(false)
+	if _update_port_thread != null:
+		_update_port_thread.wait_to_finish()
+		_update_port_thread = null
 	## Registered before the headless guard in _enter_tree, so it must be
 	## removed before the headless early-return here too.
 	if _export_plugin != null:
@@ -1259,15 +1558,17 @@ func _exit_tree() -> void:
 
 
 func _process(_delta: float) -> void:
+	if _update_port_thread != null and not _update_port_thread.is_alive():
+		_finish_update_port_check()
 	if _client_jobs != null:
-		var settings := EditorInterface.get_editor_settings()
 		_client_jobs.set_repair_allowed(
 			_normal_start_released and _connection != null and _connection.is_connected
-			and settings != null and settings.has_setting(ClientConfigurator.SETTING_AUTO_REPAIR)
-			and bool(settings.get_setting(ClientConfigurator.SETTING_AUTO_REPAIR))
+			and ClientConfigurator.session_ports.is_empty() and ClientConfigurator.auto_repair_enabled()
 		)
 	if _vision_routing != null:
 		_vision_routing.poll_completed()
+	if _telemetry != null:
+		_telemetry.retry_pending_opt_out()
 
 
 ## Attach editor_logger.gd as a Godot logger so editor-process script
@@ -1501,7 +1802,9 @@ func _on_lifecycle_snapshot_changed(snapshot: Dictionary) -> void:
 		_connection.connect_blocked = true
 		_connection.connect_block_reason = str(snapshot.get("message", ""))
 	_replace_server_left_by_update(snapshot)
+	_refresh_post_update_banner(snapshot)
 	_log_lifecycle_block(snapshot)
+	_report_lifecycle_block(snapshot)
 	if _client_jobs != null:
 		_client_jobs.set_client_health_blocked(
 			ServerStateScript.blocks_client_health(
@@ -1509,6 +1812,23 @@ func _on_lifecycle_snapshot_changed(snapshot: Dictionary) -> void:
 			)
 		)
 	_publish_dock_status_snapshots()
+
+
+## Count a blocked server start in telemetry, once per distinct state. Only
+## the state name leaves the editor. The event waits in EditorSettings until
+## an editor connects, because a blocked start usually has no server to send
+## it through.
+func _report_lifecycle_block(snapshot: Dictionary) -> void:
+	if str(snapshot.get("episode_state", "")) != "BLOCKED":
+		_last_reported_block_state = ""
+		return
+	var state_name := ServerStateScript.name_of(
+		int(snapshot.get("state", ServerStateScript.UNINITIALIZED))
+	)
+	if state_name == _last_reported_block_state:
+		return
+	_last_reported_block_state = state_name
+	Telemetry.record_pending_server_start_blocked(state_name)
 
 
 ## The dock shows why a server start blocked; the editor log should too, once
@@ -1525,10 +1845,11 @@ func _log_lifecycle_block(snapshot: Dictionary) -> void:
 	print("MCP | %s: %s" % ["server handoff retry pending" if retry_pending else "server start blocked", message])
 
 
-## Once, right after an update: a godot-ai server at the version we just
-## replaced is on our port (typically spawned by an attach bridge that lost
-## server A during the restart). Replace it instead of asking the user to.
-## Any other conflict keeps the dock's explicit Restart Server authority.
+## Once, right after an update: a godot-ai server left on our port by the
+## update itself (this editor's own pre-update server, or a backend an attach
+## bridge spawned when it lost that server) is replaced instead of asking the
+## user to. `_update_may_replace` decides; any other conflict, including
+## another editor's server, keeps the dock's explicit Restart Server authority.
 func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 	if _post_update_replaced_version.is_empty():
 		return
@@ -1567,7 +1888,14 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 			get_tree().create_timer(1.0).timeout.connect(_reprobe_after_update.bind(episode_id), CONNECT_ONE_SHOT)
 		return
 	var version := str(snapshot.get("conflict_version", ""))
-	if not _update_may_replace(version):
+	if not _update_may_replace(snapshot):
+		var refusal := "%s:%s" % [version, str(snapshot.get("conflict_instance_id", ""))]
+		if refusal != _post_update_refusal_logged:
+			_post_update_refusal_logged = refusal
+			print(
+				"MCP | the v%s server on port %d was not started by this editor; leaving it running (use Replace Server… in the dock, or another port)"
+				% [version, int(snapshot.get("conflict_port", 0))]
+			)
 		return
 	if _post_update_replacements_left <= 0:
 		return
@@ -1576,19 +1904,66 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 		"MCP | replacing the v%s server left on port %d by the update"
 		% [version, int(snapshot.get("conflict_port", 0))]
 	)
-	if not _lifecycle.request_replacement():
+	## Name the server just judged, so the lifecycle replaces exactly that one.
+	var judged := {
+		"instance_id": str(snapshot.get("conflict_instance_id", "")),
+		"version": version,
+		"port": int(snapshot.get("conflict_port", 0)),
+	}
+	if not _lifecycle.request_replacement(judged):
 		push_warning(
-			"MCP | could not replace the v%s server automatically; use Restart Server in the dock"
+			"MCP | could not replace the v%s server automatically; use Replace Server… in the dock"
 			% version
 		)
 
 
-## The server the update superseded, or any older server of our major
-## version an attach bridge left on the port (a client pinned further back).
-## Never a newer one: that is another editor's server, and adoption or the
-## dock's explicit Restart Server decides there.
-func _update_may_replace(conflict_version: String) -> bool:
+## The owned server's instance id if its process is still alive, is the same
+## process, and still holds the port; "" otherwise, so a server that started
+## on the port after the owned one died is never recorded as this editor's.
+## The check runs on a worker; the editor keeps drawing while it waits.
+func _proven_owned_instance_id() -> String:
+	if _lifecycle == null or not _lifecycle.has_method("owned_identity_evidence"):
+		return ""
+	var evidence: Dictionary = _lifecycle.owned_identity_evidence()
+	if evidence.is_empty():
+		return ""
+	var proven := [false]
+	var task := WorkerThreadPool.add_task(func() -> void:
+		proven[0] = ServerLifecycleManager.owned_identity_still_proven(evidence)
+	)
+	while is_inside_tree() and not WorkerThreadPool.is_task_completed(task):
+		await get_tree().process_frame
+	WorkerThreadPool.wait_for_task_completion(task)
+	return str(evidence.get("instance_id", "")) if bool(proven[0]) else ""
+
+
+## Only two servers are ours to replace without a click:
+## - the exact server this editor owned when it started the update (its
+##   instance id is in the update marker), whatever its owner_type says;
+## - a backend an AI client's attach bridge spawned into the restart window
+##   (owner_type "attach"), at the version the update superseded or an older
+##   one of our major (a client pinned further back).
+## Another editor's server (owner_type "plugin" with another instance id), a
+## hand-started one ("external"), one that does not say, and any newer server
+## stay put: the dock's Restart Server, with its confirmation, decides there.
+## owner_type is self-reported, so it only ever narrows this rule.
+func _update_may_replace(snapshot: Dictionary) -> bool:
+	if not ClientConfigurator.session_ports.is_empty():
+		return false
+	var conflict_version := str(snapshot.get("conflict_version", ""))
 	if conflict_version.is_empty():
+		return false
+	var instance_id := str(snapshot.get("conflict_instance_id", ""))
+	if not _post_update_owned_instance_id.is_empty() and instance_id == _post_update_owned_instance_id:
+		return true
+	if str(snapshot.get("conflict_owner_type", "")) != "attach":
+		return false
+	## An AI client's bridge respawned a backend on this editor's port. That
+	## is ours to replace only when this editor held the port before the
+	## update. An editor that only adopted a shared bridge backend owned
+	## nothing, and that backend may still serve other editors. A record from
+	## an older plugin cannot say, so it keeps the earlier rule.
+	if _post_update_owned_recorded and _post_update_owned_instance_id.is_empty():
 		return false
 	if conflict_version == _post_update_replaced_version:
 		return true
@@ -1781,6 +2156,10 @@ func install_downloaded_update(package: Dictionary) -> void:
 			UpdateInstaller.discard_stage()
 			_fail_update("Update cancelled safely", "client workers refused update quiescence")
 			return
+	## Remember which server this editor owns before quiescing stops or
+	## detaches it; the reloaded plugin replaces only that exact instance.
+	## The id is recorded only if the process still proves it now.
+	_pre_update_owned_instance_id = await _proven_owned_instance_id()
 	var script_quiesced := prepare_for_update_reload()
 	if not bool(script_quiesced.get("ok", false)):
 		UpdateInstaller.discard_stage()
@@ -1795,6 +2174,7 @@ func install_downloaded_update(package: Dictionary) -> void:
 	})
 	var to_version := str(manifest.get("version", ""))
 	var record := {
+		"owned_server_instance_id": _pre_update_owned_instance_id,
 		"from_version": ClientConfigurator.get_plugin_version(),
 		"to_version": to_version,
 		"manifest_sha256": ReleaseVerifier.sha256_bytes(manifest_bytes),
@@ -1866,12 +2246,15 @@ func can_recover_incompatible_server() -> bool:
 	return _normal_start_released and _lifecycle.can_recover_incompatible_server()
 
 
-func recover_incompatible_server(_user_initiated: bool = true, _stale_version: String = "") -> bool:
+func recover_incompatible_server(
+	_user_initiated: bool = true, _stale_version: String = "", confirmed := {}
+) -> bool:
 	## The Dock click is the sole source of replacement authority. The manager
-	## binds, spends, and discards one authorization for this exact target.
+	## binds, spends, and discards one authorization for this exact target,
+	## and only if it is the server the user confirmed.
 	if not _normal_start_released:
 		return false
-	return _lifecycle.request_replacement()
+	return _lifecycle.request_replacement(confirmed)
 
 
 ## Managed restart uses the exact owned grant. An unowned incompatible server

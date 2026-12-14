@@ -162,9 +162,7 @@ static func check_status_details(
 	## Server registered, but pointing somewhere else — drift after a
 	## port change. Surface as mismatch so the dock offers Reconfigure.
 	if text.find(expected_target) < 0:
-		return _status_details(
-			McpClient.Status.CONFIGURED_MISMATCH, "", _probe_output_launches_godot_ai(text)
-		)
+		return _probe_mismatch_details(text)
 	return _status_details(McpClient.Status.CONFIGURED)
 
 
@@ -367,6 +365,19 @@ static func _probe_output_launches_godot_ai(text: String) -> bool:
 	)
 
 
+## A drifted entry as the probe printed it, with its launch values, so the
+## status sweep can tell which server it names.
+static func _probe_mismatch_details(text: String, error_msg: String = "") -> Dictionary:
+	var details := _status_details(
+		McpClient.Status.CONFIGURED_MISMATCH, error_msg, _probe_output_launches_godot_ai(text)
+	)
+	var values := PackedStringArray()
+	for label in ["Command:", "Args:", "URL:"]:
+		values.append_array(_field_from_probe_output(text, label).split(" ", false))
+	details["launch_values"] = values
+	return details
+
+
 static func _field_from_probe_output(text: String, label: String) -> String:
 	for raw_line in text.split("\n"):
 		var line := String(raw_line).strip_edges()
@@ -419,19 +430,15 @@ static func _scope_probe_verdict(
 			and _field_from_probe_output(text, "Args:") == " ".join(expected_args)
 		)
 	if not command_matches or not launch_details_match:
-		var drifted := _status_details(
-			McpClient.Status.CONFIGURED_MISMATCH, "", _probe_output_launches_godot_ai(text)
-		)
+		var drifted := _probe_mismatch_details(text)
 		if not resolved.is_empty():
 			drifted["resolved_scope"] = resolved
 		return drifted
 	if resolved.is_empty():
 		return _status_details(McpClient.Status.CONFIGURED)
 	if resolved != expected_scope:
-		var details := _status_details(
-			McpClient.Status.CONFIGURED_MISMATCH,
-			"registered at %s scope, not %s" % [resolved, expected_scope],
-			_probe_output_launches_godot_ai(text),
+		var details := _probe_mismatch_details(
+			text, "registered at %s scope, not %s" % [resolved, expected_scope]
 		)
 		details["resolved_scope"] = resolved
 		return details

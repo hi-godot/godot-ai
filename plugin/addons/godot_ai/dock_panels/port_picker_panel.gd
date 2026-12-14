@@ -16,11 +16,28 @@ extends VBoxContainer
 
 const ClientConfigurator := preload("res://addons/godot_ai/client_configurator.gd")
 const PortResolver := preload("res://addons/godot_ai/utils/port_resolver.gd")
+const Palette := preload("res://addons/godot_ai/dock_panels/dock_palette.gd")
 
 signal port_apply_requested(new_http_port: int, new_ws_port: int)
 
+## Every control that saves a server setting and restarts the server to apply
+## it carries this one label (ports here, tool domains and remote access in
+## the settings window). It was "Apply + Reload" here and "Apply and Restart
+## Server" there for the same action.
+const APPLY_TEXT := "Apply and Restart Server"
+const HTTP_TOOLTIP := "HTTP port: AI clients reach the server here."
+const WS_TOOLTIP := "WebSocket port: this editor connects to the server here."
+
 var _spinbox: SpinBox
 var _ws_spinbox: SpinBox
+var _apply_btn: Button
+## Says why Apply did nothing. It used to return silently on an invalid pair.
+var _error_label: Label
+## Settings-tab mode: the boxes show the configured ports, and Apply stays
+## disabled until one of them differs. The crash panel leaves this off,
+## because there the boxes are seeded with suggestions and applying them as
+## shown is the point.
+var require_change := false
 ## Bind probe used when seeding; tests substitute a deterministic one.
 var port_in_use_probe: Callable = Callable(PortResolver, "is_port_in_use")
 
@@ -41,25 +58,51 @@ func _build_ui() -> void:
 	add_theme_constant_override("separation", 4)
 	visible = false
 
-	var picker_row := HBoxContainer.new()
-	picker_row.add_theme_constant_override("separation", 6)
+	## Wraps: two labelled boxes and the button do not fit one line of a
+	## narrow side dock.
+	var picker_row := HFlowContainer.new()
+	picker_row.add_theme_constant_override("h_separation", 10)
+	picker_row.add_theme_constant_override("v_separation", 4)
 
-	_spinbox = _port_spinbox(ClientConfigurator.http_port(), "Effective HTTP port")
-	picker_row.add_child(_spinbox)
-	_ws_spinbox = _port_spinbox(ClientConfigurator.ws_port(), "Effective WebSocket port")
-	picker_row.add_child(_ws_spinbox)
+	_spinbox = _port_spinbox(ClientConfigurator.http_port(), HTTP_TOOLTIP)
+	picker_row.add_child(_labelled("HTTP", _spinbox))
+	_ws_spinbox = _port_spinbox(ClientConfigurator.ws_port(), WS_TOOLTIP)
+	picker_row.add_child(_labelled("WebSocket", _ws_spinbox))
 
-	var apply_btn := Button.new()
-	apply_btn.text = "Apply + Reload"
-	apply_btn.tooltip_text = (
-		"Saves the effective HTTP and WebSocket ports to Editor Settings and reloads"
-		+ " the plugin so the server spawns on the new ports. Reconfigure your AI"
-		+ " clients afterwards so their bridges use the new ports."
+	_apply_btn = Button.new()
+	_apply_btn.text = APPLY_TEXT
+	_apply_btn.tooltip_text = (
+		"Saves both ports to Editor Settings and reloads the plugin,\n"
+		+ "which restarts the server on the new ports.\n"
+		+ "Reconfigure your AI clients afterwards so they use the new ports."
 	)
-	apply_btn.pressed.connect(_on_apply_pressed)
-	picker_row.add_child(apply_btn)
+	_apply_btn.pressed.connect(_on_apply_pressed)
+	picker_row.add_child(_apply_btn)
 
 	add_child(picker_row)
+
+	_error_label = Label.new()
+	_error_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_error_label.visible = false
+	Palette.tint(_error_label, Palette.ROLE_ERROR)
+	add_child(_error_label)
+
+	_spinbox.value_changed.connect(_on_port_value_changed)
+	_ws_spinbox.value_changed.connect(_on_port_value_changed)
+
+
+## A visible name beside the box: the two unlabelled number fields could only
+## be told apart by hovering.
+static func _labelled(text: String, spinbox: SpinBox) -> HBoxContainer:
+	var pair := HBoxContainer.new()
+	pair.add_theme_constant_override("separation", 4)
+	var label := Label.new()
+	label.text = text
+	label.tooltip_text = spinbox.tooltip_text
+	label.mouse_filter = Control.MOUSE_FILTER_STOP
+	pair.add_child(label)
+	pair.add_child(spinbox)
+	return pair
 
 
 static func _port_spinbox(value: int, tooltip: String) -> SpinBox:
@@ -69,7 +112,6 @@ static func _port_spinbox(value: int, tooltip: String) -> SpinBox:
 	spinbox.step = 1
 	spinbox.value = value
 	spinbox.tooltip_text = tooltip
-	spinbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	return spinbox
 
 
@@ -111,18 +153,62 @@ func seed_suggested_ports(conflict_port := 0, occupancy: Dictionary = {}) -> voi
 		else:
 			unavailable = true
 	var detail := "Automatic port selection is unavailable. Choose ports manually or retry." if unavailable else ""
-	_spinbox.tooltip_text = detail if unavailable else "Effective HTTP port"
-	_ws_spinbox.tooltip_text = detail if unavailable else "Effective WebSocket port"
+	_spinbox.tooltip_text = detail if unavailable else HTTP_TOOLTIP
+	_ws_spinbox.tooltip_text = detail if unavailable else WS_TOOLTIP
 	_spinbox.value = http
 	_ws_spinbox.value = ws
+	_show_error(detail)
+	_refresh_apply_state()
+
+
+## Settings-tab entry point: show the ports as configured, ready to edit.
+func show_current_ports() -> void:
+	if _spinbox == null:
+		return
+	visible = true
+	_spinbox.value = ClientConfigurator.http_port()
+	_ws_spinbox.value = ClientConfigurator.ws_port()
+	_show_error("")
+	_refresh_apply_state()
+
+
+## Empty when the pair can be applied, otherwise the sentence to show.
+static func validation_error(http: int, ws: int) -> String:
+	for port in [http, ws]:
+		if port < ClientConfigurator.MIN_PORT or port > ClientConfigurator.MAX_PORT:
+			return "Ports must be between %d and %d." % [ClientConfigurator.MIN_PORT, ClientConfigurator.MAX_PORT]
+	if http == ws:
+		return "HTTP and WebSocket need different ports."
+	return ""
+
+
+func _on_port_value_changed(_value: float) -> void:
+	_show_error("")
+	_refresh_apply_state()
+
+
+func _refresh_apply_state() -> void:
+	if _apply_btn == null:
+		return
+	_apply_btn.disabled = (
+		require_change
+		and int(_spinbox.value) == ClientConfigurator.http_port()
+		and int(_ws_spinbox.value) == ClientConfigurator.ws_port()
+	)
+
+
+func _show_error(text: String) -> void:
+	if _error_label == null:
+		return
+	_error_label.text = text
+	_error_label.visible = not text.is_empty()
 
 
 func _on_apply_pressed() -> void:
 	var new_http: int = int(_spinbox.value)
 	var new_ws: int = int(_ws_spinbox.value)
-	for port in [new_http, new_ws]:
-		if port < ClientConfigurator.MIN_PORT or port > ClientConfigurator.MAX_PORT:
-			return
-	if new_http == new_ws:
+	var problem := validation_error(new_http, new_ws)
+	_show_error(problem)
+	if not problem.is_empty():
 		return
 	port_apply_requested.emit(new_http, new_ws)

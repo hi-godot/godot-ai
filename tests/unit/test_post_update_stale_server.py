@@ -73,10 +73,13 @@ def test_stale_server_smoke_proves_its_fixture_bound_before_starting_godot() -> 
 def test_stale_server_requires_a_fresh_explicit_replacement_action() -> None:
     source = _lifecycle()
     start = get_func_block(source, "func start_server() -> void:")
-    request = get_func_block(source, "func request_replacement() -> bool:")
+    request = get_func_block(source, "func request_replacement(expected := {}) -> bool:")
 
     assert "request_replacement" not in start
-    assert "authorize_replacement(now) and replace_authorized(now)" in request
+    assert (
+        "authorize_replacement(now, REPLACEMENT_TTL_MS, expected) and replace_authorized(now)"
+        in request
+    )
     for deleted_loop_state in (
         "_stale_recovery_budget",
         "_refresh_retried",
@@ -353,7 +356,7 @@ def test_post_update_stale_pre_v4_block_is_reprobed_slowly_within_a_bound() -> N
     assert "request_replacement" not in stale_branch
 
 
-def test_stale_server_smoke_occupant_answers_the_status_proof(capsys) -> None:
+def test_stale_server_smoke_occupant_answers_the_status_proof(capsys, monkeypatch) -> None:
     """The ownership smoke's stand-in server spells the #1339 proof out by
     hand. Pin it to the real wire format, so the smoke cannot drift from what
     the editor sends and believes."""
@@ -361,7 +364,6 @@ def test_stale_server_smoke_occupant_answers_the_status_proof(capsys) -> None:
     import threading
     import urllib.error
     import urllib.request
-    from http.server import ThreadingHTTPServer
 
     from godot_ai.transport import status_proof
 
@@ -380,8 +382,11 @@ def test_stale_server_smoke_occupant_answers_the_status_proof(capsys) -> None:
         except urllib.error.HTTPError as refused:
             return refused.code, refused.headers, refused.read()
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
+    with monkeypatch.context() as patch:
+        patch.setattr("socket.getfqdn", lambda *_: pytest.fail("loopback bind performed DNS"))
+        server = module["_OccupantServer"](("127.0.0.1", 0), handler)
+    with server:
+        worker = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
         worker.start()
         try:
             challenge = status_proof.new_challenge()

@@ -53,7 +53,7 @@ LEGACY_CHECKSUM_NAME = f"{LEGACY_ASSET_NAME}.sha256"
 LEGACY_SIGNATURE_NAME = f"{LEGACY_CHECKSUM_NAME}.sig"
 LEGACY_MAX_ARCHIVE_SIZE = 66 * 1024 * 1024
 LEGACY_MAX_CHECKSUM_SIZE = 1024
-MIGRATION_BRIDGE_SOURCE = "migration_bridge"
+MIGRATION_BRIDGE_SOURCE = "script/migration_bridge"
 ## The final v3 add-on rides inside the capsule so a pre-v4 install on a Godot
 ## below v4's floor gets its working plugin back instead of a dead tree. It
 ## leaves with the capsule once the fleet is on v4.

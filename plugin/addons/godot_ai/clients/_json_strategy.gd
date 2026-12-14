@@ -489,6 +489,7 @@ static func _entry_status_details(
 		"status": McpClient.Status.CONFIGURED_MISMATCH,
 		"error_msg": "",
 		"owned": _entry_is_owned(client, entry),
+		"launch_values": McpClient.entry_launch_values(entry),
 	}
 
 

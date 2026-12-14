@@ -34,6 +34,7 @@ const _ALLOWED_EVENTS := [
 	"plugin_reload",
 	"self_update",
 	"dev_server_toggle",
+	"server_start_blocked",
 ]
 
 ## Runtime opt-out sent over the authenticated WebSocket (#913). Twinned
@@ -51,6 +52,23 @@ const _MAX_BUFFER := 32
 ## plugin's ``_enter_tree`` flushes via ``flush_pending_plugin_reload``.
 const PENDING_PLUGIN_RELOAD_KEY := "godot_ai/pending_plugin_reload_event"
 
+## EditorSetting key that holds one ``server_start_blocked`` event until an
+## editor connects. A blocked start usually means there is no server to send
+## the event through, so it waits here, across editor restarts if needed.
+const PENDING_SERVER_START_BLOCKED_KEY := "godot_ai/pending_server_start_blocked_event"
+
+## The server states a blocked start can report, by ``McpServerState`` name.
+## Anything else is sent as "other". Twinned with
+## ``transport/websocket.py::_SERVER_START_BLOCKED_STATES``.
+const SERVER_START_BLOCKED_STATES := [
+	"incompatible",
+	"crashed",
+	"no_command",
+	"port_excluded",
+	"foreign_port",
+	"unsupported_config",
+]
+
 
 ## Persist a ``plugin_reload`` event so the re-enabled plugin instance
 ## can emit it once its new WebSocket is up. Static so callers without
@@ -64,6 +82,20 @@ static func record_pending_plugin_reload(source: String) -> void:
 		PENDING_PLUGIN_RELOAD_KEY,
 		JSON.stringify({"source": source, "success": true}),
 	)
+
+
+## Hold a ``server_start_blocked`` event until an editor connects. Only the
+## state name is kept: no port number, path or message. A later block
+## replaces an earlier one, so at most one event is ever waiting. Writes
+## nothing while telemetry is off.
+static func record_pending_server_start_blocked(state_name: String) -> void:
+	if not McpSettings.telemetry_enabled():
+		return
+	var settings := EditorInterface.get_editor_settings()
+	if settings == null:
+		return
+	var state := state_name if SERVER_START_BLOCKED_STATES.has(state_name) else "other"
+	settings.set_setting(PENDING_SERVER_START_BLOCKED_KEY, JSON.stringify({"state": state}))
 
 
 ## Read + clear an EditorSetting JSON-encoded event payload. Returns
@@ -91,6 +123,11 @@ static func _drain_editor_setting_dict(key: String):
 var _connection
 var _disabled: bool = false
 var _pending: Array = []  # of {name: String, data: Dictionary}
+## An opt-out the socket refused (full outbound buffer). Nothing else resends
+## it until a reconnect, so the plugin's frame tick retries it.
+var _opt_out_pending := false
+var _opt_out_retry_after_msec := 0
+const _OPT_OUT_RETRY_MSEC := 500
 
 func _init(connection) -> void:
 	_connection = connection
@@ -135,6 +172,7 @@ func _on_connection_state_changed(is_open: bool) -> void:
 		## Before the flush: a server we adopted must hear our preference
 		## before it records anything else on this session.
 		assert_opt_out()
+		flush_pending_server_start_blocked()
 		_flush()
 
 
@@ -149,10 +187,47 @@ func _on_connection_state_changed(is_open: bool) -> void:
 ## reload swaps this instance out. Returns whether anything was sent.
 func assert_opt_out() -> bool:
 	if McpSettings.telemetry_enabled():
+		_opt_out_pending = false
 		return false
 	if _connection == null or not _connection.is_connected:
+		## The next connect re-asserts it (`_on_connection_state_changed`).
+		_opt_out_pending = false
 		return false
-	return bool(_connection.send_event(OPT_OUT_EVENT, {}))
+	var sent := bool(_connection.send_event(OPT_OUT_EVENT, {}))
+	_opt_out_pending = not sent
+	return sent
+
+
+## Resend an opt-out the socket refused, at most every half second, for as
+## long as this editor stays opted out and connected.
+func retry_pending_opt_out(now_msec: int = -1) -> bool:
+	if not _opt_out_pending:
+		return false
+	var now := Time.get_ticks_msec() if now_msec < 0 else now_msec
+	if now < _opt_out_retry_after_msec:
+		return false
+	_opt_out_retry_after_msec = now + _OPT_OUT_RETRY_MSEC
+	return assert_opt_out()
+
+
+func has_pending_opt_out() -> bool:
+	return _opt_out_pending
+
+## Re-reads the setting after the dock changes it without a reload, so
+## editor events stop at once on an opt-out and resume on an opt-in. A
+## server that latched an opt-out stays off until it is replaced.
+func refresh_enabled() -> void:
+	_disabled = not McpSettings.telemetry_enabled()
+	if _disabled:
+		_pending.clear()
+		## A blocked start held from before the opt-out must not be sent if
+		## the user opts back in before the next connect.
+		_clear_pending_server_start_blocked()
+
+
+func is_disabled() -> bool:
+	return _disabled
+
 
 func _flush() -> void:
 	if _pending.is_empty():
@@ -210,6 +285,42 @@ func flush_pending_plugin_reload() -> void:
 	if error != "":
 		data["error"] = error.substr(0, 200)
 	record_event("plugin_reload", data)
+
+
+## Send the ``server_start_blocked`` event held by
+## ``record_pending_server_start_blocked``, if there is one. While telemetry
+## is off the held event is dropped, not kept for later. Otherwise the key is
+## cleared only once the connection accepts the event, so a refused send (no
+## connection, or a full outbound buffer) leaves it for the next connect.
+func flush_pending_server_start_blocked() -> void:
+	if _disabled:
+		_clear_pending_server_start_blocked()
+		return
+	if _connection == null or not _connection.is_connected:
+		return
+	var settings := EditorInterface.get_editor_settings()
+	if settings == null or not settings.has_setting(PENDING_SERVER_START_BLOCKED_KEY):
+		return
+	var raw := str(settings.get_setting(PENDING_SERVER_START_BLOCKED_KEY))
+	if raw == "":
+		return
+	var parsed = JSON.parse_string(raw)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		_clear_pending_server_start_blocked()
+		return
+	var state := str(parsed.get("state", "other"))
+	var accepted := bool(_connection.send_event("plugin_event", {
+		"name": "server_start_blocked",
+		"data": {"state": state if SERVER_START_BLOCKED_STATES.has(state) else "other"},
+	}))
+	if accepted:
+		_clear_pending_server_start_blocked()
+
+
+static func _clear_pending_server_start_blocked() -> void:
+	var settings := EditorInterface.get_editor_settings()
+	if settings != null and settings.has_setting(PENDING_SERVER_START_BLOCKED_KEY):
+		settings.set_setting(PENDING_SERVER_START_BLOCKED_KEY, "")
 
 # --- test seam -------------------------------------------------------------
 

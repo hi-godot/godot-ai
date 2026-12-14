@@ -12,7 +12,7 @@ non-default port overrides.
 Run it with any Python on PATH; the shared helpers and the spawned server both
 resolve the venv interpreter:
 
-    python script/serve_worktree.py --port 8000 --ws-port 9500
+    python script/serve_worktree.py --port 8642 --ws-port 9500
     python script/serve_worktree.py --port 18130 --ws-port 19630   # editor overrides
 
 Extra arguments are passed through to `python -m godot_ai`.
@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _dev_env  # noqa: E402
 
-DEFAULT_PORT = 8000
+DEFAULT_PORT = 8642
 DEFAULT_WS_PORT = 9500
 
 

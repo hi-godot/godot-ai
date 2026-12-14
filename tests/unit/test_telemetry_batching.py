@@ -296,6 +296,25 @@ class TestFlushCadence:
         collector.shutdown()
 
 
+    def test_flush_now_sends_before_the_interval(self, env, client) -> None:
+        """A record that precedes a hard kill cannot wait fifteen minutes."""
+        collector = tel.TelemetryCollector()
+        collector.record(tel.RecordType.PLUGIN_EVENT, {"event_name": "self_update"})
+        collector.flush_now()
+        collector._queue.join()
+
+        assert client.post.call_count == 1
+        assert [e["record"] for e in _events(client)] == ["plugin_event"]
+        assert collector._pending == []
+        collector.shutdown()
+
+    def test_flush_now_without_a_collector_creates_none(self, env, client) -> None:
+        tel.reset_telemetry()
+        tel.flush_now_if_initialized()
+        assert tel._collector is None
+        client.post.assert_not_called()
+
+
 # --- shutdown + opt-out --------------------------------------------------
 
 

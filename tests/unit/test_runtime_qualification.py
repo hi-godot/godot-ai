@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import time
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -202,6 +203,30 @@ def test_isolated_environment_removes_package_source_poison(monkeypatch, tmp_pat
     assert environment["GODOT_AI_QUALIFICATION_PYTHON_INDEX"] == "1"
     assert environment["UV_INDEX"] == environment["UV_DEFAULT_INDEX"]
     assert Path(environment["CODEX_HOME"]).is_dir()
+
+
+def test_current_release_uses_the_attach_default_port():
+    from godot_ai.attach.ensure import DEFAULT_HTTP_PORT
+
+    project = tomllib.loads((support.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert runtime._http_port(project["project"]["version"]) == DEFAULT_HTTP_PORT
+
+
+@pytest.mark.parametrize(
+    ("start", "target", "port"), [("4.5.3", "4.6.0", 8000), ("4.6.0", "4.6.1", 8642)]
+)
+def test_upgrade_keeps_starting_editors_port(tmp_path, start, target, port):
+    runtime._write_project(tmp_path, tmp_path / "certificate.pem", start, target)
+    runtime._write_client_pin(tmp_path, "uvx", start, None)
+    config = tomllib.loads((tmp_path / "config.toml").read_text(encoding="utf-8"))
+    pin = config["mcp_servers"]["godot-ai"]["args"]
+    command = runtime._bridge_command("uvx", start, None)
+    for args in (pin, command):
+        assert args[args.index("--port") + 1] == str(port)
+    driver = (tmp_path / "_qualification_driver.gd").read_text(encoding="utf-8")
+    assert f"const HTTP_PORT := {port}" in driver
+    assert 'connect_to_host("127.0.0.1", HTTP_PORT)' in driver
+    assert 'path_join("http-%d.json" % HTTP_PORT)' in driver
 
 
 def test_runtime_project_driver_is_external_to_candidate_tree(tmp_path):
@@ -758,14 +783,17 @@ def _wait_for(path: Path, timeout: float = 30.0) -> None:
         time.sleep(0.05)
 
 
-def test_attached_bridge_client_follows_the_update_over_stdio(tmp_path):
+@pytest.mark.parametrize(
+    ("start", "target", "port"), [("4.5.3", "4.6.0", 8000), ("4.6.0", "4.6.1", 8642)]
+)
+def test_attached_bridge_client_follows_the_update_over_stdio(tmp_path, start, target, port):
     """The bridge process attached for A must list the session B serves."""
     project = tmp_path / "project"
     project.mkdir()
     capability_dir = tmp_path / "capabilities"
     capability_dir.mkdir()
     version_file = tmp_path / "version.txt"
-    version_file.write_text("4.1.0", encoding="utf-8")
+    version_file.write_text(start, encoding="utf-8")
     fake = tmp_path / "fake_bridge.py"
     fake.write_text(FAKE_BRIDGE, encoding="utf-8")
     bridge = runtime.AttachedBridge(
@@ -773,18 +801,18 @@ def test_attached_bridge_client_follows_the_update_over_stdio(tmp_path):
         dict(os.environ),
         project,
         capability_dir,
-        "4.1.0",
-        "4.1.1",
+        start,
+        target,
         tmp_path / "bridge.log",
     )
     with bridge:
         assert not (project / runtime.BRIDGE_ATTACHED_FILE).exists()
         # The bridge waits for A's capability record before it launches.
-        (capability_dir / f"http-{runtime.HTTP_PORT}.json").write_text("{}", encoding="utf-8")
+        (capability_dir / f"http-{port}.json").write_text("{}", encoding="utf-8")
         _wait_for(project / runtime.BRIDGE_ATTACHED_FILE)
         version_file.write_text("error", encoding="utf-8")
         time.sleep(1.2)
-        version_file.write_text("4.1.1", encoding="utf-8")
+        version_file.write_text(target, encoding="utf-8")
         _wait_for(project / runtime.BRIDGE_SERVED_B_FILE)
     report = bridge.report()
     assert report["served_b"] is True
@@ -798,7 +826,7 @@ def test_attached_bridge_client_reports_a_backend_that_never_reaches_b(tmp_path)
     project.mkdir()
     capability_dir = tmp_path / "capabilities"
     capability_dir.mkdir()
-    (capability_dir / f"http-{runtime.HTTP_PORT}.json").write_text("{}", encoding="utf-8")
+    (capability_dir / "http-8000.json").write_text("{}", encoding="utf-8")
     version_file = tmp_path / "version.txt"
     version_file.write_text("4.1.0", encoding="utf-8")
     fake = tmp_path / "fake_bridge.py"
@@ -882,7 +910,7 @@ def test_attached_bridge_stop_is_prompt_even_when_the_bridge_never_answers(tmp_p
     project.mkdir()
     capability_dir = tmp_path / "capabilities"
     capability_dir.mkdir()
-    (capability_dir / f"http-{runtime.HTTP_PORT}.json").write_text("{}", encoding="utf-8")
+    (capability_dir / "http-8000.json").write_text("{}", encoding="utf-8")
     silent = tmp_path / "silent_bridge.py"
     silent.write_text(
         "\n".join(["import sys", "for _line in sys.stdin:", "    pass", ""]),

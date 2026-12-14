@@ -7,18 +7,18 @@ from importlib.metadata import PackageNotFoundError, version
 
 RUNTIME_DEPENDENCIES = {
     "anyio": "4.16.0",
-    "fastmcp": "4.2.6",
-    "fastmcp-slim": "4.2.6",
+    "fastmcp": "4.2.8",
+    "fastmcp-slim": "4.2.8",
     "h11": "0.16.0",
     "httpx": "0.29.0",
-    "httpx2": "2.16.2",
-    "httpcore2": "2.16.2",
+    "httpx2": "2.18.1",
+    "httpcore2": "2.18.1",
     "mcp": "2.3.0",
     "mcp-types": "2.3.0",
     "pydantic": "2.14.4",
     "sniffio": "1.3.1",
     "starlette": "1.10.0",
-    "uvicorn": "0.55.0",
+    "uvicorn": "0.56.0",
     "websockets": "17.4",
 }
 

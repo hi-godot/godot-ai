@@ -33,7 +33,9 @@ const LogViewerScript := preload("res://addons/godot_ai/dock_panels/log_viewer.g
 const PortPickerPanelScript := preload("res://addons/godot_ai/dock_panels/port_picker_panel.gd")
 const VisionRoutingScript := preload("res://addons/godot_ai/vision_routing.gd")
 
-const DEV_MODE_SETTING := "godot_ai/dev_mode"
+const DEV_MODE_SETTING := McpSettings.SETTING_DEV_MODE
+const LOG_HEIGHT_SETTING := McpSettings.SETTING_LOG_HEIGHT
+const REPAIR_SWITCH_TEXT := "Keep this project's clients up to date"
 ## "Change the port + reconfigure your clients" guide. Surfaced from the crash
 ## panel when a foreign process holds the HTTP port — the one piece of recovery
 ## (per-client config rewrite) that doesn't fit in the inline crash body.
@@ -46,13 +48,12 @@ const RELEASES_PAGE := "https://github.com/hi-godot/godot-ai/releases/latest"
 ## Opened by the "How to install uv" button. See _on_install_uv for why the
 ## dock links here instead of running an installer itself.
 const UV_INSTALL_DOCS_URL := "https://docs.astral.sh/uv/getting-started/installation/"
-static var COLOR_MUTED := Color(0.7, 0.7, 0.7)
-static var COLOR_HEADER := Color(0.95, 0.95, 0.95)
-## Used for "in-progress" / "stale, action needed" UI: the startup-grace
-## status icon, the spawn-failure suggested-port hint, the drift banner,
-## and the per-row mismatch dot. One constant so a future palette tweak
-## doesn't have to find every literal.
-static var COLOR_AMBER := Color(1.0, 0.75, 0.25)
+## Every color the dock paints comes from the editor theme through
+## `Palette`, by role: muted secondary text, ok, warning (in progress, or
+## stale and needing action), error, accent. `StatusDot` pairs each state's
+## color with a shape.
+const Palette := preload("res://addons/godot_ai/dock_panels/dock_palette.gd")
+const StatusDot := preload("res://addons/godot_ai/dock_panels/status_dot.gd")
 
 signal update_requested
 signal client_action_requested(client_id: String, action: String)
@@ -90,12 +91,17 @@ var _live_server_probe_result: Dictionary = {}
 
 # Always visible
 var _redock_btn: Button
-var _status_icon: ColorRect
+var _status_icon: StatusDot
 var _status_label: Label
+## The page above and the MCP log below share the dock's height; the
+## grabber between them resizes the log (#1378).
+var _log_split: VSplitContainer
+## The log's height in pixels; 0 is its minimum height.
+var _log_height := 0
 var _body_scroll: ScrollContainer
 var _body: VBoxContainer
 var _client_grid: VBoxContainer
-var _client_configure_all_btn: Button
+var _client_tabs: TabContainer
 var _client_empty_cta_btn: Button
 var _clients_summary_label: Label
 var _clients_window: Window
@@ -121,9 +127,50 @@ var _tools_dirty_warning: Label
 var _tools_close_confirm: ConfirmationDialog
 ## Update saves the project and relaunches the editor; the user says so first.
 var _update_confirm: ConfirmationDialog
+## Restart Server on a server this editor did not start asks first (A1). The
+## default answer keeps that server running and offers this editor new ports.
+var _replace_confirm: ConfirmationDialog
+## Which blocking server the open confirmation named, and a note for the
+## next presentation when that changed before the user chose.
+var _replace_confirm_target := ""
+var _replace_confirm_note := ""
+## The server the user chose to replace, handed to the lifecycle with the
+## intent so it can refuse a different one that took the port meanwhile.
+var _confirmed_replacement := {}
+## Identity of the server a confirmed replacement named, until the next
+## settled lifecycle snapshot; a different server there reopens the dialog.
+var _replace_awaiting_target := ""
+## Set once the lifecycle shows that replacement under way (it publishes a
+## stopping state first), so the approved server showing again afterwards
+## reads as a finished attempt, not the dispatch delay.
+var _replace_saw_progress := false
+var _port_picker_requested := false
+## Refresh and Copy acknowledge the click. A refresh is often faster than a
+## frame of attention, so "Checking…" is held for a readable minimum.
+const _REFRESH_FEEDBACK_MIN_MSEC := 600
+const _COPIED_FLASH_MSEC := 1500
+var _clients_refresh_btn: Button
+var _refresh_feedback_until_msec := 0
+## Button -> {"until": msec, "restore": text} for timed label swaps.
+var _button_flashes: Dictionary = {}
+## The Settings tab's copy of the port picker, showing the configured ports.
+var _settings_port_panel: PortPickerPanelScript
+## Where a client's entry pointed before Configure moved it, for the note
+## that says so and how to move it back.
+var _moved_from := {}
 var _update_candidate_version := ""
 var _repair_toggle: CheckButton
 var _telemetry_toggle: CheckButton
+var _telemetry_hint: Label
+const _TELEMETRY_HINT_TEXT := (
+	"Anonymous usage counts and error reports. Turning it off applies right away;"
+	+ " turning it back on applies the next time the server starts."
+	+ " Reconfigure your AI clients after changing it so their entries match."
+)
+const _TELEMETRY_ENV_LOCK_TEXT := (
+	"Telemetry is controlled by an environment variable "
+	+ "(GODOT_AI_DISABLE_TELEMETRY / DISABLE_TELEMETRY)."
+)
 var _telemetry_pending_enabled: bool = true
 var _telemetry_saved_enabled: bool = true
 
@@ -154,6 +201,9 @@ var _client_rows: Dictionary = {}
 # during tab-away/tab-back churn. See #166 and #226.
 var _drift_banner: VBoxContainer
 var _drift_label: Label
+var _drift_btn: Button
+## Why the drift banner's Reconfigure left some clients alone.
+var _reconfigure_skip_notice: AcceptDialog
 ## Set when the user clicks "How to install uv"; consumed by the next
 ## application focus-in so the uv row is re-probed after the user has had a
 ## chance to install, not immediately. See _on_install_uv and _notification.
@@ -181,6 +231,9 @@ var _server_restart_in_progress := false
 ## repeated explicit refreshes don't repaint identical text. Mirrors the
 ## `_last_server_status` pattern used by the crash panel.
 var _last_mismatched_ids: Array[String] = []
+## The `other_version` each of those rows had when the banner was drawn: a
+## pin that changes or clears while the same clients stay stale redraws it.
+var _last_drift_versions: Array[String] = []
 ## Copied plugin-lifetime client-job state. This contains no Thread, mutex,
 ## cancellation map, generation, or mutable owner record.
 var _client_work_snapshot: Dictionary = {
@@ -196,6 +249,8 @@ var _update_install_in_flight := false
 # Dev-mode only
 var _dev_section: VBoxContainer
 var _server_label: Label
+## The backend flavor, on its own line so it does not widen the dock.
+var _server_tag_label: Label
 var _reload_btn: Button
 var _setup_section: VBoxContainer
 var _setup_container: VBoxContainer
@@ -221,6 +276,9 @@ var _startup_grace_until_msec: int = 0
 var _crash_panel: VBoxContainer
 var _crash_output: RichTextLabel
 var _crash_restart_btn: Button
+## Reveals the port picker beside Replace Server…, so leaving the other
+## server alone is one click and not only a choice inside the confirmation.
+var _crash_other_port_btn: Button
 var _crash_reload_btn: Button
 ## Help link — visible only for the genuinely-foreign-occupant INCOMPATIBLE
 ## case (no `can_recover_incompatible` proof). The inline body names a free
@@ -247,12 +305,24 @@ const STARTUP_GRACE_MSEC := 60 * 1000
 # installation remain root-owned and arrive here as copied presentation state.
 var _update_banner: VBoxContainer
 var _update_label: Label
+var _update_details_btn: Button
+var _deferred_count := 0
+var _preserved_clients := false
 var _update_status_label: Label
 var _update_btn: Button
 ## The button is an action, never a status line: progress and failure text
 ## goes to `_update_status_label`, and the button only enables or disables.
 const _UPDATE_ACTION_TEXT := "Update"
-const _UPDATE_LABEL_COLOR := Color(1.0, 0.85, 0.3)
+## One spelling per action, shared by the button, its busy state, the crash
+## body and the confirmation that all name it.
+const _REFRESH_TEXT := "Refresh"
+const _REFRESHING_TEXT := "Checking…"
+const _COPY_TEXT := "Copy"
+const _COPIED_TEXT := "Copied"
+const _REPLACE_SERVER_TEXT := "Replace Server…"
+const _REPLACING_SERVER_TEXT := "Replacing…"
+const _USE_OTHER_PORT_TEXT := "Use a Different Port"
+const _STOP_AND_REPLACE_TEXT := "Stop and Replace"
 var _post_update_action := ""
 ## True from the moment an update starts its client migration until the
 ## server it then starts is connected. The transport reads "blocked" for
@@ -267,6 +337,9 @@ func _ready() -> void:
 
 func _process(_delta: float) -> void:
 	_update_status()
+	var now := Time.get_ticks_msec()
+	_update_refresh_button(now)
+	_expire_button_flashes(now)
 	if _log_viewer != null and _log_viewer.visible:
 		log_snapshot_requested.emit(_log_viewer.sequence())
 
@@ -277,6 +350,37 @@ func present_transport_snapshot(snapshot: Dictionary) -> void:
 
 func present_lifecycle_snapshot(snapshot: Dictionary) -> void:
 	_lifecycle_snapshot = snapshot.duplicate(true)
+	_follow_confirmed_replacement()
+
+
+## After a confirmed replacement, a snapshot that settles on a different
+## incompatible server means another one took the port first: the lifecycle
+## refused to stop it, so ask about that one.
+func _follow_confirmed_replacement() -> void:
+	if _replace_awaiting_target.is_empty():
+		return
+	var state := int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED))
+	if state in [ServerStateScript.SPAWNING, ServerStateScript.STOPPING]:
+		_replace_saw_progress = true
+		return
+	if state == ServerStateScript.UNINITIALIZED:
+		return
+	var same_server := _replace_target_identity(_lifecycle_snapshot) == _replace_awaiting_target
+	## Before the replacement starts the approved server keeps showing (the
+	## dispatch waits a moment for button feedback), so keep waiting.
+	if state == ServerStateScript.INCOMPATIBLE and same_server and not _replace_saw_progress:
+		return
+	_replace_awaiting_target = ""
+	_replace_saw_progress = false
+	if state != ServerStateScript.INCOMPATIBLE:
+		return
+	## That restart is over; leave Restart and the next approval usable.
+	_server_restart_in_progress = false
+	_refresh_server_version_label()
+	if same_server:
+		return
+	_replace_confirm_note = "The server on this port changed since this was shown."
+	_present_replace_confirm()
 
 
 func present_live_server_probe_result(result: Dictionary) -> void:
@@ -292,6 +396,12 @@ func _notification(what: int) -> void:
 	# Detect dock/undock by watching for reparenting events.
 	if what == NOTIFICATION_PARENTED or what == NOTIFICATION_UNPARENTED:
 		_update_redock_visibility.call_deferred()
+	elif what == NOTIFICATION_THEME_CHANGED:
+		## The editor theme was switched or regenerated: re-read the palette
+		## and restyle only if a color actually moved. This notification also
+		## arrives for the dock's own theme overrides, hence the guard.
+		if Palette.sync():
+			Palette.retint(self)
 	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		if _should_refresh_client_statuses_on_focus_in():
 			_request_client_status_refresh(false)
@@ -357,17 +467,17 @@ func _build_margin_container(margin: int = 12) -> MarginContainer:
 
 
 func _build_ui() -> void:
+	Palette.sync()
 	add_theme_constant_override("separation", 8)
 
 	# --- Top row: status indicator + redock button (when floating) ---
 	var status_row := HBoxContainer.new()
 	status_row.add_theme_constant_override("separation", 8)
 
-	_status_icon = ColorRect.new()
-	_status_icon.custom_minimum_size = Vector2(14, 14)
-	# Amber on first paint — matches the "Starting server…" label text and
-	# distinguishes from a real disconnect (red).
-	_status_icon.color = COLOR_AMBER
+	_status_icon = StatusDot.new(14.0)
+	# Pending on first paint — matches the "Starting server…" label text and
+	# distinguishes from a real disconnect (error).
+	_status_icon.state = StatusDot.State.PENDING
 	var icon_center := CenterContainer.new()
 	icon_center.add_child(_status_icon)
 	status_row.add_child(icon_center)
@@ -399,7 +509,7 @@ func _build_ui() -> void:
 	# banner below and silently downgrade from main to the last release tag.
 	# See #144.
 	_install_label = Label.new()
-	_install_label.add_theme_color_override("font_color", COLOR_MUTED)
+	Palette.tint(_install_label, Palette.ROLE_MUTED)
 	_install_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_install_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_install_label.text = _install_mode_text()
@@ -407,13 +517,22 @@ func _build_ui() -> void:
 	_install_label.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(_install_label)
 
+	_log_split = VSplitContainer.new()
+	_log_split.name = "DockLogSplit"
+	_log_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_log_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_child(_log_split)
+
 	_body_scroll = ScrollContainer.new()
 	_body_scroll.name = "DockBodyScroll"
 	_body_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_body_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	## Neither side of the split expands: Godot then reads the split offset
+	## as the page's height, which `_apply_log_height` sets so the log keeps
+	## its height and the page takes what is left.
+	_body_scroll.size_flags_vertical = Control.SIZE_FILL
 	_body_scroll.custom_minimum_size = Vector2(0, 48)
 	_body_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	add_child(_body_scroll)
+	_log_split.add_child(_body_scroll)
 
 	_body = VBoxContainer.new()
 	_body.name = "DockBody"
@@ -435,6 +554,11 @@ func _build_ui() -> void:
 	_crash_output.scroll_following = false
 	_crash_output.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_crash_output.fit_content = true
+	## Commands in the body are drawn in the editor's code font.
+	if Engine.is_editor_hint():
+		var editor_theme := EditorInterface.get_editor_theme()
+		if editor_theme != null and editor_theme.has_font("source", "EditorFonts"):
+			_crash_output.add_theme_font_override("mono_font", editor_theme.get_font("source", "EditorFonts"))
 	_crash_panel.add_child(_crash_output)
 
 	_port_picker_panel = PortPickerPanelScript.new()
@@ -442,26 +566,32 @@ func _build_ui() -> void:
 	_port_picker_panel.port_apply_requested.connect(_on_port_apply_requested)
 	_crash_panel.add_child(_port_picker_panel)
 
+	_crash_other_port_btn = Button.new()
+	_crash_other_port_btn.text = _USE_OTHER_PORT_TEXT
+	_crash_other_port_btn.tooltip_text = _wrap_tooltip("Leaves the other server running and shows free ports for this editor to use instead.")
+	_crash_other_port_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_crash_other_port_btn.pressed.connect(_on_replace_use_other_port)
+	_crash_other_port_btn.visible = false
+	_crash_panel.add_child(_crash_other_port_btn)
+
 	_crash_restart_btn = Button.new()
-	_crash_restart_btn.text = "Restart Server"
-	_crash_restart_btn.tooltip_text = "Stop the old server on this port and start the bundled godot-ai server"
+	_crash_restart_btn.flat = true
+	_crash_restart_btn.text = _REPLACE_SERVER_TEXT
+	_crash_restart_btn.tooltip_text = _wrap_tooltip("Stops the godot-ai server on this port and starts this plugin's version in its place. Asks first, and offers a different port instead.")
 	_crash_restart_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_crash_restart_btn.add_theme_color_override("font_color", Color.WHITE)
-	_crash_restart_btn.add_theme_color_override("font_hover_color", Color.WHITE)
-	_crash_restart_btn.add_theme_color_override("font_pressed_color", Color.WHITE)
 	_crash_restart_btn.pressed.connect(_on_restart_stale_server)
 	_crash_restart_btn.visible = false
 	_crash_panel.add_child(_crash_restart_btn)
 
 	_crash_reload_btn = Button.new()
 	_crash_reload_btn.text = "Reload Plugin"
-	_crash_reload_btn.tooltip_text = "Re-run the spawn after fixing the underlying issue"
+	_crash_reload_btn.tooltip_text = _wrap_tooltip("Reloads the plugin and tries to start the server again. Use it after fixing the problem above.")
 	_crash_reload_btn.pressed.connect(_on_reload_plugin)
 	_crash_panel.add_child(_crash_reload_btn)
 
 	_crash_docs_btn = Button.new()
-	_crash_docs_btn.text = "How to change the port"
-	_crash_docs_btn.tooltip_text = "Open the guide: change ports in Godot AI settings and reconfigure your MCP clients"
+	_crash_docs_btn.text = "How to Change the Port"
+	_crash_docs_btn.tooltip_text = _wrap_tooltip("Opens the guide: change ports in Godot AI settings and reconfigure your MCP clients.")
 	_crash_docs_btn.visible = false
 	_crash_docs_btn.pressed.connect(func(): OS.shell_open(_port_conflict_docs_url()))
 	_crash_panel.add_child(_crash_docs_btn)
@@ -476,7 +606,7 @@ func _build_ui() -> void:
 
 	_update_label = Label.new()
 	_update_label.add_theme_font_size_override("font_size", 15)
-	_update_label.add_theme_color_override("font_color", _UPDATE_LABEL_COLOR)
+	Palette.tint(_update_label, Palette.ROLE_ACCENT)
 	## Wrap long banner text (e.g. the < 4.5 support-floor guidance) instead
 	## of letting a single line stretch the whole dock wide. The dock is a
 	## fixed-width side panel, so constrain horizontally and wrap.
@@ -493,6 +623,13 @@ func _build_ui() -> void:
 	_update_status_label.visible = false
 	_update_banner.add_child(_update_status_label)
 
+	_update_details_btn = Button.new()
+	_update_details_btn.toggle_mode = true
+	_update_details_btn.visible = false
+	_update_details_btn.toggled.connect(_toggle_update_details)
+	_update_banner.add_child(_update_details_btn)
+	_update_banner.move_child(_update_label, -1)
+
 	var update_btn_row := HBoxContainer.new()
 	update_btn_row.add_theme_constant_override("separation", 6)
 
@@ -503,7 +640,8 @@ func _build_ui() -> void:
 	update_btn_row.add_child(_update_btn)
 
 	var release_link := Button.new()
-	release_link.text = "Release notes"
+	release_link.text = "Release Notes"
+	release_link.tooltip_text = "Opens the latest release on GitHub."
 	release_link.pressed.connect(func(): OS.shell_open(RELEASES_PAGE))
 	update_btn_row.add_child(release_link)
 
@@ -513,21 +651,27 @@ func _build_ui() -> void:
 	_body.add_child(_update_banner)
 
 	# --- Dev-only connection extras (server label + reload button) ---
+	## Built here, placed under the Developer mode switch below, so turning
+	## the switch on adds lines beneath it instead of pushing it down.
 	_dev_section = VBoxContainer.new()
 	_dev_section.add_theme_constant_override("separation", 6)
-	_body.add_child(_dev_section)
 
 	_server_label = Label.new()
-	_server_label.add_theme_color_override("font_color", COLOR_MUTED)
+	Palette.tint(_server_label, Palette.ROLE_MUTED)
 	_dev_section.add_child(_server_label)
+	_server_tag_label = Label.new()
+	Palette.tint(_server_tag_label, Palette.ROLE_MUTED)
+	_dev_section.add_child(_server_tag_label)
 	_refresh_server_label()
 
 	var btn_row := HBoxContainer.new()
 	btn_row.add_theme_constant_override("separation", 6)
 
 	_reload_btn = Button.new()
-	_reload_btn.text = "Dev: Reload Plugin"
-	_reload_btn.tooltip_text = "Developer utility: reload the GDScript plugin. This does not restart or replace the server."
+	## The whole section is developer-only, so the button needs no "Dev:"
+	## prefix; it matches the crash panel's Reload Plugin.
+	_reload_btn.text = "Reload Plugin"
+	_reload_btn.tooltip_text = _wrap_tooltip("Developer utility: reloads the GDScript plugin. This does not restart or replace the server.")
 	_reload_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_reload_btn.pressed.connect(_on_reload_plugin)
 	btn_row.add_child(_reload_btn)
@@ -555,7 +699,7 @@ func _build_ui() -> void:
 	clients_header_row.add_child(clients_header)
 
 	_clients_summary_label = Label.new()
-	_clients_summary_label.add_theme_color_override("font_color", COLOR_MUTED)
+	Palette.tint(_clients_summary_label, Palette.ROLE_MUTED)
 	_clients_summary_label.clip_text = true
 	_clients_summary_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_clients_summary_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -565,15 +709,15 @@ func _build_ui() -> void:
 	clients_actions.add_theme_constant_override("h_separation", 8)
 	clients_actions.add_theme_constant_override("v_separation", 4)
 
-	var clients_refresh_btn := Button.new()
-	clients_refresh_btn.text = "Refresh"
-	clients_refresh_btn.tooltip_text = "Refresh client status in the background. Cached status stays visible while checks run."
-	clients_refresh_btn.pressed.connect(_on_refresh_clients_pressed)
-	clients_actions.add_child(clients_refresh_btn)
+	_clients_refresh_btn = Button.new()
+	_clients_refresh_btn.text = _REFRESH_TEXT
+	_clients_refresh_btn.tooltip_text = _wrap_tooltip("Checks every client's configuration again in the background. The last known status stays visible while it runs.")
+	_clients_refresh_btn.pressed.connect(_on_refresh_clients_pressed)
+	clients_actions.add_child(_clients_refresh_btn)
 
 	var clients_open_btn := Button.new()
 	clients_open_btn.text = "Clients & Tools"
-	clients_open_btn.tooltip_text = "Open the Clients & Tools window — configure AI clients, choose telemetry preferences, or disable tool domains to fit under a client's hard tool-count cap (e.g. Antigravity's 100)."
+	clients_open_btn.tooltip_text = _wrap_tooltip("Opens the Godot AI Settings window: configure AI clients, choose which tool domains the server exposes, and change settings.")
 	clients_open_btn.pressed.connect(_on_open_clients_window)
 	clients_actions.add_child(clients_open_btn)
 
@@ -581,11 +725,11 @@ func _build_ui() -> void:
 	_body.add_child(clients_actions)
 
 	_client_empty_cta_btn = Button.new()
-	_client_empty_cta_btn.text = "Configure an AI client ->"
-	_client_empty_cta_btn.tooltip_text = "Open the Clients tab to configure an AI coding client for this Godot AI server."
+	_client_empty_cta_btn.text = "Choose an AI Client →"
+	_client_empty_cta_btn.tooltip_text = _wrap_tooltip("Opens the Clients tab to connect an AI coding client to this editor's Godot AI server.")
 	_client_empty_cta_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_client_empty_cta_btn.visible = false
-	_client_empty_cta_btn.pressed.connect(_on_open_clients_window)
+	_client_empty_cta_btn.pressed.connect(_choose_client)
 	_body.add_child(_client_empty_cta_btn)
 
 	# Drift banner — hidden until a sweep finds at least one mismatched client.
@@ -593,15 +737,14 @@ func _build_ui() -> void:
 	_drift_banner.add_theme_constant_override("separation", 4)
 	_drift_banner.visible = false
 	_drift_label = Label.new()
-	_drift_label.add_theme_color_override("font_color", COLOR_AMBER)
+	Palette.tint(_drift_label, Palette.ROLE_WARNING)
 	_drift_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_drift_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_drift_banner.add_child(_drift_label)
-	var drift_btn := Button.new()
-	drift_btn.text = "Reconfigure mismatched"
-	drift_btn.tooltip_text = "Re-run Configure on every client whose stored URL doesn't match the current server URL."
-	drift_btn.pressed.connect(_on_reconfigure_mismatched)
-	_drift_banner.add_child(drift_btn)
+	_drift_btn = Button.new()
+	_drift_btn.text = "Reconfigure"
+	_drift_btn.pressed.connect(_on_reconfigure_mismatched)
+	_drift_banner.add_child(_drift_btn)
 	_body.add_child(_drift_banner)
 
 	_clients_window = Window.new()
@@ -618,6 +761,7 @@ func _build_ui() -> void:
 	## Adding another tab is one more _build_*_tab call — no surgery on the
 	## rest of the window.
 	var tabs := TabContainer.new()
+	_client_tabs = tabs
 	tabs.anchor_right = 1.0
 	tabs.anchor_bottom = 1.0
 	_clients_window.add_child(tabs)
@@ -628,13 +772,6 @@ func _build_ui() -> void:
 	clients_margin.name = "Clients"
 	clients_margin.add_child(clients_tab)
 	tabs.add_child(clients_margin)
-
-	_client_configure_all_btn = Button.new()
-	_client_configure_all_btn.text = "Configure all"
-	_client_configure_all_btn.tooltip_text = "Configure every client that isn't already pointing at this server"
-	_client_configure_all_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
-	_client_configure_all_btn.pressed.connect(_on_configure_all_clients)
-	clients_tab.add_child(_client_configure_all_btn)
 
 	var clients_scroll := ScrollContainer.new()
 	clients_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -667,12 +804,18 @@ func _build_ui() -> void:
 	_dev_mode_toggle.toggled.connect(_on_dev_mode_toggled)
 	dev_toggle_row.add_child(_dev_mode_toggle)
 	_body.add_child(dev_toggle_row)
+	_body.add_child(_dev_section)
 
-	# --- Log section (dev-only) ---
+	# --- Log section (dev-only), below the split so its height can be
+	# dragged. Hidden with Developer mode off, which leaves the page the
+	# whole height.
 	_log_viewer = LogViewerScript.new()
 	_log_viewer.setup()
-	_log_viewer.logging_enabled_changed.connect(_on_log_logging_enabled_changed)
-	_body.add_child(_log_viewer)
+	_log_split.add_child(_log_viewer)
+	_log_height = _load_log_height()
+	_log_split.resized.connect(_apply_log_height)
+	_log_split.drag_ended.connect(_on_log_split_drag_ended)
+	_apply_log_height()
 
 	# Apply initial dev-mode visibility
 	_apply_dev_mode_visibility()
@@ -680,13 +823,14 @@ func _build_ui() -> void:
 	_perform_initial_client_status_refresh()
 
 
-## Static so `dock_panels/*.gd` subpanels can call it via `McpDock._make_header(...)`
-## without re-declaring identical helpers + COLOR_HEADER constants.
+## Static so `dock_panels/*.gd` subpanels can call it via `McpDock._make_header(...)`.
+## Uses the editor's own section-header style (bold, theme color, scaled with
+## the editor) instead of a fixed 18px near-white, which was smaller than
+## body text on a scaled display and invisible on the Light theme.
 static func _make_header(text: String) -> Label:
 	var label := Label.new()
 	label.text = text
-	label.add_theme_font_size_override("font_size", 18)
-	label.add_theme_color_override("font_color", COLOR_HEADER)
+	label.theme_type_variation = &"HeaderSmall"
 	return label
 
 
@@ -695,9 +839,7 @@ func _build_client_row(client_id: String) -> void:
 	row.add_theme_constant_override("separation", 6)
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
-	var dot := ColorRect.new()
-	dot.custom_minimum_size = Vector2(10, 10)
-	dot.color = COLOR_MUTED
+	var dot := StatusDot.new(12.0)
 	var dot_center := CenterContainer.new()
 	dot_center.add_child(dot)
 	row.add_child(dot_center)
@@ -705,11 +847,15 @@ func _build_client_row(client_id: String) -> void:
 	var name_label := Label.new()
 	name_label.text = ClientConfigurator.client_display_name(client_id)
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	## Every advertised client uses the authenticated local attach bridge.
+	## Every advertised client uses the authenticated local attach bridge,
+	## so an "attach" tag on every row told the user nothing and read as
+	## jargon. A "user scope" caption on Claude Code read as a status next to
+	## a gray dot; the row shows status only, so the tag stays hidden.
 	var transport_tag := Label.new()
 	transport_tag.text = _client_transport_tag(client_id)
-	transport_tag.add_theme_color_override("font_color", COLOR_MUTED)
-	transport_tag.tooltip_text = "Configure writes a local `godot-ai attach` launch command for this client."
+	transport_tag.visible = false
+	transport_tag.mouse_filter = Control.MOUSE_FILTER_STOP
+	Palette.tint(transport_tag, Palette.ROLE_MUTED)
 	## Long error messages from `_verify_post_state` (e.g. "reported remove ok
 	## but verification still reads configured…") used to push the Retry /
 	## Configure button off-screen — the row's Label wanted its full text
@@ -723,7 +869,7 @@ func _build_client_row(client_id: String) -> void:
 	row.add_child(transport_tag)
 
 	var configure_btn := Button.new()
-	configure_btn.text = "Configure"
+	configure_btn.text = "Show Setup" if _manual_setup(client_id) else "Configure"
 	configure_btn.pressed.connect(_on_client_action_button_pressed.bind(client_id, "configure"))
 	row.add_child(configure_btn)
 
@@ -753,13 +899,23 @@ func _build_client_row(client_id: String) -> void:
 
 	_client_grid.add_child(row)
 
+	## One full-width line under the row for the outcome of the last action.
+	## It used to be appended to the client's name, which wrapped the name to
+	## five lines in the space left beside the buttons.
+	var note_label := Label.new()
+	note_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	note_label.visible = false
+	Palette.tint(note_label, Palette.ROLE_OK)
+	_client_grid.add_child(note_label)
+
 	var manual_panel := VBoxContainer.new()
 	manual_panel.add_theme_constant_override("separation", 4)
 	manual_panel.visible = false
 
 	var manual_hint := Label.new()
-	manual_hint.text = "Run this manually:"
-	manual_hint.add_theme_color_override("font_color", COLOR_MUTED)
+	manual_hint.text = "Manual configuration" if _manual_setup(client_id) else "Run this manually:"
+	Palette.tint(manual_hint, Palette.ROLE_MUTED)
 	manual_panel.add_child(manual_hint)
 
 	var manual_text := TextEdit.new()
@@ -769,7 +925,8 @@ func _build_client_row(client_id: String) -> void:
 	manual_panel.add_child(manual_text)
 
 	var copy_btn := Button.new()
-	copy_btn.text = "Copy"
+	copy_btn.text = _COPY_TEXT
+	copy_btn.tooltip_text = "Copies the command to the clipboard."
 	copy_btn.pressed.connect(_on_copy_manual_command.bind(client_id))
 	manual_panel.add_child(copy_btn)
 
@@ -784,8 +941,11 @@ func _build_client_row(client_id: String) -> void:
 		"open_config_btn": open_config_btn,
 		"reveal_btn": reveal_btn,
 		"config_path": config_path,
+		"transport_tag": transport_tag,
 		"manual_panel": manual_panel,
 		"manual_text": manual_text,
+		"copy_btn": copy_btn,
+		"note_label": note_label,
 	}
 	_refresh_client_config_file_buttons(client_id)
 
@@ -821,40 +981,44 @@ func _update_status() -> void:
 	## startup grace and settled disconnect have one rendering path.
 	var inside_startup_grace := Time.get_ticks_msec() < _startup_grace_until_msec
 	var status_text := "Starting server…" if inside_startup_grace else "Disconnected"
-	var status_color := COLOR_AMBER if inside_startup_grace else Color.RED
+	var status_state: int = StatusDot.State.PENDING if inside_startup_grace else StatusDot.State.ERROR
 	if _server_restart_in_progress:
-		status_text = "Restarting server..."
-		status_color = COLOR_AMBER
+		status_text = "Restarting server…"
+		status_state = StatusDot.State.PENDING
 	elif connected:
 		status_text = _connected_status_text()
-		status_color = Color.GREEN
+		## The green check is kept for "a client can use this editor".
+		status_state = StatusDot.State.NEUTRAL if _no_client_set_up_here() else StatusDot.State.OK
 	elif bool(server_status.get("handoff_retry_pending", false)):
 		status_text = "Recovering after update…"
-		status_color = COLOR_AMBER
+		status_state = StatusDot.State.PENDING
 	elif state == ServerStateScript.UNSUPPORTED_CONFIG:
 		status_text = "Unsupported remote access configuration"
-		status_color = Color.RED
+		status_state = StatusDot.State.ERROR
 	elif state == ServerStateScript.CRASHED and str(server_status.get("reason", "")) == "endpoint_lost":
 		var recovery_pending := bool(server_status.get("recovery_pending", false))
-		status_text = "Connection lost; reconnecting..." if recovery_pending else "Connection lost"
+		status_text = "Connection lost; reconnecting…" if recovery_pending else "Connection lost"
 		## #1294: after the budget, a read-only watch still adopts a server
 		## that comes back; the block itself stays red until then.
 		if not recovery_pending and bool(server_status.get("adoption_watch", false)):
-			status_text = "Connection lost; watching for the server..."
-		status_color = COLOR_AMBER if recovery_pending else Color.RED
+			status_text = "Connection lost; watching for the server…"
+		status_state = StatusDot.State.PENDING if recovery_pending else StatusDot.State.ERROR
 	elif state == ServerStateScript.CRASHED:
 		var exit_ms: int = server_status.get("exit_ms", 0)
 		status_text = "Server exited after %.1fs" % (exit_ms / 1000.0)
-		status_color = Color.RED
+		status_state = StatusDot.State.ERROR
 	elif state == ServerStateScript.PORT_EXCLUDED:
-		status_text = "Port %d reserved by Windows" % ClientConfigurator.http_port()
-		status_color = Color.RED
+		status_text = "Port %d reserved by Windows" % _diagnosed_port(server_status)
+		status_state = StatusDot.State.ERROR
 	elif state == ServerStateScript.INCOMPATIBLE:
-		status_text = "Incompatible server on port %d" % ClientConfigurator.http_port()
-		status_color = Color.RED
+		## The diagnosed port, not the live setting: after a port change that
+		## has not been applied yet the two differ, and the body below still
+		## describes the diagnosed one.
+		status_text = "Incompatible server on port %d" % _diagnosed_port(server_status)
+		status_state = StatusDot.State.ERROR
 	elif state == ServerStateScript.FOREIGN_PORT:
 		## #647: the post-crash probe names the actual conflicting port
-		## (HTTP or WS) — don't blame port 8000 when 9500 is the occupant.
+		## (HTTP or WS) — don't blame the HTTP port when the WS port is the occupant.
 		var conflict_port: int = int(server_status.get("conflict_port", 0))
 		if conflict_port <= 0:
 			conflict_port = ClientConfigurator.http_port()
@@ -870,39 +1034,39 @@ func _update_status() -> void:
 		if bool(server_status.get("recovery_pending", false)):
 			## An occupant the probe could not identify is re-probed on the
 			## endpoint budget: show that wait in amber, the final block in red.
-			status_text += "; re-probing..."
-			status_color = COLOR_AMBER
+			status_text += "; re-probing…"
+			status_state = StatusDot.State.PENDING
 		else:
 			if bool(server_status.get("adoption_watch", false)):
-				status_text += "; watching..."
-			status_color = Color.RED
+				status_text += "; watching…"
+			status_state = StatusDot.State.ERROR
 	elif state == ServerStateScript.NO_COMMAND:
 		status_text = "No server command found"
-		status_color = Color.RED
+		status_state = StatusDot.State.ERROR
 	elif _post_update_server_pending:
 		## Every terminal spawn failure matched above; what is left is the
 		## post-update window where the server is being brought back.
 		status_text = "Finishing update — starting server…"
-		status_color = COLOR_AMBER
+		status_state = StatusDot.State.PENDING
 	elif state == ServerStateScript.SPAWNING:
 		status_text = "Starting server…"
-		status_color = COLOR_AMBER
+		status_state = StatusDot.State.PENDING
 	elif not transport_status.is_empty():
 		var transport_phase := str(transport_status.get("phase", ""))
 		if transport_phase == "connecting":
 			status_text = _transport_status_text(transport_status)
-			status_color = COLOR_AMBER
+			status_state = StatusDot.State.PENDING
 		elif transport_phase == "retrying":
 			status_text = _transport_status_text(transport_status)
-			status_color = COLOR_AMBER
+			status_state = StatusDot.State.PENDING
 		elif transport_phase == "closing":
 			status_text = _transport_status_text(transport_status)
-			status_color = COLOR_AMBER
+			status_state = StatusDot.State.PENDING
 		elif transport_phase == "blocked":
 			## Exact terminal labels come from lifecycle state above. This is a
 			## generic fallback for a blocked connection without a diagnosis.
 			status_text = _transport_status_text(transport_status)
-			status_color = Color.RED
+			status_state = StatusDot.State.ERROR
 
 	## keep_server_on_exit (#800): the reaper env opt-outs are staged at
 	## spawn, so a mid-session toggle only lands on the next server start —
@@ -929,7 +1093,7 @@ func _update_status() -> void:
 	_last_connected = connected
 	_last_status_text = status_text
 	_last_status_tooltip = status_tooltip
-	_status_icon.color = status_color
+	_status_icon.state = status_state
 	_status_label.text = status_text
 	## The label clips, so its tooltip always carries the full heading. A
 	## transient transport reason follows only while disconnected; a live
@@ -965,16 +1129,23 @@ func _update_status() -> void:
 func _update_crash_panel(server_status: Dictionary) -> void:
 	var state: int = int(server_status.get("state", ServerStateScript.UNINITIALIZED))
 	if not ServerStateScript.is_terminal_diagnosis(state):
+		_port_picker_requested = false
 		if _crash_panel.visible:
 			_crash_panel.visible = false
 			_last_server_status = {}
 		return
-	if server_status == _last_server_status:
+	## The live ports are part of what the panel says (a setting changed since
+	## the diagnosis gets its own sentence), so they are part of the repaint key.
+	var paint_key := server_status.duplicate()
+	paint_key["_live_ports"] = [ClientConfigurator.http_port(), ClientConfigurator.ws_port()]
+	paint_key["_port_picker_requested"] = _port_picker_requested
+	if paint_key == _last_server_status:
 		return
-	_last_server_status = server_status.duplicate()
+	_last_server_status = paint_key
+	var ports_pending := _port_settings_changed_since(server_status)
 	_crash_panel.visible = true
 	_crash_output.clear()
-	_crash_output.add_text(_crash_body_for_state(state, server_status))
+	_append_marked_text(_crash_output, _crash_body_for_state(state, server_status))
 	var show_recovery_restart := (
 		state == ServerStateScript.INCOMPATIBLE
 		and bool(server_status.get("can_recover_incompatible", false))
@@ -982,14 +1153,18 @@ func _update_crash_panel(server_status: Dictionary) -> void:
 	if _crash_restart_btn != null:
 		_crash_restart_btn.visible = show_recovery_restart
 		_crash_restart_btn.disabled = _server_restart_in_progress
-		_crash_restart_btn.text = "Restarting..." if _server_restart_in_progress else "Restart Server"
+		_crash_restart_btn.text = _REPLACING_SERVER_TEXT if _server_restart_in_progress else _REPLACE_SERVER_TEXT
+	if _crash_other_port_btn != null:
+		_crash_other_port_btn.visible = show_recovery_restart and not _port_picker_requested
 	if _crash_reload_btn != null:
-		_crash_reload_btn.visible = (
+		## A diagnosis about ports that are no longer the configured ones is
+		## cleared by reloading, whatever the state.
+		_crash_reload_btn.visible = ports_pending or (
 			not show_recovery_restart
 			and state != ServerStateScript.INCOMPATIBLE
 		)
 	## Docs link only for the genuinely-foreign occupant: a recoverable
-	## (older godot-ai) server gets Restart Server instead, and the inline
+	## (older godot-ai) server gets Replace Server… instead, and the inline
 	## body already names a free port — the link carries the per-client
 	## reconfigure steps that don't fit inline.
 	if _crash_docs_btn != null:
@@ -1005,7 +1180,8 @@ func _update_crash_panel(server_status: Dictionary) -> void:
 	var port_picker_visible := (
 		state == ServerStateScript.PORT_EXCLUDED or state == ServerStateScript.FOREIGN_PORT
 		or (state == ServerStateScript.INCOMPATIBLE
-			and not bool(server_status.get("can_recover_incompatible", false)))
+			and (_port_picker_requested
+				or not bool(server_status.get("can_recover_incompatible", false))))
 	)
 	_port_picker_panel.visible = port_picker_visible
 	if port_picker_visible:
@@ -1013,33 +1189,62 @@ func _update_crash_panel(server_status: Dictionary) -> void:
 
 
 static func _crash_body_for_state(state: int, server_status: Dictionary = {}) -> String:
+	var body := _crash_diagnosis_for_state(state, server_status)
+	if not body.is_empty() and _port_settings_changed_since(server_status):
+		body += " The port settings have changed to %d (HTTP) and %d (WS) since this check; click Reload Plugin to use them." % [
+			ClientConfigurator.http_port(), ClientConfigurator.ws_port()
+		]
+	return body
+
+
+## True when a diagnosis names a port that is no longer one of the configured
+## ports: the user changed the setting and nothing has reloaded yet, so the
+## headline and body describe the old port while the server would start on
+## the new one.
+static func _port_settings_changed_since(server_status: Dictionary) -> bool:
+	var diagnosed := int(server_status.get("conflict_port", 0))
+	return (
+		diagnosed > 0
+		and diagnosed != ClientConfigurator.http_port()
+		and diagnosed != ClientConfigurator.ws_port()
+	)
+
+
+static func _crash_diagnosis_for_state(state: int, server_status: Dictionary = {}) -> String:
 	## Single sentence per state. The top status label already names the
 	## problem; don't repeat it here. This copy answers "what do I do?".
-	var port := ClientConfigurator.http_port()
+	## Backticks mark commands: the panel renders them monospace and drops
+	## the backticks (`_append_marked_text`).
+	var port := _diagnosed_port(server_status)
 	match state:
 		ServerStateScript.UNSUPPORTED_CONFIG:
 			return str(server_status.get("message", "Use an IPv4 allowlist or clear Allow remote hosts, then reload the plugin."))
 		ServerStateScript.PORT_EXCLUDED:
-			return "Windows (Hyper-V / WSL2 / Docker) reserved port %d. Pick a free port or try `net stop winnat; net start winnat` in an admin shell." % port
+			return "Windows (Hyper-V / WSL2 / Docker) reserved port %d. Choose free ports below, or run `net stop winnat; net start winnat` in an admin shell and click Reload Plugin." % port
 		ServerStateScript.INCOMPATIBLE:
 			var message := str(server_status.get("message", ""))
 			if bool(server_status.get("can_recover_incompatible", false)):
 				var expected := str(server_status.get("expected_version", ""))
 				if expected.is_empty():
 					expected = ClientConfigurator.get_plugin_version()
-				if not message.is_empty():
-					return "%s Click Restart Server below to replace it with godot-ai v%s." % [message, expected]
-				return "Port %d is occupied by an older godot-ai server. Click Restart Server below to replace it with godot-ai v%s." % [port, expected]
+				if message.is_empty():
+					message = "Port %d is in use by another godot-ai server." % port
+				var project := str(server_status.get("conflict_project", ""))
+				if not project.is_empty():
+					message += " Connected project: %s." % project
+				return "%s Choose %s to run v%s alongside it. %s asks first and disconnects its clients." % [
+					message, _USE_OTHER_PORT_TEXT, expected, _REPLACE_SERVER_TEXT,
+				]
 			## Genuinely foreign occupant (no recovery proof). Name a concrete
 			## free port so the user doesn't have to hunt for one, and let the
-			## crash panel's "How to change the port" link carry the per-client
+			## crash panel's "How to Change the Port" link carry the per-client
 			## reconfigure steps. `suggest_free_port` already routes through the
 			## Windows reservation table, so the named port won't itself fail
 			## with WinError 10013.
 			var hint := _free_port_hint(port)
 			if not message.is_empty():
 				return "%s %s" % [message, hint]
-			return "Port %d is occupied by an incompatible server. %s" % [port, hint]
+			return "Port %d is in use by an incompatible server. %s" % [port, hint]
 		ServerStateScript.FOREIGN_PORT:
 			## #647: prefer the lifecycle's diagnosis (it names the right
 			## port — HTTP vs WS — and the Editor Setting to change) over
@@ -1047,7 +1252,7 @@ static func _crash_body_for_state(state: int, server_status: Dictionary = {}) ->
 			var foreign_message := str(server_status.get("message", ""))
 			if not foreign_message.is_empty():
 				return foreign_message
-			return "Another process is already bound to port %d. Pick a free port or stop the other process." % port
+			return "Another process is already using port %d. Choose free ports below, or stop that process and click Reload Plugin." % port
 		ServerStateScript.CRASHED:
 			## #805: a specific crash diagnosis from the lifecycle (e.g. the
 			## flapping-occupant latch) beats the generic launch-mode copy.
@@ -1081,7 +1286,7 @@ static func _crash_body_for_state(state: int, server_status: Dictionary = {}) ->
 				) % pin
 			return "The server exited before the WebSocket handshake. Check Godot's output log (bottom panel) for Python's traceback."
 		ServerStateScript.NO_COMMAND:
-			return "No godot-ai server found. Install `uv` via the Setup panel above, or run `pip install godot-ai`."
+			return "No godot-ai server command was found. Install uv from the Setup section below, or run `pip install godot-ai`, then click Reload Plugin."
 		_:
 			return ""
 
@@ -1100,7 +1305,79 @@ static func _free_port_hint(port: int) -> String:
 	var free_ws := ClientConfigurator.suggest_free_port(ClientConfigurator.ws_port() + 1, 2048, occupancy)
 	if free_http == 0 or free_ws == 0:
 		return "Automatic port selection is unavailable. Choose HTTP and WS ports manually below, or retry."
-	return "Suggested ports: %d (HTTP) and %d (WS). Choose both ports below, click Apply + Reload, then Configure your AI clients to use the new pair." % [free_http, free_ws]
+	return "Suggested ports: %d (HTTP) and %d (WS). Choose both ports below, click %s, then Configure your AI clients to use the new pair." % [
+		free_http, free_ws, PortPickerPanelScript.APPLY_TEXT
+	]
+
+
+## The port a terminal diagnosis is about. The lifecycle names it in
+## `conflict_port`; the live setting is only the fallback, because it can
+## change (Editor Settings, the port picker) before anything reloads.
+static func _diagnosed_port(server_status: Dictionary) -> int:
+	var port := int(server_status.get("conflict_port", 0))
+	return port if port > 0 else ClientConfigurator.http_port()
+
+
+## Dock summary for the Clients header. Leads with what needs the user, and
+## leaves out the supported-client total: "0 / 28 configured (1 stale)" read
+## as a contradiction and as a score to fill.
+## Details for clients pointed elsewhere live in the tooltip and per-client rows.
+static func clients_summary_text(configured: int, needs_attention: int) -> String:
+	var parts: Array[String] = []
+	if configured > 0:
+		parts.append("%d configured" % configured)
+	if needs_attention > 0:
+		parts.append("%d %s attention" % [needs_attention, "needs" if needs_attention == 1 else "need"])
+	if parts.is_empty():
+		return "None configured yet"
+	return " · ".join(parts)
+
+
+## Appends `text` to a plain (BBCode-off) RichTextLabel, rendering
+## backtick-delimited runs in the editor's monospace font instead of showing
+## the backticks. Nothing in the text is parsed as markup, so lifecycle
+## messages stay inert.
+static func _append_marked_text(label: RichTextLabel, text: String) -> void:
+	## Even indexes are prose, odd ones code.
+	var runs := text.split("`")
+	## An unmatched backtick is punctuation, not a code span.
+	if runs.size() % 2 == 0:
+		label.add_text(text)
+		return
+	for index in runs.size():
+		if runs[index].is_empty():
+			continue
+		if index % 2 == 1:
+			label.push_mono()
+			label.add_text(runs[index])
+			label.pop()
+		else:
+			label.add_text(runs[index])
+
+
+## For controls that draw plain text (a CheckBox, a tooltip): the code
+## spans' backticks would show as literal characters there.
+static func _without_code_marks(text: String) -> String:
+	return text.replace("`", "")
+
+
+## Godot draws a tooltip on one line unless it carries its own breaks, so a
+## long sentence runs off the screen edge in a side dock. Wraps at word
+## boundaries; existing line breaks are kept.
+static func _wrap_tooltip(text: String, width: int = 64) -> String:
+	var lines: PackedStringArray = []
+	for paragraph in text.split("\n"):
+		var line := ""
+		for word in paragraph.split(" "):
+			if line.is_empty():
+				line = word
+			elif line.length() + 1 + word.length() > width:
+				lines.append(line)
+				line = word
+			else:
+				line += " " + word
+		lines.append(line)
+	return "\n".join(lines)
 
 
 ## URL for the port-conflict guide, pinned to the release tag that matches the
@@ -1114,13 +1391,11 @@ static func _port_conflict_docs_url() -> String:
 	return "%s/%s/%s" % [REPO_BLOB_BASE, git_ref, PORT_CONFLICT_DOCS_PATH]
 
 
-## Signal handler for the extracted LogViewer — the panel owns its own
-## display visibility, the dock owns logging routing. Routes to BOTH the
-## dispatcher (gates [recv]/[send] recording) and the log buffer's console
-## echo — the connection logs [event]/[defer] lines directly to the buffer,
-## bypassing the dispatcher, so gating only `mcp_logging` left the console
-## spamming with the toggle off (#626). Ring recording is unaffected, so
-## the dock's log panel keeps working while the console stays quiet.
+## Called when Developer mode changes; the dock owns logging routing. The
+## root applies it to the log buffer's detail echo, which mutes every
+## bracketed line in the Output panel: the dispatcher's [recv]/[send] and the
+## [event]/[debug]/[send] lines the connection and debugger log directly
+## (#626). Lifecycle lines always echo, and the ring records everything.
 func _on_log_logging_enabled_changed(enabled: bool) -> void:
 	mcp_logging_changed.emit(enabled)
 
@@ -1137,16 +1412,16 @@ func _refresh_server_label(server_status: Dictionary = {}) -> void:
 	var ws_port := int(_lifecycle_snapshot.get("resolved_ws_port", 0))
 	if ws_port <= 0:
 		ws_port = ClientConfigurator.ws_port()
-	var text := "WS: %d  HTTP: %d" % [ws_port, ClientConfigurator.http_port()]
+	_server_label.text = "WS: %d  HTTP: %d" % [ws_port, ClientConfigurator.http_port()]
 	if server_status.is_empty():
 		server_status = _lifecycle_snapshot
 	var ownership := _server_ownership_tag(
 		int(server_status.get("state", ServerStateScript.UNINITIALIZED)),
 		int(server_status.get("server_pid", -1)),
 	)
-	if not ownership.is_empty():
-		text += "  ·  %s" % ownership
-	_server_label.text = text
+	if _server_tag_label != null:
+		_server_tag_label.text = ownership
+		_server_tag_label.visible = not ownership.is_empty()
 
 
 ## #838/#816 step 11: name which backend flavor the editor is riding.
@@ -1205,20 +1480,29 @@ func _load_telemetry_setting() -> void:
 	_telemetry_toggle.set_pressed_no_signal(enabled)
 	if env_disabled != null:
 		_telemetry_toggle.disabled = true
-		_telemetry_toggle.tooltip_text = (
-			"Telemetry is controlled by an environment variable "
-			+ "(GODOT_AI_DISABLE_TELEMETRY / DISABLE_TELEMETRY)."
-		)
+		_telemetry_toggle.tooltip_text = _TELEMETRY_ENV_LOCK_TEXT
 	else:
 		_telemetry_toggle.disabled = false
 		_telemetry_toggle.tooltip_text = _live_telemetry_tooltip(enabled)
+	## A greyed switch whose reason is only in a tooltip looks broken, so the
+	## line under it carries the reason too.
+	if _telemetry_hint != null:
+		_telemetry_hint.text = _TELEMETRY_ENV_LOCK_TEXT if env_disabled != null else _TELEMETRY_HINT_TEXT
 
 
+## Saved the moment it is flipped, like the repair switch beside it. It used
+## to sit in the Tools tab behind "Apply and Restart Server": a privacy
+## switch that looked off while still being on until an unrelated button was
+## pressed. No reload is needed for the direction that matters — the plugin
+## pushes an opt-out to the live server as soon as the setting is stored
+## (#913); opting back in waits for the next server start, and the hint under
+## the switch says so.
 func _on_telemetry_toggled(pressed: bool) -> void:
 	_telemetry_pending_enabled = pressed
+	_telemetry_saved_enabled = pressed
+	settings_apply_requested.emit({"telemetry_enabled": pressed}, false)
 	if _telemetry_toggle != null:
 		_telemetry_toggle.tooltip_text = _live_telemetry_tooltip(pressed)
-	_refresh_tools_ui_state()
 
 
 ## Report the running server's telemetry state, not just this editor's
@@ -1244,9 +1528,9 @@ func _live_telemetry_tooltip(local_enabled: bool) -> String:
 			+ "environment — latched it. Restart the server to apply this."
 		)
 	return (
-		"The running server still has telemetry on. Applying sends it an "
-		+ "opt-out over the authenticated connection, which it honors for the "
-		+ "rest of its life."
+		"The running server still reports telemetry on. This editor sends it "
+		+ "an opt-out over the authenticated connection whenever it is "
+		+ "connected, which the server honors for the rest of its life."
 	)
 
 
@@ -1267,10 +1551,42 @@ func _load_dev_mode() -> bool:
 	return bool(es.get_setting(DEV_MODE_SETTING))
 
 
+## A dragged log height comes back after a restart; 0 is the minimum height.
+func _load_log_height() -> int:
+	var es := EditorInterface.get_editor_settings()
+	if es == null or not es.has_setting(LOG_HEIGHT_SETTING):
+		return 0
+	return maxi(0, int(es.get_setting(LOG_HEIGHT_SETTING)))
+
+
+## Places the split so the log is `_log_height` tall. The split clamps it:
+## the log never gets shorter than its minimum, nor the page than its own.
+func _apply_log_height() -> void:
+	if _log_split == null:
+		return
+	var separation := _log_split.get_theme_constant("separation")
+	_log_split.split_offsets = PackedInt32Array([int(_log_split.size.y) - _log_height - separation])
+
+
+## Read from the split, not the log's size: the split lays its children out
+## only after the drag ends.
+func _on_log_split_drag_ended() -> void:
+	if _log_split == null or _log_split.split_offsets.is_empty() or _log_viewer == null:
+		return
+	var separation := _log_split.get_theme_constant("separation")
+	var minimum := int(_log_viewer.get_combined_minimum_size().y)
+	_log_height = maxi(minimum, int(_log_split.size.y) - int(_log_split.split_offsets[0]) - separation)
+	var es := EditorInterface.get_editor_settings()
+	if es != null:
+		es.set_setting(LOG_HEIGHT_SETTING, _log_height)
+
+
 func _on_dev_mode_toggled(enabled: bool) -> void:
 	var es := EditorInterface.get_editor_settings()
 	if es != null:
 		es.set_setting(DEV_MODE_SETTING, enabled)
+	## Developer mode also turns MCP request logging on or off.
+	_on_log_logging_enabled_changed(enabled)
 	_apply_dev_mode_visibility()
 	_refresh_setup_status()
 
@@ -1282,6 +1598,16 @@ func _apply_dev_mode_visibility() -> void:
 	_dev_section.visible = dev
 	if _log_viewer != null:
 		_log_viewer.visible = dev
+		_apply_log_height()
+	## Setup is a developer diagnostic under the switch, or, without
+	## Developer mode, a problem a user must fix (uv missing) near the top.
+	if _setup_section != null and _setup_section.get_parent() == _dev_section.get_parent():
+		if dev:
+			## Moving down from above shifts the target up by one.
+			var below_dev := _dev_section.get_index() + (0 if _setup_section.get_index() < _dev_section.get_index() else 1)
+			_body.move_child(_setup_section, below_dev)
+		elif _update_banner != null and _update_banner.get_parent() == _body:
+			_body.move_child(_setup_section, _update_banner.get_index() + 1)
 	# Setup section: visible in dev mode, OR in user mode when uv is missing
 	# (so users can install uv from the dock) — but not while the server
 	# launch is still settling (#744): mid-launch a red "uv: not found" row
@@ -1349,13 +1675,17 @@ func _refresh_server_version_label(server_status: Dictionary = {}) -> void:
 	var plugin_ver := ClientConfigurator.get_plugin_version()
 	if server_status.is_empty():
 		server_status = _lifecycle_snapshot
+	var state: int = int(server_status.get("state", ServerStateScript.UNINITIALIZED))
 	var server_ver := str(_transport_snapshot.get("server_version", ""))
 	if server_ver.is_empty():
 		server_ver = str(server_status.get("actual_version", ""))
+	## The headline already names the incompatible occupant's version; this
+	## row sat on "checking live version" for as long as that state lasted.
+	if server_ver.is_empty() and state == ServerStateScript.INCOMPATIBLE:
+		server_ver = str(server_status.get("conflict_version", ""))
 	var expected_ver := str(server_status.get("expected_version", ""))
 	if expected_ver.is_empty():
 		expected_ver = plugin_ver
-	var state: int = int(server_status.get("state", ServerStateScript.UNINITIALIZED))
 	if _server_restart_in_progress and (
 		server_ver == expected_ver
 		or (
@@ -1365,22 +1695,27 @@ func _refresh_server_version_label(server_status: Dictionary = {}) -> void:
 	):
 		_server_restart_in_progress = false
 	var text: String
-	var color: Color
+	var role: StringName
 	var show_restart := false
 	if _server_restart_in_progress:
-		text = "restarting server..."
-		color = COLOR_AMBER
+		text = "restarting server…"
+		role = Palette.ROLE_WARNING
 		show_restart = true
 	elif server_ver.is_empty():
-		text = "checking live version (expected godot-ai == %s)" % expected_ver
-		color = COLOR_MUTED
+		## Nothing is being checked once the start has ended in a diagnosis.
+		text = (
+			"not running (expected godot-ai == %s)" % expected_ver
+			if ServerStateScript.is_terminal_diagnosis(state)
+			else "checking live version (expected godot-ai == %s)" % expected_ver
+		)
+		role = Palette.ROLE_MUTED
 	elif server_ver == expected_ver:
 		text = "godot-ai == %s" % server_ver
-		color = Color.GREEN
+		role = Palette.ROLE_OK
 	else:
 		text = "godot-ai == %s  (expected %s)" % [server_ver, expected_ver]
 		var is_incompatible: bool = state == ServerStateScript.INCOMPATIBLE
-		color = Color.RED if is_incompatible else COLOR_AMBER
+		role = Palette.ROLE_ERROR if is_incompatible else Palette.ROLE_WARNING
 		var has_managed_proof := bool(server_status.get("can_restart_managed", false))
 		var can_recover: bool = bool(server_status.get("can_recover_incompatible", false))
 		show_restart = (
@@ -1394,15 +1729,11 @@ func _refresh_server_version_label(server_status: Dictionary = {}) -> void:
 	## already ignores same-value writes; `add_theme_color_override` does
 	## not — every call re-sends NOTIFICATION_THEME_CHANGED and queues a
 	## redraw, which kept the idle editor redrawing while this row was
-	## visible. Compare against the label itself so a rebuilt row still
-	## gets its color and a same-text state change (amber drift -> red
-	## incompatible) still repaints.
+	## visible. `Palette.tint` compares against the label itself, so a
+	## rebuilt row still gets its color and a same-text state change
+	## (warning drift -> error incompatible) still repaints.
 	_setup_server_label.text = text
-	if (
-		not _setup_server_label.has_theme_color_override("font_color")
-		or _setup_server_label.get_theme_color("font_color") != color
-	):
-		_setup_server_label.add_theme_color_override("font_color", color)
+	Palette.tint(_setup_server_label, role)
 	_update_restart_button(show_restart)
 
 
@@ -1410,13 +1741,24 @@ func _update_restart_button(visible: bool) -> void:
 	if _version_restart_btn != null:
 		_version_restart_btn.visible = visible
 		_version_restart_btn.disabled = _server_restart_in_progress
-		_version_restart_btn.text = "Restarting..." if _server_restart_in_progress else "Restart"
+		_version_restart_btn.text = "Restarting…" if _server_restart_in_progress else "Restart"
 	if _crash_restart_btn != null:
 		_crash_restart_btn.disabled = _server_restart_in_progress
-		_crash_restart_btn.text = "Restarting..." if _server_restart_in_progress else "Restart Server"
+		_crash_restart_btn.text = _REPLACING_SERVER_TEXT if _server_restart_in_progress else _REPLACE_SERVER_TEXT
 
 
 func _on_restart_stale_server() -> void:
+	if _server_restart_in_progress:
+		return
+	## A server this editor did not start (adopted, another editor's, an AI
+	## client's, a hand-started one) is never replaced on one click.
+	if int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED)) == ServerStateScript.INCOMPATIBLE:
+		_present_replace_confirm()
+		return
+	_begin_stale_server_restart()
+
+
+func _begin_stale_server_restart() -> void:
 	if _server_restart_in_progress:
 		return
 	_server_restart_in_progress = true
@@ -1429,6 +1771,157 @@ func _on_restart_stale_server() -> void:
 	call_deferred("_restart_stale_server_after_feedback")
 
 
+func _ensure_replace_confirm() -> ConfirmationDialog:
+	if _replace_confirm != null:
+		return _replace_confirm
+	_replace_confirm = ConfirmationDialog.new()
+	_replace_confirm.title = "Replace a server this editor did not start?"
+	## The safe choice is the default (OK / Enter); replacing is the
+	## deliberate extra button.
+	_replace_confirm.ok_button_text = _USE_OTHER_PORT_TEXT
+	_replace_confirm.cancel_button_text = "Cancel"
+	_replace_confirm.add_button(_STOP_AND_REPLACE_TEXT, false, "replace")
+	_replace_confirm.dialog_autowrap = true
+	_replace_confirm.min_size = Vector2i(Vector2(460, 0) * EditorInterface.get_editor_scale())
+	_replace_confirm.confirmed.connect(_on_replace_use_other_port)
+	_replace_confirm.custom_action.connect(_on_replace_confirm_action)
+	add_child(_replace_confirm)
+	return _replace_confirm
+
+
+func _present_replace_confirm() -> void:
+	var dialog := _ensure_replace_confirm()
+	_replace_confirm_target = _replace_target_identity(_lifecycle_snapshot)
+	dialog.title = (
+		"Replace this editor's server?"
+		if bool(_lifecycle_snapshot.get("can_restart_managed", false))
+		else "Replace a server this editor did not start?"
+	)
+	var port := int(_lifecycle_snapshot.get("conflict_port", 0))
+	if port <= 0:
+		port = ClientConfigurator.http_port()
+	## Who holds the contested port, as the lifecycle's probe saw it on its
+	## worker: wording only, never authority, and never a lookup on this
+	## thread. Replacement stays bound to the authenticated instance.
+	var pids: Array = []
+	var seen: Variant = _lifecycle_snapshot.get("conflict_pids", [])
+	if seen is Array:
+		pids = seen
+	dialog.dialog_text = replace_confirm_text(
+		_lifecycle_snapshot, ClientConfigurator.get_plugin_version(), port, pids
+	)
+	if not _replace_confirm_note.is_empty():
+		dialog.dialog_text = _replace_confirm_note + "\n\n" + dialog.dialog_text
+		_replace_confirm_note = ""
+	if is_inside_tree():
+		dialog.popup_centered()
+		dialog.get_ok_button().grab_focus.call_deferred()
+
+
+## Names the occupant and what replacing it costs. Everything here comes from
+## the occupant's own status (self-reported) or the OS port table: wording
+## only, never authority.
+static func replace_confirm_text(snapshot: Dictionary, plugin_version: String, port: int, pids: Array = []) -> String:
+	var version := str(snapshot.get("conflict_version", snapshot.get("actual_version", "")))
+	var occupant := "godot-ai v%s" % version if not version.is_empty() else "a godot-ai server"
+	var pid_text := ""
+	if pids.size() == 1:
+		pid_text = " (PID %d)" % int(pids[0])
+	elif pids.size() > 1:
+		var listed: Array[String] = []
+		for pid in pids:
+			listed.append(str(int(pid)))
+		pid_text = " (PIDs %s)" % ", ".join(listed)
+	var text := "Port %d is held by %s%s. %s" % [
+		port, occupant, pid_text,
+		(
+			"This editor started it, but it reports a version this plugin cannot use."
+			if bool(snapshot.get("can_restart_managed", false))
+			else "This editor did not start it."
+		),
+	]
+	match str(snapshot.get("conflict_owner_type", "")):
+		"plugin":
+			text += " It reports that a Godot editor launched it, so another editor may be using it."
+		"attach":
+			text += " It reports that an AI client's bridge launched it."
+		"external":
+			text += " It reports that it was started outside Godot (by hand or by a script)."
+	var instance_id := str(snapshot.get("conflict_instance_id", ""))
+	if not instance_id.is_empty():
+		text += "\nInstance: %s" % instance_id.left(12)
+	var occupant_tuple := McpServerVersionCheck.version_tuple(version)
+	var plugin_tuple := McpServerVersionCheck.version_tuple(plugin_version)
+	if (
+		not occupant_tuple.is_empty() and not plugin_tuple.is_empty()
+		and McpServerVersionCheck.compare(occupant_tuple, plugin_tuple) > 0
+	):
+		text += (
+			"\n\nWarning: that server is newer than this plugin (v%s). Replacing it" % plugin_version
+			+ " downgrades every editor and AI client that uses it."
+		)
+	text += (
+		"\n\n%s: ends that server and starts godot-ai v%s here." % [_STOP_AND_REPLACE_TEXT, plugin_version]
+		+ " Any editor or AI client using it disconnects."
+		+ "\n%s: leaves it running and picks free ports for this" % _USE_OTHER_PORT_TEXT
+		+ " editor. Reconfigure your AI clients afterwards."
+	)
+	return text
+
+
+func _on_replace_confirm_action(action: StringName) -> void:
+	if action != &"replace":
+		return
+	## The approval names one server. If the port is no longer blocked there
+	## is nothing to replace; if a different server now holds it, show that
+	## one instead of stopping it unseen.
+	if int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED)) != ServerStateScript.INCOMPATIBLE:
+		if _replace_confirm != null:
+			_replace_confirm.hide()
+		return
+	if _replace_target_identity(_lifecycle_snapshot) != _replace_confirm_target:
+		_replace_confirm_note = "The server on this port changed since this was shown."
+		_present_replace_confirm()
+		return
+	if _replace_confirm != null:
+		_replace_confirm.hide()
+	_confirmed_replacement = {
+		"instance_id": str(_lifecycle_snapshot.get("conflict_instance_id", "")),
+		"version": str(_lifecycle_snapshot.get("conflict_version", "")),
+		"port": int(_lifecycle_snapshot.get("conflict_port", 0)),
+	}
+	_replace_awaiting_target = _replace_confirm_target
+	_replace_saw_progress = false
+	_begin_stale_server_restart()
+
+
+## The confirmed server for one replacement intent; spent once.
+func take_confirmed_replacement() -> Dictionary:
+	var confirmed := _confirmed_replacement
+	_confirmed_replacement = {}
+	return confirmed
+
+
+static func _replace_target_identity(snapshot: Dictionary) -> String:
+	return "%s|%s|%d" % [
+		str(snapshot.get("conflict_instance_id", "")),
+		str(snapshot.get("conflict_version", "")),
+		int(snapshot.get("conflict_port", 0)),
+	]
+
+
+func _on_replace_use_other_port() -> void:
+	_port_picker_requested = true
+	if _port_picker_panel == null:
+		return
+	_port_picker_panel.visible = true
+	_port_picker_panel.seed_suggested_ports(int(_lifecycle_snapshot.get("conflict_port", 0)))
+	if _crash_other_port_btn != null:
+		_crash_other_port_btn.visible = false
+	if _crash_panel != null:
+		_crash_panel.visible = true
+
+
 func _restart_stale_server_after_feedback() -> void:
 	await get_tree().create_timer(0.15).timeout
 	if not _dispatch_stale_server_restart():
@@ -1438,6 +1931,11 @@ func _restart_stale_server_after_feedback() -> void:
 
 func _dispatch_stale_server_restart() -> bool:
 	if int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED)) == ServerStateScript.INCOMPATIBLE:
+		## The state can turn incompatible during the feedback delay after a
+		## plain Restart click; replacing then still needs the user's yes.
+		if _confirmed_replacement.is_empty():
+			_present_replace_confirm()
+			return false
 		lifecycle_action_requested.emit(LifecycleAction.RECOVER_INCOMPATIBLE)
 		return true
 	if not bool(_lifecycle_snapshot.get("can_restart_managed", false)):
@@ -1500,7 +1998,7 @@ func _refresh_setup_status() -> void:
 
 	var is_dev := ClientConfigurator.is_dev_checkout()
 	if is_dev:
-		_setup_container.add_child(_make_status_row("Mode", "Dev (venv)", Color.CYAN))
+		_setup_container.add_child(_make_status_row("Mode", "Dev (venv)", Palette.ROLE_ACCENT))
 
 		var btn_row := HBoxContainer.new()
 		btn_row.add_theme_constant_override("separation", 4)
@@ -1528,18 +2026,18 @@ func _refresh_setup_status() -> void:
 		_setup_container.add_child(_make_status_row(
 			"uv",
 			"%s — needs %s+" % [_compact_uv_version_text(uv_version), UvResolution.MIN_UV_VERSION],
-			Color.RED,
+			Palette.ROLE_ERROR,
 			"%s is too old for Godot AI's launch policy; the server cannot start until uv is updated (`uv self update`, or your package manager)." % uv_version,
 		))
 		var update_btn := Button.new()
-		update_btn.text = "How to update uv"
+		update_btn.text = "How to Update uv"
 		update_btn.tooltip_text = "Opens the official uv installation docs, which cover upgrading."
 		update_btn.pressed.connect(_on_install_uv)
 		_setup_container.add_child(update_btn)
 	elif not uv_version.is_empty():
 		var compact_uv_version := _compact_uv_version_text(uv_version)
-		var uv_tooltip := uv_version if compact_uv_version != uv_version else ""
-		_setup_container.add_child(_make_status_row("uv", compact_uv_version, Color.GREEN, uv_tooltip))
+		var uv_tooltip := uv_version if compact_uv_version != uv_version.strip_edges() else ""
+		_setup_container.add_child(_make_status_row("uv", compact_uv_version, Palette.ROLE_OK, uv_tooltip))
 		## Build the Server row with a placeholder label we can update every
 		## frame. `_refresh_server_version_label` replaces the text + color
 		## once `McpConnection.server_version` lands via `handshake_ack`, and
@@ -1549,7 +2047,7 @@ func _refresh_setup_status() -> void:
 		server_row.add_theme_constant_override("separation", 8)
 		var key_label := Label.new()
 		key_label.text = "Server"
-		key_label.add_theme_color_override("font_color", COLOR_MUTED)
+		Palette.tint(key_label, Palette.ROLE_MUTED)
 		key_label.custom_minimum_size = Vector2(60, 0)
 		server_row.add_child(key_label)
 		_setup_server_label = Label.new()
@@ -1557,16 +2055,16 @@ func _refresh_setup_status() -> void:
 		server_row.add_child(_setup_server_label)
 		_version_restart_btn = Button.new()
 		_version_restart_btn.text = "Restart"
-		_version_restart_btn.tooltip_text = "Kill the server on port %d and respawn with the plugin's bundled version" % ClientConfigurator.http_port()
+		_version_restart_btn.tooltip_text = _wrap_tooltip("Restart the server on port %d with this plugin's bundled version. Asks first before replacing an incompatible server." % ClientConfigurator.http_port())
 		_version_restart_btn.pressed.connect(_on_restart_stale_server)
 		_version_restart_btn.visible = false
 		server_row.add_child(_version_restart_btn)
 		_setup_container.add_child(server_row)
 		_refresh_server_version_label()
 	else:
-		_setup_container.add_child(_make_status_row("uv", "not found", Color.RED))
+		_setup_container.add_child(_make_status_row("uv", "not found", Palette.ROLE_ERROR))
 		var install_btn := Button.new()
-		install_btn.text = "How to install uv"
+		install_btn.text = "How to Install uv"
 		install_btn.tooltip_text = (
 			"Opens the official uv installation docs. Godot AI deliberately does "
 			+ "not run the installer for you — see _on_install_uv."
@@ -1577,17 +2075,18 @@ func _refresh_setup_status() -> void:
 
 func _install_mode_text() -> String:
 	if ClientConfigurator.is_dev_checkout():
-		return "Install: dev checkout — update via git pull"
-	return "Install: v%s" % ClientConfigurator.get_plugin_version()
+		return "Version: dev (git clone)"
+	return "Version: v%s" % ClientConfigurator.get_plugin_version()
 
 
 func _install_mode_tooltip() -> String:
 	if not ClientConfigurator.is_dev_checkout():
 		return "Plugin installed from a release ZIP, Asset Library, or source copy. Update button in this dock downloads the latest GitHub release."
 	var target := _resolve_plugin_symlink_target()
+	var how := "Runs from a git clone: update it with git pull, and press Reload Plugin after editing."
 	if target.is_empty():
-		return "Plugin source tree resolved via local .venv — press Reload Plugin after editing."
-	return "Plugin source: %s\nPress Reload Plugin after editing." % target
+		return how
+	return "Plugin source: %s\n%s" % [target, how]
 
 
 func _resolve_plugin_symlink_target() -> String:
@@ -1598,19 +2097,25 @@ func _resolve_plugin_symlink_target() -> String:
 	return resolved
 
 
+## The value shown beside the "uv" key: the version number alone. The probe
+## reports `uvx 0.13.7 (build date)`, which read as "uv  uvx 0.13.7"; the
+## full string stays in the row's tooltip.
 static func _compact_uv_version_text(uv_version: String) -> String:
 	var text := uv_version.strip_edges()
 	if text.ends_with(")"):
 		var metadata_start := text.rfind(" (")
 		if metadata_start >= 0:
-			return text.substr(0, metadata_start).strip_edges()
+			text = text.substr(0, metadata_start).strip_edges()
+	var words := text.split(" ", false)
+	if words.size() > 1 and words[-1].left(1).is_valid_int():
+		return words[-1]
 	return text
 
 
 func _make_status_row(
 	label_text: String,
 	value_text: String,
-	value_color: Color,
+	value_role: StringName,
 	tooltip_text: String = ""
 ) -> HBoxContainer:
 	var row := HBoxContainer.new()
@@ -1620,7 +2125,7 @@ func _make_status_row(
 
 	var label := Label.new()
 	label.text = label_text
-	label.add_theme_color_override("font_color", COLOR_MUTED)
+	Palette.tint(label, Palette.ROLE_MUTED)
 	label.custom_minimum_size.x = 60
 	if not tooltip_text.is_empty():
 		label.tooltip_text = tooltip_text
@@ -1628,7 +2133,7 @@ func _make_status_row(
 
 	var value := Label.new()
 	value.text = value_text
-	value.add_theme_color_override("font_color", value_color)
+	Palette.tint(value, value_role)
 	if not tooltip_text.is_empty():
 		value.tooltip_text = tooltip_text
 	row.add_child(value)
@@ -1709,8 +2214,8 @@ func _update_dev_section_buttons() -> void:
 	if _dev_primary_btn != null:
 		if _server_restart_in_progress:
 			_dev_primary_btn.disabled = true
-			_dev_primary_btn.text = "Restarting..."
-			_dev_primary_btn.tooltip_text = "Restarting the plugin-owned server..."
+			_dev_primary_btn.text = "Restarting…"
+			_dev_primary_btn.tooltip_text = "Restarting the plugin-owned server…"
 		elif not normal_start_released:
 			_dev_primary_btn.disabled = true
 			_dev_primary_btn.text = "Server Start Blocked"
@@ -1736,8 +2241,23 @@ func _client_refresh_state() -> int:
 	return int(_client_work_snapshot.get("refresh_state", ClientRefreshStateScript.IDLE))
 
 
+## "Connected" is this editor's link to its own server, not an AI client's.
+## Until a client is set up for this editor, say so instead of reading as done.
 func _connected_status_text() -> String:
+	if _no_client_set_up_here():
+		return "Server running — no AI client set up yet"
 	return "Server connected"
+
+
+func _no_client_set_up_here() -> bool:
+	return _client_status_refresh_has_completed() and not _any_client_configured_here()
+
+
+func _any_client_configured_here() -> bool:
+	for client_id in _client_rows:
+		if _client_rows[client_id].get("status", Client.Status.NOT_CONFIGURED) == Client.Status.CONFIGURED:
+			return true
+	return false
 
 
 static func _transport_status_text(snapshot: Dictionary) -> String:
@@ -1807,13 +2327,38 @@ func _on_configure_client(client_id: String) -> void:
 	_dispatch_client_action(client_id, "configure")
 
 
+static func _manual_setup(client_id: String) -> bool:
+	var client := ClientRegistry.get_by_id(client_id)
+	return client != null and not client.automatic_config_edits
+
+
 func _on_client_action_button_pressed(client_id: String, action: String) -> void:
 	if _is_self_update_in_progress():
 		return
 	if _client_work_snapshot.get("action_phases", {}).get(client_id, "") == "queued":
 		client_action_cancel_requested.emit(client_id)
 		return
+	if _manual_setup(client_id):
+		_show_manual_command_for(client_id)
+		return
+	if action == "configure":
+		_remember_moved_from(client_id)
 	_dispatch_client_action(client_id, action)
+
+
+## Where Configure is about to move this client from, when the last sweep saw
+## another program listening on its entry's port (possibly another editor):
+## the note afterwards says so and how to move it back.
+func _remember_moved_from(client_id: String) -> void:
+	var row: Dictionary = _client_rows.get(client_id, {})
+	var port := int(row.get("elsewhere_port", 0))
+	var hold: Dictionary = row.get("hold", {})
+	if port <= 0 and str(hold.get("reason", "")) == "elsewhere":
+		port = int(hold.get("port", 0))
+	if port > 0:
+		_moved_from[client_id] = {"port": port, "elsewhere": true}
+	else:
+		_moved_from.erase(client_id)
 
 
 ## Emit a value intent; plugin.gd routes it to the plugin-lifetime job owner.
@@ -1838,10 +2383,17 @@ func present_client_action_result(
 ) -> void:
 	_report_prewarm_outcome(client_id, prewarm)
 	_finalize_action_buttons(client_id)
-	if result.get("status") in ["cancelled", "skipped", "unchanged"]:
+	if result.get("status") in ["cancelled", "deferred", "skipped", "unchanged"]:
+		_moved_from.erase(client_id)
 		var row: Dictionary = _client_rows.get(client_id, {})
 		if not row.is_empty():
-			_apply_row_status(client_id, row.get("status", Client.Status.NOT_CONFIGURED), str(result.get("message", "")) if result.get("status") == "skipped" else "")
+			_apply_row_status(
+				client_id,
+				row.get("status", Client.Status.NOT_CONFIGURED),
+				str(result.get("message", "")) if result.get("status") == "skipped" else "",
+				null,
+				int(row.get("elsewhere_port", 0)),
+			)
 		_refresh_clients_summary()
 		return
 	var success_status := Client.Status.NOT_CONFIGURED if action == "remove" else Client.Status.CONFIGURED
@@ -1850,10 +2402,10 @@ func present_client_action_result(
 		## only action with an all-scope sweep to disclose. The manual panel
 		## that lists those removes is shown on the failure path below, which
 		## left the success path — where the sweep actually ran — silent.
-		var sweep_note := (
-			ClientConfigurator.configure_sweep_note(client_id) if action == "configure" else str(result.get("message", ""))
-		)
-		_apply_row_status(client_id, success_status, sweep_note)
+		_apply_row_status(client_id, success_status)
+		if action == "configure":
+			_show_row_note(client_id, configured_note(client_id, _moved_from.get(client_id, {})))
+			_moved_from.erase(client_id)
 		var row: Dictionary = _client_rows.get(client_id, {})
 		if not row.is_empty():
 			(row["manual_panel"] as VBoxContainer).visible = false
@@ -1862,6 +2414,49 @@ func present_client_action_result(
 		if action == "configure":
 			_show_manual_command_for(client_id)
 	_refresh_clients_summary()
+
+
+## What a successful Configure tells the user: that it worked and what to do
+## next. Claude Code can reconnect without a restart through its `/mcp`
+## command. The sweep sentence stays (#877): Configure runs a cleanup in
+## scopes the user did not pick, and this is the only place that says so
+## after a one-click Configure.
+static func configured_note(client_id: String, moved_from: Dictionary = {}) -> String:
+	var client_name := ClientConfigurator.client_display_name(client_id)
+	var restart := "Restart %s to connect." % client_name
+	if client_id == "claude_code":
+		restart = "Restart %s, or run /mcp, to connect." % client_name
+	var text := "Configured. " + restart
+	var old_port := int(moved_from.get("port", 0))
+	if old_port > 0:
+		text = "Now uses this editor (was port %d). %s" % [old_port, restart]
+		if bool(moved_from.get("elsewhere", false)):
+			text += " To move it back, click Use With This Editor in the other editor."
+	var sweep := ClientConfigurator.configure_sweep_note(client_id)
+	if not sweep.is_empty():
+		text += "\nConfigure also %s." % sweep
+	return text
+
+
+## Shows `text` under the row until the row's status changes, another action
+## starts on it, or the window is reopened. A refresh that confirms the same
+## status leaves it up, so the advice is not gone before it is read.
+func _show_row_note(client_id: String, text: String) -> void:
+	var row: Dictionary = _client_rows.get(client_id, {})
+	if row.is_empty():
+		return
+	var note: Label = row["note_label"]
+	note.text = text
+	note.visible = not text.is_empty()
+	row["note_status"] = row.get("status", Client.Status.NOT_CONFIGURED)
+
+
+func _clear_row_note(client_id: String) -> void:
+	var row: Dictionary = _client_rows.get(client_id, {})
+	if row.is_empty() or not row.has("note_label"):
+		return
+	(row["note_label"] as Label).visible = false
+	row.erase("note_status")
 
 
 func present_client_action_timeout(client_id: String, _action: String, detail: String) -> void:
@@ -1880,7 +2475,7 @@ func present_client_work_snapshot(snapshot: Dictionary) -> void:
 			_set_row_action_in_flight(id, String(names.get(id, "configure")))
 			if String(phases.get(id, "")) == "queued":
 				var button := "remove_btn" if String(names.get(id, "configure")) == "remove" else "configure_btn"
-				(_client_rows[id][button] as Button).text = "Cancel queued"
+				(_client_rows[id][button] as Button).text = "Cancel Queued"
 				(_client_rows[id][button] as Button).disabled = false
 			elif String(phases.get(id, "")) == "prewarm":
 				(_client_rows[id]["configure_btn"] as Button).text = "Installing…"
@@ -1935,13 +2530,14 @@ func _set_row_action_in_flight(client_id: String, action: String) -> void:
 		return
 	var configure_btn: Button = row["configure_btn"]
 	var remove_btn: Button = row["remove_btn"]
+	_clear_row_note(client_id)
 	configure_btn.disabled = true
 	remove_btn.disabled = true
 	if action == "remove":
 		remove_btn.text = "Removing…"
 	else:
 		configure_btn.text = "Configuring…"
-	(row["dot"] as ColorRect).color = COLOR_AMBER
+	(row["dot"] as StatusDot).state = StatusDot.State.PENDING
 
 
 ## Re-enable both buttons and reset their text back to canonical labels.
@@ -1955,6 +2551,8 @@ func _finalize_action_buttons(client_id: String) -> void:
 	var configure_btn := row["configure_btn"] as Button
 	configure_btn.disabled = false
 	match row.get("status", Client.Status.NOT_CONFIGURED):
+		Client.Status.CONFIGURED_MISMATCH when int(row.get("elsewhere_port", 0)) > 0:
+			configure_btn.text = "Use With This Editor"
 		Client.Status.CONFIGURED, Client.Status.CONFIGURED_MISMATCH:
 			configure_btn.text = "Reconfigure"
 		Client.Status.NOT_CONFIGURED:
@@ -1964,35 +2562,88 @@ func _finalize_action_buttons(client_id: String) -> void:
 	var remove_btn: Button = row["remove_btn"]
 	remove_btn.disabled = false
 	remove_btn.text = "Remove"
+	if _manual_setup(client_id):
+		configure_btn.text = "Show Setup"
+		remove_btn.visible = false
 
 
 func _on_refresh_clients_pressed() -> void:
+	_reserve_button_width(_clients_refresh_btn, [_REFRESH_TEXT, _REFRESHING_TEXT])
+	_refresh_feedback_until_msec = Time.get_ticks_msec() + _REFRESH_FEEDBACK_MIN_MSEC
+	_update_refresh_button()
 	## Explicit user action — also give a failed uv probe another chance
 	## (#739), mirroring how the same click already re-sweeps client CLIs.
 	_schedule_uv_reprobe()
 	_request_client_status_refresh(true)
 
 
-func _on_configure_all_clients() -> void:
-	## Per-row Configure already bypasses the RUNNING gate. INCOMPATIBLE
-	## skips health interpretation (#916), so Configure all must do the same
-	## even if a status sweep is still in flight — `_set_incompatible_server`
-	## does not reset `_refresh_state`.
-	if (
-		ClientRefreshStateScript.should_disable_client_actions(_client_refresh_state())
-		and not _server_blocks_client_health()
-	):
+## Refresh reads "Checking…" and is disabled while a client check is running,
+## and for a short minimum after a click so a fast check is still seen. A
+## check that timed out stops counting: its actions are re-enabled too.
+func _update_refresh_button(now_msec: int = -1) -> void:
+	if _clients_refresh_btn == null:
 		return
-	for client_id in _client_rows:
-		var status: Client.Status = _client_rows[client_id].get("status", Client.Status.NOT_CONFIGURED)
-		if status == Client.Status.CONFIGURED:
-			continue
-		_on_configure_client(String(client_id))
-	_refresh_clients_summary()
+	if now_msec < 0:
+		now_msec = Time.get_ticks_msec()
+	var busy := (
+		now_msec < _refresh_feedback_until_msec
+		or _client_refresh_state() == ClientRefreshStateScript.RUNNING
+	)
+	_clients_refresh_btn.disabled = busy
+	_clients_refresh_btn.text = _REFRESHING_TEXT if busy else _REFRESH_TEXT
+
+
+## Shows `text` on `button` for `duration_msec`, then puts `restore` back.
+## Driven from `_process` so it needs no timer node and works the same in a
+## detached test.
+func _flash_button(button: Button, text: String, restore: String, duration_msec: int) -> void:
+	_reserve_button_width(button, [text, restore])
+	button.text = text
+	_button_flashes[button] = {"until": Time.get_ticks_msec() + duration_msec, "restore": restore}
+
+
+func _expire_button_flashes(now_msec: int) -> void:
+	if _button_flashes.is_empty():
+		return
+	for button in _button_flashes.keys():
+		if not is_instance_valid(button):
+			_button_flashes.erase(button)
+		elif now_msec >= int(_button_flashes[button]["until"]):
+			(button as Button).text = str(_button_flashes[button]["restore"])
+			_button_flashes.erase(button)
+
+
+## Keeps a button from changing width, and its neighbours from shifting,
+## when its label swaps between `texts`. Needs the button's real theme, so
+## it is a no-op outside the tree.
+static func _reserve_button_width(button: Button, texts: Array) -> void:
+	if button == null or not button.is_inside_tree():
+		return
+	var font := button.get_theme_font("font")
+	var font_size := button.get_theme_font_size("font_size")
+	var widest := 0.0
+	for text in texts:
+		widest = maxf(widest, font.get_string_size(str(text), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x)
+	var padding := button.get_theme_stylebox("normal").get_minimum_size().x
+	button.custom_minimum_size.x = maxf(button.custom_minimum_size.x, ceilf(widest + padding))
+
+
+func _choose_client() -> void:
+	_on_open_clients_window()
+	_client_tabs.current_tab = 0
 
 
 func _on_open_clients_window() -> void:
 	if _clients_window == null:
+		return
+	if _clients_window.visible:
+		## Already open, likely behind the editor: bring it forward. Opening
+		## it again would reset its size and position and drop unsaved Tools
+		## and Settings edits.
+		if _clients_window.mode == Window.MODE_MINIMIZED:
+			_clients_window.mode = Window.MODE_WINDOWED
+		_clients_window.move_to_foreground()
+		_clients_window.grab_focus()
 		return
 	## Re-sweep before the user has time to act on stale dot colors. The request
 	## is async/stale-while-refreshing so the popup paints immediately with
@@ -2006,6 +2657,10 @@ func _on_open_clients_window() -> void:
 	_refresh_tools_ui_state()
 	if vision_routing != null:
 		vision_routing.refresh_ui()
+	if _settings_port_panel != null:
+		_settings_port_panel.show_current_ports()
+	for client_id in _client_rows:
+		_clear_row_note(client_id)
 	# popup_centered() with a minsize forces the window to that size and
 	# centers on the parent viewport. Setting .size on a hidden Window
 	# doesn't always take effect, so we force it at popup time here.
@@ -2015,7 +2670,6 @@ func _on_open_clients_window() -> void:
 func _settings_are_dirty() -> bool:
 	return (
 		_tools_pending_excluded != _tools_saved_excluded
-		or _telemetry_pending_enabled != _telemetry_saved_enabled
 		or _allow_hosts_is_dirty()
 	)
 
@@ -2053,7 +2707,7 @@ func _build_tools_tab(tabs: TabContainer) -> void:
 		+ "Core tools stay on. Changes require a server restart."
 	)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	intro.add_theme_color_override("font_color", COLOR_MUTED)
+	Palette.tint(intro, Palette.ROLE_MUTED)
 	intro.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tools_tab.add_child(intro)
 
@@ -2061,13 +2715,13 @@ func _build_tools_tab(tabs: TabContainer) -> void:
 	count_row.add_theme_constant_override("separation", 8)
 	var count_header := Label.new()
 	count_header.text = "Tools Enabled:"
-	count_header.add_theme_color_override("font_color", COLOR_MUTED)
+	Palette.tint(count_header, Palette.ROLE_MUTED)
 	count_row.add_child(count_header)
 	_tools_count_label = Label.new()
 	_tools_count_label.add_theme_font_size_override("font_size", 15)
 	count_row.add_child(_tools_count_label)
 	_tools_dirty_warning = Label.new()
-	_tools_dirty_warning.add_theme_color_override("font_color", COLOR_AMBER)
+	Palette.tint(_tools_dirty_warning, Palette.ROLE_WARNING)
 	_tools_dirty_warning.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_tools_dirty_warning.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_tools_dirty_warning.visible = false
@@ -2104,8 +2758,8 @@ func _build_tools_tab(tabs: TabContainer) -> void:
 	core_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	core_row.add_child(core_label)
 	var core_count := Label.new()
-	core_count.text = "%d tools" % (ToolCatalog.CORE_TOOLS.size() + ToolCatalog.ALWAYS_ON_TOOLS.size())
-	core_count.add_theme_color_override("font_color", COLOR_MUTED)
+	core_count.text = tool_count_text(ToolCatalog.CORE_TOOLS.size() + ToolCatalog.ALWAYS_ON_TOOLS.size())
+	Palette.tint(core_count, Palette.ROLE_MUTED)
 	core_row.add_child(core_count)
 	core_row.tooltip_text = "%s · always on: %s" % [
 		", ".join(ToolCatalog.CORE_TOOLS),
@@ -2130,13 +2784,13 @@ func _build_tools_tab(tabs: TabContainer) -> void:
 	custom_header.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	custom_header_row.add_child(custom_header)
 	_custom_tools_count_label = Label.new()
-	_custom_tools_count_label.add_theme_color_override("font_color", COLOR_MUTED)
+	Palette.tint(_custom_tools_count_label, Palette.ROLE_MUTED)
 	custom_header_row.add_child(_custom_tools_count_label)
 	grid.add_child(custom_header_row)
 	var custom_hint := Label.new()
 	custom_hint.text = "Applies immediately — disabled tools are hidden from agents and rejected if called."
 	custom_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	custom_hint.add_theme_color_override("font_color", COLOR_MUTED)
+	Palette.tint(custom_hint, Palette.ROLE_MUTED)
 	custom_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid.add_child(custom_hint)
 	_custom_tools_list = VBoxContainer.new()
@@ -2148,31 +2802,18 @@ func _build_tools_tab(tabs: TabContainer) -> void:
 
 	tools_tab.add_child(HSeparator.new())
 
-	var telemetry_row := HBoxContainer.new()
-	telemetry_row.add_theme_constant_override("separation", 8)
-	var telemetry_label := Label.new()
-	telemetry_label.text = "Telemetry"
-	telemetry_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	telemetry_row.add_child(telemetry_label)
-	_telemetry_toggle = CheckButton.new()
-	_telemetry_toggle.toggled.connect(_on_telemetry_toggled)
-	telemetry_row.add_child(_telemetry_toggle)
-	tools_tab.add_child(telemetry_row)
-
-	tools_tab.add_child(HSeparator.new())
-
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 8)
 
 	_tools_apply_btn = Button.new()
-	_tools_apply_btn.text = "Apply and Restart Server"
+	_tools_apply_btn.text = PortPickerPanelScript.APPLY_TEXT
 	_tools_apply_btn.tooltip_text = "Save the excluded list to Editor Settings and reload the plugin so the server respawns with --exclude-domains."
 	_tools_apply_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_tools_apply_btn.pressed.connect(_on_tools_apply)
 	footer.add_child(_tools_apply_btn)
 
 	_tools_reset_btn = Button.new()
-	_tools_reset_btn.text = "Reset to defaults"
+	_tools_reset_btn.text = "Reset to Defaults"
 	_tools_reset_btn.tooltip_text = "Re-enable every domain (no --exclude-domains flag). Still needs Apply."
 	_tools_reset_btn.pressed.connect(_on_tools_reset)
 	footer.add_child(_tools_reset_btn)
@@ -2181,9 +2822,9 @@ func _build_tools_tab(tabs: TabContainer) -> void:
 
 	_tools_close_confirm = ConfirmationDialog.new()
 	_tools_close_confirm.title = "Discard unapplied changes?"
-	## Generic wording: _settings_are_dirty() covers domain toggles, the
-	## telemetry switch, AND the Settings tab's allow-host field (#507) —
-	## the old "checked/unchecked domains" text misled non-domain edits.
+	## Generic wording: _settings_are_dirty() covers domain toggles AND the
+	## Settings tab's allow-host field (#507) — the old "checked/unchecked
+	## domains" text misled non-domain edits.
 	_tools_close_confirm.dialog_text = (
 		"You have unapplied changes in this window.\n"
 		+ "Close it and discard those changes?"
@@ -2194,6 +2835,8 @@ func _build_tools_tab(tabs: TabContainer) -> void:
 
 	_update_confirm = ConfirmationDialog.new()
 	_update_confirm.title = "Update Godot AI?"
+	## Not Title Case on purpose: script/local-self-update-smoke finds this
+	## dialog by this exact text in already-released plugin versions.
 	_update_confirm.ok_button_text = "Update plugin"
 	_update_confirm.cancel_button_text = "Later"
 	_update_confirm.confirmed.connect(_on_update_confirmed)
@@ -2238,7 +2881,7 @@ func _refresh_custom_tools_rows() -> void:
 	if specs.is_empty():
 		var empty := Label.new()
 		empty.text = "None registered. Addons add tools via McpToolRegistry — see docs/plugin-architecture.md."
-		empty.add_theme_color_override("font_color", COLOR_MUTED)
+		Palette.tint(empty, Palette.ROLE_MUTED)
 		empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		empty.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_custom_tools_list.add_child(empty)
@@ -2257,7 +2900,7 @@ func _build_custom_tool_row(registry: McpToolRegistry, spec: McpCustomToolSpec) 
 	row.add_child(name_label)
 	var source_label := Label.new()
 	source_label.text = spec.source if not spec.source.is_empty() else spec.source_path.get_base_dir().get_file()
-	source_label.add_theme_color_override("font_color", COLOR_MUTED)
+	Palette.tint(source_label, Palette.ROLE_MUTED)
 	row.add_child(source_label)
 	## Tooltip = the agent-facing description plus provenance, so the user
 	## can judge what they're enabling without leaving the dock.
@@ -2280,13 +2923,13 @@ func _build_tools_domain_row(parent: VBoxContainer, entry: Dictionary) -> void:
 	row.add_child(chk)
 
 	var name_label := Label.new()
-	name_label.text = String(entry["label"])
+	name_label.text = domain_display_name(String(entry["id"]))
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(name_label)
 
 	var count_label := Label.new()
-	count_label.text = "%d tools" % int(entry["count"])
-	count_label.add_theme_color_override("font_color", COLOR_MUTED)
+	count_label.text = tool_count_text(int(entry["count"]))
+	Palette.tint(count_label, Palette.ROLE_MUTED)
 	row.add_child(count_label)
 
 	## Hover tooltip = flat list of tool names in this domain. Lets the
@@ -2299,6 +2942,35 @@ func _build_tools_domain_row(parent: VBoxContainer, entry: Dictionary) -> void:
 
 	parent.add_child(row)
 	_tools_domain_checkboxes[String(entry["id"])] = chk
+
+
+## "1 tool", "4 tools": most domains hold exactly one, and every one of
+## those rows used to read "1 tools".
+static func tool_count_text(count: int) -> String:
+	return "1 tool" if count == 1 else "%d tools" % count
+
+
+## Words the plain capitalisation gets wrong: initialisms, and the names
+## Godot itself writes as one word.
+const _DOMAIN_NAME_OVERRIDES := {
+	"api": "API",
+	"csg": "CSG",
+	"ui": "UI",
+	"filesystem": "FileSystem",
+	"gridmap": "GridMap",
+	"tilemap": "TileMap",
+	"tileset": "TileSet",
+}
+
+
+## The catalog's ids ("input_map", "csg") are what `--exclude-domains` takes
+## and what the generated tool_catalog.gd carries as labels. A person reading
+## a settings list gets a name instead; the row's tooltip still lists the
+## tools by their real names.
+static func domain_display_name(domain_id: String) -> String:
+	if _DOMAIN_NAME_OVERRIDES.has(domain_id):
+		return _DOMAIN_NAME_OVERRIDES[domain_id]
+	return domain_id.capitalize()
 
 
 func _reset_tools_pending_from_setting() -> void:
@@ -2358,28 +3030,21 @@ func _refresh_tools_ui_state() -> void:
 	## signal that their selection still won't fit. 100 is the Antigravity
 	## limit; other clients may cap higher, so this is advisory only.
 	if enabled > 100:
-		_tools_count_label.add_theme_color_override("font_color", COLOR_AMBER)
+		Palette.tint(_tools_count_label, Palette.ROLE_WARNING)
 	else:
-		_tools_count_label.remove_theme_color_override("font_color")
+		Palette.clear_tint(_tools_count_label)
 
 
 func _on_tools_apply() -> void:
 	var canonical_excluded := ToolCatalog.canonical(_tools_pending_excluded)
 	_tools_saved_excluded = _tools_pending_excluded.duplicate()
-	_telemetry_saved_enabled = _telemetry_pending_enabled
 	_refresh_tools_ui_state()
-	settings_apply_requested.emit({
-		"excluded_domains": canonical_excluded,
-		"telemetry_enabled": _telemetry_pending_enabled,
-	}.duplicate(true), true)
+	settings_apply_requested.emit({"excluded_domains": canonical_excluded}, true)
 
 
 func _on_tools_reset() -> void:
-	## Resets only the tool-domain exclusions, not the telemetry toggle.
-	## Telemetry is a privacy preference users typically want to set once
-	## and have honored — flipping it back to "on" via a generic Reset
-	## button would be a surprising privacy regression. The button label
-	## is scoped to tools accordingly.
+	## Resets only the tool-domain exclusions; nothing else in the window
+	## is touched.
 	_tools_pending_excluded = PackedStringArray()
 	for id in _tools_domain_checkboxes:
 		var chk: CheckBox = _tools_domain_checkboxes[id]
@@ -2405,8 +3070,7 @@ func _on_tools_discard_confirmed() -> void:
 func _load_repair_setting() -> void:
 	if _repair_toggle == null:
 		return
-	var settings := EditorInterface.get_editor_settings()
-	_repair_toggle.set_pressed_no_signal(settings != null and settings.has_setting(ClientConfigurator.SETTING_AUTO_REPAIR) and bool(settings.get_setting(ClientConfigurator.SETTING_AUTO_REPAIR)))
+	_repair_toggle.set_pressed_no_signal(ClientConfigurator.auto_repair_enabled())
 
 
 func _build_settings_tab(tabs: TabContainer) -> void:
@@ -2435,14 +3099,56 @@ func _build_settings_tab(tabs: TabContainer) -> void:
 	settings_margin.add_child(settings_scroll)
 	tabs.add_child(settings_margin)
 
+	## The ports were reachable only from Editor Settings or from the error
+	## panel while a port was already taken.
+	settings_tab.add_child(_make_header("Server Ports"))
+	var ports_hint := Label.new()
+	ports_hint.text = (
+		"The ports this editor's Godot AI server uses. Changing them restarts the server."
+		+ " Configure your AI clients again afterwards so they use the new ports."
+	)
+	ports_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ports_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	Palette.tint(ports_hint, Palette.ROLE_MUTED)
+	settings_tab.add_child(ports_hint)
+	_settings_port_panel = PortPickerPanelScript.new()
+	_settings_port_panel.require_change = true
+	_settings_port_panel.setup()
+	_settings_port_panel.show_current_ports()
+	_settings_port_panel.port_apply_requested.connect(_on_port_apply_requested)
+	settings_tab.add_child(_settings_port_panel)
+	settings_tab.add_child(HSeparator.new())
+
 	_repair_toggle = CheckButton.new()
-	_repair_toggle.text = "Automatically repair client configuration"
-	_repair_toggle.tooltip_text = "Repair launch settings only for entries this project explicitly configured. Disabled, externally edited, or ambiguous entries require Configure."
+	_repair_toggle.text = REPAIR_SWITCH_TEXT
 	_load_repair_setting()
 	_repair_toggle.toggled.connect(func(enabled: bool) -> void:
 		settings_apply_requested.emit({"auto_reconfigure_clients": enabled}, false)
 	)
 	settings_tab.add_child(_repair_toggle)
+	var repair_hint := Label.new()
+	repair_hint.text = (
+		"Fixes clients you set up from this project when its ports or settings change."
+		+ " Never changes a client another open editor is using."
+	)
+	repair_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	repair_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	Palette.tint(repair_hint, Palette.ROLE_MUTED)
+	settings_tab.add_child(repair_hint)
+
+	## Same shape as the switch above (label on the button, flips on the
+	## right) so the two general preferences read as one group.
+	_telemetry_toggle = CheckButton.new()
+	_telemetry_toggle.text = "Telemetry"
+	_telemetry_toggle.toggled.connect(_on_telemetry_toggled)
+	settings_tab.add_child(_telemetry_toggle)
+	_telemetry_hint = Label.new()
+	_telemetry_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_telemetry_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	Palette.tint(_telemetry_hint, Palette.ROLE_MUTED)
+	settings_tab.add_child(_telemetry_hint)
+	_load_telemetry_setting()
+	settings_tab.add_child(HSeparator.new())
 
 	## Vision Routing is configuration, not status — it lives here rather
 	## than in the dock. Not dev-gated: it is the Settings tab's primary
@@ -2472,7 +3178,7 @@ func _build_settings_tab(tabs: TabContainer) -> void:
 		+ "connections from these ranges (--allow-host)."
 	)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	intro.add_theme_color_override("font_color", COLOR_MUTED)
+	Palette.tint(intro, Palette.ROLE_MUTED)
 	intro.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_allow_hosts_section.add_child(intro)
 
@@ -2487,7 +3193,7 @@ func _build_settings_tab(tabs: TabContainer) -> void:
 		+ "prefer an SSH tunnel or Tailscale instead of exposing the port."
 	)
 	warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	warning.add_theme_color_override("font_color", COLOR_AMBER)
+	Palette.tint(warning, Palette.ROLE_WARNING)
 	warning.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_allow_hosts_section.add_child(warning)
 
@@ -2499,13 +3205,13 @@ func _build_settings_tab(tabs: TabContainer) -> void:
 
 	_allow_hosts_hint = Label.new()
 	_allow_hosts_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_allow_hosts_hint.add_theme_color_override("font_color", Color.RED)
+	Palette.tint(_allow_hosts_hint, Palette.ROLE_ERROR)
 	_allow_hosts_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_allow_hosts_hint.visible = false
 	_allow_hosts_section.add_child(_allow_hosts_hint)
 
 	_allow_hosts_apply_btn = Button.new()
-	_allow_hosts_apply_btn.text = "Apply and Restart Server"
+	_allow_hosts_apply_btn.text = PortPickerPanelScript.APPLY_TEXT
 	_allow_hosts_apply_btn.tooltip_text = (
 		"Save the allowlist to Editor Settings and reload the plugin so the "
 		+ "server respawns with --allow-host. Clear the field and Apply to "
@@ -2580,32 +3286,58 @@ func _refresh_clients_summary() -> void:
 	if _clients_summary_label == null:
 		return
 	var configured := 0
+	var failed := 0
 	var mismatched_ids: Array[String] = []
+	var elsewhere: Array[String] = []
 	for client_id in _client_rows:
 		var status: Client.Status = _client_rows[client_id].get("status", Client.Status.NOT_CONFIGURED)
 		if status == Client.Status.CONFIGURED:
 			configured += 1
 		elif status == Client.Status.CONFIGURED_MISMATCH:
-			mismatched_ids.append(client_id)
-	var text := "%d / %d configured" % [configured, _client_rows.size()]
-	if mismatched_ids.size() > 0:
-		text += " (%d stale)" % mismatched_ids.size()
+			## An entry for another running editor is not this editor's
+			## problem. Leave its settings alone and keep it out of the banner.
+			var port := int(_client_rows[client_id].get("elsewhere_port", 0))
+			if port > 0:
+				elsewhere.append("%s (port %d)" % [ClientConfigurator.client_display_name(client_id), port])
+			elif not _manual_setup(client_id):
+				## Manual setups are opt-in on the client's own row. A
+				## mismatch there has no automatic fix to offer in the dock.
+				mismatched_ids.append(client_id)
+		elif status == Client.Status.ERROR:
+			failed += 1
 	var refresh_state := _client_refresh_state()
+	var text := clients_summary_text(configured, mismatched_ids.size() + failed)
+	## Until a status check finishes, an unset row still reads "not
+	## configured", so "None configured yet" would claim what nobody has
+	## checked. The check waits while another server blocks this one.
+	var unchecked := (
+		configured == 0 and mismatched_ids.is_empty() and elsewhere.is_empty() and failed == 0
+		and not _client_status_refresh_has_completed()
+	)
+	if unchecked:
+		text = "Not checked yet"
 	if ClientRefreshStateScript.should_show_checking_badge(refresh_state):
 		text += (
-			" (checking...)"
+			" · checking…"
 			if refresh_state != ClientRefreshStateScript.RUNNING_TIMED_OUT
-			else " (client probe still running)"
+			else " · check still running"
 		)
 	_clients_summary_label.text = text
-	if _client_configure_all_btn != null:
-		_client_configure_all_btn.disabled = (
-			ClientRefreshStateScript.should_disable_client_actions(refresh_state)
-			and not _server_blocks_client_health()
+	_clients_summary_label.tooltip_text = (
+		"Clients are checked once this editor's server is running.\n%d clients supported." % _client_rows.size()
+		if unchecked
+		else "%s\n%d clients supported." % [text, _client_rows.size()]
+	)
+	if not elsewhere.is_empty():
+		_clients_summary_label.mouse_filter = Control.MOUSE_FILTER_PASS
+		_clients_summary_label.tooltip_text += "\n" + _wrap_tooltip(
+			"Configured elsewhere: " + ", ".join(elsewhere)
 		)
-	if _client_empty_cta_btn != null:
-		_client_empty_cta_btn.visible = configured == 0 and _client_status_refresh_has_completed()
 	_refresh_drift_banner(mismatched_ids)
+	if _client_empty_cta_btn != null:
+		_client_empty_cta_btn.visible = (
+			configured == 0 and mismatched_ids.is_empty() and _client_status_refresh_has_completed()
+		)
 	_update_status()
 
 
@@ -2640,6 +3372,7 @@ func _on_copy_manual_command(client_id: String) -> void:
 	if row.is_empty():
 		return
 	DisplayServer.clipboard_set(row["manual_text"].text)
+	_flash_button(row["copy_btn"], _COPIED_TEXT, _COPY_TEXT, _COPIED_FLASH_MSEC)
 
 
 func _on_open_config_file(client_id: String) -> void:
@@ -2707,8 +3440,12 @@ func present_client_status_refresh_results(results: Dictionary) -> void:
 			String(client_id),
 			result.get("status", Client.Status.NOT_CONFIGURED),
 			_status_detail(result),
-			result.get("installed", false)
+			result.get("installed", false),
+			int(result.get("elsewhere_port", 0)),
 		)
+		if _client_rows.has(String(client_id)):
+			_client_rows[String(client_id)]["hold"] = result.get("hold", {})
+			_client_rows[String(client_id)]["other_version"] = str(result.get("other_version", ""))
 	_refresh_clients_summary()
 
 
@@ -2743,9 +3480,13 @@ func _refresh_drift_banner(mismatched_ids: Array[String]) -> void:
 	## site shouldn't make us repaint identical content.
 	mismatched_ids = mismatched_ids.duplicate()
 	mismatched_ids.sort()
-	if mismatched_ids == _last_mismatched_ids:
+	var row_versions: Array[String] = []
+	for id in mismatched_ids:
+		row_versions.append(str(_client_rows.get(id, {}).get("other_version", "")))
+	if mismatched_ids == _last_mismatched_ids and row_versions == _last_drift_versions:
 		return
 	_last_mismatched_ids = mismatched_ids
+	_last_drift_versions = row_versions
 	if mismatched_ids.is_empty():
 		_drift_banner.visible = false
 		return
@@ -2755,8 +3496,29 @@ func _refresh_drift_banner(mismatched_ids: Array[String]) -> void:
 	## Active server URL is already shown on the WS:/HTTP: line above the
 	## Clients section, so it doesn't need to repeat here. Lead with the
 	## client names — that's the only thing the user can act on.
-	var verb := "needs" if mismatched_ids.size() == 1 else "need"
-	_drift_label.text = "%s %s to be reconfigured." % [", ".join(names), verb]
+	var verb := "doesn't" if mismatched_ids.size() == 1 else "don't"
+	## A few names say which rows to look at; past that the list buries the
+	## message, so the label counts and the tooltip names them.
+	var subject := ", ".join(names) if names.size() <= 3 else "%d clients" % names.size()
+	_drift_label.text = "%s %s match this editor's server." % [subject, verb]
+	## Same server, older or newer pin: say so, so one click explains itself.
+	var versions := {}
+	for id in mismatched_ids:
+		versions[str(_client_rows.get(id, {}).get("other_version", ""))] = true
+	if not versions.has(""):
+		_drift_label.text = "%s %s set up by a different Godot AI version (%s)." % [
+			subject,
+			"was" if mismatched_ids.size() == 1 else "were",
+			", ".join(PackedStringArray(versions.keys().map(func(v: String) -> String: return "v" + v))),
+		]
+	_drift_label.tooltip_text = _wrap_tooltip(", ".join(names)) if names.size() > 3 else ""
+	_drift_label.mouse_filter = Control.MOUSE_FILTER_PASS
+	if _drift_btn != null:
+		_drift_btn.tooltip_text = _wrap_tooltip(
+			"Points these clients at this editor's server. A client on another machine, or one"
+			+ " whose port Godot AI couldn't check, is left for the button on its row."
+		)
+		_drift_btn.text = "Reconfigure" if mismatched_ids.size() == 1 else "Reconfigure %d Clients" % mismatched_ids.size()
 	_drift_banner.visible = true
 
 
@@ -2767,10 +3529,63 @@ func _on_reconfigure_mismatched() -> void:
 	## trailing `_refresh_all_client_statuses()` re-sweeps anyway, so any
 	## entries the user manually fixed between sweep and click get re-counted
 	## as CONFIGURED there.
+	## Clients another running editor uses are not in this list. A client
+	## the last sweep could not place (`hold`) is left for its row, and the
+	## user is told why, so the button never appears to do nothing.
+	var skipped := PackedStringArray()
 	for client_id in _last_mismatched_ids:
-		if _client_rows.has(client_id):
+		if not _client_rows.has(client_id):
+			continue
+		var hold: Dictionary = _client_rows[client_id].get("hold", {})
+		if hold.is_empty():
+			_moved_from.erase(client_id)
 			_on_configure_client(client_id)
+		else:
+			skipped.append(reconfigure_skip_reason(ClientConfigurator.client_display_name(client_id), hold))
 	_refresh_all_client_statuses()
+	if not skipped.is_empty():
+		_present_reconfigure_skip_notice("\n\n".join(skipped))
+
+
+static func reconfigure_skip_reason(client_name: String, hold: Dictionary) -> String:
+	var port := int(hold.get("port", 0))
+	match str(hold.get("reason", "")):
+		"unchecked":
+			return (
+				"%s wasn't changed: Godot AI couldn't check whether port %d is in use."
+				+ " To move it here anyway, use the button on its row."
+			) % [client_name, port]
+		"scopes":
+			return (
+				"%s wasn't changed: Configure would also remove its user-scope entry, which other projects may use."
+				+ " To move it here anyway, use the button on its row."
+			) % client_name
+		"elsewhere":
+			return (
+				"%s wasn't changed: it is set up for port %d, where another program is listening (possibly another Godot editor)."
+				+ " To move it here anyway, use the button on its row."
+			) % [client_name, port]
+		"remote":
+			return (
+				"%s wasn't changed: it uses a Godot AI server on another machine (%s:%d)."
+				+ " To move it here anyway, use the button on its row."
+			) % [client_name, str(hold.get("host", "")), port]
+	return (
+		"%s wasn't changed: Godot AI can't tell which server its entry uses."
+		+ " To replace it, use the button on its row."
+	) % client_name
+
+
+func _present_reconfigure_skip_notice(text: String) -> void:
+	if _reconfigure_skip_notice == null:
+		_reconfigure_skip_notice = AcceptDialog.new()
+		_reconfigure_skip_notice.title = "Reconfigure"
+		_reconfigure_skip_notice.dialog_autowrap = true
+		_reconfigure_skip_notice.min_size = Vector2i(Vector2(460, 0) * EditorInterface.get_editor_scale())
+		add_child(_reconfigure_skip_notice)
+	_reconfigure_skip_notice.dialog_text = text
+	if is_inside_tree():
+		_reconfigure_skip_notice.popup_centered()
 
 
 func _apply_row_status(
@@ -2778,20 +3593,31 @@ func _apply_row_status(
 	status: Client.Status,
 	error_msg: String = "",
 	installed_override: Variant = null,
+	elsewhere_port: int = 0,
 ) -> void:
 	var row: Dictionary = _client_rows.get(client_id, {})
 	if row.is_empty():
 		return
 	row["status"] = status
-	var dot: ColorRect = row["dot"]
+	row["elsewhere_port"] = elsewhere_port if status == Client.Status.CONFIGURED_MISMATCH else 0
+	if status != Client.Status.CONFIGURED_MISMATCH:
+		row.erase("hold")
+	if row.has("note_status") and row["note_status"] != status:
+		_clear_row_note(client_id)
+	var dot: StatusDot = row["dot"]
 	var configure_btn: Button = row["configure_btn"]
 	var remove_btn: Button = row["remove_btn"]
 	var name_label: Label = row["name_label"]
 	var base_name := ClientConfigurator.client_display_name(client_id)
+	configure_btn.tooltip_text = ""
 	_refresh_client_config_file_buttons(client_id)
+	## Only the elsewhere state explains itself on the dot; any other status
+	## must not keep that text.
+	dot.tooltip_text = ""
 	match status:
 		Client.Status.CONFIGURED:
-			dot.color = Color.GREEN
+			dot.state = StatusDot.State.OK
+			dot.tooltip_text = "Configured for this editor's server"
 			configure_btn.text = "Reconfigure"
 			remove_btn.visible = true
 			## `error_msg` doubles as a detail slot on the green path: a
@@ -2803,15 +3629,30 @@ func _apply_row_status(
 				"%s  (%s)" % [base_name, error_msg] if not error_msg.is_empty() else base_name
 			)
 		Client.Status.NOT_CONFIGURED:
-			dot.color = COLOR_MUTED
+			dot.state = StatusDot.State.NEUTRAL
+			dot.tooltip_text = "Not configured"
 			configure_btn.text = "Configure"
 			remove_btn.visible = false
 			var installed: bool = installed_override if installed_override != null else ClientConfigurator.is_installed(client_id)
 			name_label.text = base_name if installed else "%s  (not detected)" % base_name
+		Client.Status.CONFIGURED_MISMATCH when elsewhere_port > 0:
+			dot.state = StatusDot.State.NEUTRAL
+			## A listener on the port proves a program, not which one: possibly
+			## another Godot editor, so the button still says so.
+			dot.tooltip_text = (
+				"Set up for port %d, where another program is listening (possibly another Godot editor)" % elsewhere_port
+			)
+			configure_btn.text = "Use With This Editor"
+			remove_btn.visible = true
+			name_label.text = "%s — set up elsewhere" % base_name
+			configure_btn.tooltip_text = _wrap_tooltip(
+				"Switch %s to this editor. This changes where the app connects next time." % base_name
+			)
 		Client.Status.CONFIGURED_MISMATCH:
-			## Amber matches the dock-level drift banner so a glance at the
-			## row + the banner read as the same condition.
-			dot.color = COLOR_AMBER
+			## The warning color matches the dock-level drift banner so a
+			## glance at the row + the banner read as the same condition.
+			dot.state = StatusDot.State.WARNING
+			dot.tooltip_text = "Configured, but the entry doesn't match this editor's server"
 			configure_btn.text = "Reconfigure"
 			remove_btn.visible = true
 			## Drift is usually a stale URL, but a `{scope}` client can also be
@@ -2824,10 +3665,17 @@ func _apply_row_status(
 				else "%s  (URL out of date)" % base_name
 			)
 		_:
-			dot.color = Color.RED
+			dot.state = StatusDot.State.ERROR
+			dot.tooltip_text = "The last check or change failed"
 			configure_btn.text = "Retry"
 			remove_btn.visible = false
 			name_label.text = "%s — %s" % [base_name, error_msg] if not error_msg.is_empty() else base_name
+	if _manual_setup(client_id):
+		configure_btn.text = "Show Setup"
+		configure_btn.tooltip_text = "View the settings to copy into %s." % base_name
+		remove_btn.visible = false
+		if status == Client.Status.CONFIGURED_MISMATCH and elsewhere_port == 0 and error_msg.is_empty():
+			name_label.text = "%s (manual setup)" % base_name
 
 
 func _refresh_client_config_file_buttons(client_id: String) -> void:
@@ -2895,8 +3743,9 @@ static func update_confirm_text(version: String, current_version: String) -> Str
 
 func present_update_check(result: Dictionary) -> void:
 	_update_candidate_version = String(result.get("version", ""))
+	_set_update_details(0)
 	_update_label.text = String(result.get("label_text", ""))
-	_update_label.add_theme_color_override("font_color", _UPDATE_LABEL_COLOR)
+	Palette.tint(_update_label, Palette.ROLE_ACCENT)
 	_update_banner.visible = true
 	## A fresh candidate re-arms the action. The restarted editor after an
 	## update shows "Godot AI installed" with the button disabled; a newer release
@@ -2942,13 +3791,33 @@ func present_update_state(state: Dictionary) -> void:
 	if state.has("status_text"):
 		_set_update_status(String(state["status_text"]))
 	if state.has("label_text") and _update_label != null:
+		_preserved_clients = bool(state.get("preserved_clients", false))
+		_set_update_details(int(state.get("deferred_count", 0)))
 		_update_label.text = String(state["label_text"])
 	if state.has("banner_visible") and _update_banner != null:
 		_update_banner.visible = bool(state["banner_visible"])
 	if state.has("label_text") and _update_label != null:
 		## Installation is distinct from server/client readiness. Instructions
 		## can still name failed migrations or clients that must reconnect.
-		_update_label.add_theme_color_override("font_color", _UPDATE_LABEL_COLOR)
+		Palette.tint(_update_label, Palette.ROLE_ACCENT)
+
+
+func _set_update_details(count: int) -> void:
+	if _update_details_btn == null:
+		return
+	_deferred_count = count
+	_update_details_btn.visible = count > 0
+	if count == 0:
+		_update_details_btn.set_pressed_no_signal(false)
+	_toggle_update_details(_update_details_btn.button_pressed)
+
+
+func _toggle_update_details(expanded: bool) -> void:
+	_update_label.visible = expanded or _deferred_count == 0
+	var noun := "client" if _deferred_count == 1 else "clients"
+	_update_details_btn.text = "%s %d skipped %s" % ["Hide" if expanded else "Show", _deferred_count, noun]
+	if _preserved_clients:
+		_update_details_btn.text = "Hide Details" if expanded else "Update Details"
 
 
 func _set_update_status(text: String) -> void:

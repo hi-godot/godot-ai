@@ -16,6 +16,7 @@ const ClientRegistry := preload("res://addons/godot_ai/clients/_registry.gd")
 const JsonStrategy := preload("res://addons/godot_ai/clients/_json_strategy.gd")
 const TomlStrategy := preload("res://addons/godot_ai/clients/_toml_strategy.gd")
 const DshStrategy := preload("res://addons/godot_ai/clients/_dsh_strategy.gd")
+const PortResolver := preload("res://addons/godot_ai/utils/port_resolver.gd")
 const CliStrategy := preload("res://addons/godot_ai/clients/_cli_strategy.gd")
 const RefreshState := preload("res://addons/godot_ai/utils/mcp_client_refresh_state.gd")
 const MutationLock := preload("res://addons/godot_ai/utils/client_mutation_lock.gd")
@@ -165,6 +166,10 @@ func _queue_repairs(results: Dictionary) -> void:
 		if key.is_empty() or _repair_attempts.has(key) or result.get("status") != Client.Status.CONFIGURED_MISMATCH:
 			continue
 		if _repair_keys_in_flight.has(client_id):
+			continue
+		## Another program is serving its port, or the sweep could not place
+		## its server: moving it is the user's call, from its row.
+		if result.has("elsewhere_port") or result.has("hold"):
 			continue
 		_repair_attempts[key] = true
 		_repair_keys_in_flight[client_id] = {"key": key, "generation": _repair_generation}
@@ -322,6 +327,7 @@ func begin_post_update_repin(
 	if context.is_empty():
 		return {"ok": false, "error": "Post-update launch context is unavailable."}
 	context["previous_dependency_policy"] = previous_dependency_policy.duplicate(true)
+	context["temporary_ports"] = not ClientConfigurator.session_ports.is_empty()
 	_set_post_update_cancelled(false)
 	_post_update_generation += 1
 	_post_update_thread = Thread.new()
@@ -407,7 +413,7 @@ func _run_post_update_repin(
 			if not bool(details.get("owned", false)):
 				foreign_ids.append(client_id)
 				continue
-		elif not ClientConfigurator.entry_drift_is_version_pin_only(
+		elif bool(context.get("temporary_ports", false)) or not ClientConfigurator.entry_drift_is_version_pin_only(
 			client_id, from_version, context
 		):
 			## #890's write restriction stands: an entry that is not provably
@@ -417,7 +423,11 @@ func _run_post_update_repin(
 			## the dock's Configure, and startup continues.
 			deferred.append({
 				"id": client_id,
-				"reason": "its godot-ai entry differs from what Configure wrote before the update",
+				"reason": (
+					"this editor is using temporary ports" if bool(context.get("temporary_ports", false))
+					else "its godot-ai entry differs from what Configure wrote before the update"
+				),
+				"preserved": bool(context.get("temporary_ports", false)),
 			})
 			continue
 		var configured := ClientConfigurator.configure(client_id, server_url, context, false)
@@ -726,6 +736,11 @@ func _finish_repair_attempt(client_id: String, action: String, result: Dictionar
 	var attempt: Dictionary = _repair_keys_in_flight.get(client_id, {})
 	var key := str(attempt.get("key", ""))
 	_repair_keys_in_flight.erase(client_id)
+	## A repair that found its old port in use wrote nothing: a later sweep may
+	## try again once that port is free.
+	if not key.is_empty() and result.get("status") == "deferred":
+		_repair_attempts.erase(key)
+		return false
 	if (
 		not key.is_empty() and result.get("status") == "cancelled"
 		and result.get("mutation_started", true) == false
@@ -942,6 +957,8 @@ func _run_status_refresh(
 	generation: int,
 ) -> Dictionary:
 	var results: Dictionary = {}
+	var endpoints: Dictionary = {}
+	var pins: Dictionary = {}
 	var resolved_launch := ClientConfigurator.resolve_attach_launch(context)
 	for probe in probes:
 		var client_id := String(probe.get("id", ""))
@@ -962,7 +979,97 @@ func _run_status_refresh(
 			"repair_attempt_key": ClientConfigurator.repair_attempt_key(client_id, context, resolved_launch),
 			"repair_generation": int(context.get("repair_generation", -1)),
 		}
+		_note_endpoint(results, endpoints, client_id, details)
+		if details.has("launch_values"):
+			pins[client_id] = ClientConfigurator.pinned_version_from_launch(details["launch_values"])
+	_mark_other_endpoints(
+		results,
+		endpoints,
+		int(context.get("http_port", ClientConfigurator.http_port())),
+		pins,
+		ClientConfigurator._pypi_pin_version(str(context.get("plugin_version", ""))),
+	)
 	return {"results": results, "generation": generation}
+
+
+## Records which server a row's entry names, for `_mark_other_endpoints`. A
+## stale row that names none (such as an OpenCode entry that matches while an
+## old one remains in another tier) cannot be placed, since Configure may
+## remove an entry another editor uses: it is held (`unknown`).
+static func _note_endpoint(
+	results: Dictionary, endpoints: Dictionary, client_id: String, details: Dictionary
+) -> void:
+	var row: Dictionary = results[client_id]
+	var stale := int(row.get("status", -1)) == Client.Status.CONFIGURED_MISMATCH
+	if details.has("launch_values"):
+		endpoints[client_id] = ClientConfigurator.entry_endpoint(details["launch_values"])
+	elif stale:
+		row["hold"] = {"reason": "unknown"}
+	if stale and ClientConfigurator.cleanup_reaches_unread_scopes(client_id):
+		row["hold"] = {"reason": "scopes"}
+
+
+## A stale entry that names another local port with a listener on it is most
+## likely right for another open editor. `elsewhere_port` tells the dock to
+## show it as in use there rather than as drift. The status stays
+## CONFIGURED_MISMATCH, which the post-update repin reads.
+##
+## `hold` marks the other stale entries the sweep cannot place safely: a port
+## the listener check could not answer (`unchecked`), a server on another
+## machine (`remote`), or an endpoint Godot AI does not write (`unknown`).
+## A `{scope}` client at a non-default scope is held (`scopes`) before this
+## runs: Configure would also remove its user-scope entry, which the status
+## read cannot see. A later reason here replaces that hold; both are holds.
+## A row the probe already explains (`error_msg`, such as a CLI entry in
+## another scope) keeps its own words: if another program serves its port,
+## it is held (`elsewhere`) rather than shown as in use there.
+## Auto-repair and the drift banner's Reconfigure leave both kinds alone;
+## the row's own button still moves them. One listener check per sweep, on
+## the status worker.
+##
+## A stale entry that already names our port but pins another Godot AI
+## version (`pins`, against `our_pin`) gets `other_version`, so the drift
+## banner can say why it is stale.
+static func _mark_other_endpoints(
+	results: Dictionary, endpoints: Dictionary, our_port: int, pins: Dictionary = {}, our_pin: String = ""
+) -> void:
+	var local_ports := {}
+	for client_id in endpoints:
+		var row: Dictionary = results[client_id]
+		if int(row.get("status", -1)) != Client.Status.CONFIGURED_MISMATCH:
+			continue
+		var endpoint: Dictionary = endpoints[client_id]
+		var port := int(endpoint.get("port", 0))
+		if not bool(endpoint.get("known", false)):
+			row["hold"] = {"reason": "unknown"}
+		elif not str(endpoint.get("host", "")).is_empty():
+			row["hold"] = {"reason": "remote", "host": str(endpoint["host"]), "port": port}
+		elif port != our_port:
+			local_ports[client_id] = port
+		else:
+			var version := other_version(str(pins.get(client_id, "")), our_pin)
+			if not version.is_empty():
+				row["other_version"] = version
+	if local_ports.is_empty():
+		return
+	var occupancy := PortResolver.ports_occupancy(local_ports.values())
+	for client_id in local_ports:
+		var port := int(local_ports[client_id])
+		match int(occupancy.get(port, PortResolver.PortOccupancy.UNKNOWN)):
+			PortResolver.PortOccupancy.OCCUPIED:
+				var row: Dictionary = results[client_id]
+				if str(row.get("error_msg", "")).is_empty():
+					row["elsewhere_port"] = port
+				else:
+					row["hold"] = {"reason": "elsewhere", "port": port}
+			PortResolver.PortOccupancy.UNKNOWN:
+				(results[client_id] as Dictionary)["hold"] = {"reason": "unchecked", "port": port}
+
+
+## `pin` when it names a Godot AI version other than `our_pin`; "" when
+## either is unknown (a dev checkout pins nothing) or they match.
+static func other_version(pin: String, our_pin: String) -> String:
+	return pin if not pin.is_empty() and not our_pin.is_empty() and pin != our_pin else ""
 
 
 func _poll_refresh() -> void:

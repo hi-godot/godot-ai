@@ -148,7 +148,7 @@ def test_nightly_diagnostics_are_credential_free_and_not_a_release_gate() -> Non
     # release tooling, and nothing that release promotion reads.
     for forbidden in ("secrets.", "environment:", "release_promotion", "release_support sign"):
         assert forbidden not in raw
-    assert "chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6" in raw
+    assert "chickensoft-games/setup-godot@669df51f7f4c210f0b1d58fde5dd0a1b0f031c63" in raw
     assert "--measure-baseline" in raw
     assert "script.qualification_resources" in raw
     for name, job in workflow["jobs"].items():
@@ -214,7 +214,7 @@ def test_cutoff_qualification_has_pinned_uv_and_retains_build_resolution():
             step for step in job["steps"] if step.get("uses", "").startswith("astral-sh/setup-uv@")
         ]
         assert len(setup) == 1
-        assert setup[0]["uses"] == "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d"
+        assert setup[0]["uses"] == "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951"
         assert setup[0]["with"]["version"] == "0.13.5"
         assert "python-version" not in setup[0]["with"]
     uploads = [

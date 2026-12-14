@@ -223,7 +223,7 @@ _CORE_VERB_LINES: tuple[str, ...] = (
     "  editor_state                      — readiness, version, current scene\n",
     "  scene_get_hierarchy               — paginated scene tree walk\n",
     "  node_get_properties               — full property snapshot\n",
-    "  session_activate                  — pin commands to one editor\n",
+    "  session_activate                  — change the shared default editor\n",
 )
 
 ## Non-core named verbs, grouped into display lines: (separator, ((verb,
@@ -304,7 +304,8 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
         "audio",
         "  audio_manage     player_create, player_set_stream, player_set_playback,\n"
         "                   play, stop, list, bus_list/add/remove/set,\n"
-        "                   bus_effect_add/set/remove, bus_layout_save\n",
+        "                   bus_effect_add/set/remove, bus_layout_save,\n"
+        "                   interactive_create, interactive_get, interactive_switch\n",
     ),
     (
         "particle",
@@ -326,8 +327,9 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
         "game",
         "  game_manage      get_scene_tree, get_node_info, get_ui_elements,\n"
         "                   input_key, type_text, input_mouse, input_gamepad,\n"
-        "                   input_action, input_state, profiler_start,\n"
-        "                   profiler_stop, profiler_get\n",
+        "                   input_action, input_state, input_sequence, debug_status,\n"
+        "                   next_frame, suspend, resume, profiler_start,\n"
+        "                   profiler_stop, profiler_get, profiler_status\n",
     ),
     ("autoload", "  autoload_manage  list, add, remove\n"),
     (
@@ -338,9 +340,13 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
     (
         "theme",
         "  theme_manage     create, set_color, set_constant, set_font_size,\n"
-        "                   set_stylebox_flat, apply\n",
+        "                   set_stylebox_flat, set_stylebox_texture, stylebox_override,\n"
+        "                   set_font, set_icon, apply\n",
     ),
-    ("ui", "  ui_manage        set_anchor_preset, set_text, build_layout, draw_recipe\n"),
+    (
+        "ui",
+        "  ui_manage        set_anchor_preset, set_text, set_richtext, build_layout, draw_recipe\n",
+    ),
     (
         "resource",
         "  resource_manage  search, load, inspect, assign, get_info, create, set_properties,\n"
@@ -394,8 +400,9 @@ _INSTRUCTIONS_FOOTER = (
     "readResource('godot-ai', 'godot://scene/current'). Never prefix the "
     "second argument with 'godot-ai/' and do not invent legacy names such as "
     "get_editor_state or get_current_scene.\n\n"
-    "Always connect to an editor session first (session_activate or "
-    'session_manage(op="list")). Write operations require session readiness; '
+    "List editors first with "
+    'session_manage(op="list"). Pass session_id at the top level of each tool call '
+    "to target a specific editor. Write operations require session readiness; "
     "check editor_state if a call is rejected as 'not writable'. After driving a "
     "running game, check logs_read(source='editor' or 'game', include_details=true) "
     "before declaring a feature verified."
@@ -427,7 +434,7 @@ def build_instructions(exclude: set[str]) -> str:
     parts = [
         _INSTRUCTIONS_PREAMBLE,
         f"Tool surface — {verb_count} named verbs + per-domain `<domain>_manage` rollups:\n\n",
-        "Core named verbs (always loaded — common reads + high-traffic writes):\n",
+        "Named tools (first four loaded up front, others marked for deferred loading):\n",
         *verb_lines,
         "\n",
         "Domain rollups (one tool per domain; pass `op=` + a `params` dict):\n",
@@ -456,7 +463,7 @@ def build_instructions(exclude: set[str]) -> str:
 
 
 def _startup_record_data(
-    client: GodotClient, ws_port: int, lifespan_start_ms: float
+    client: GodotClient, ws_port: int, lifespan_start_ms: float, http_port: int | None = None
 ) -> dict[str, Any]:
     """Build the STARTUP telemetry payload (#761 follow-up).
 
@@ -467,19 +474,25 @@ def _startup_record_data(
     client's value is the behavior the process actually runs with — a
     fresh env read could disagree with it.
     """
-    return {
+    data: dict[str, Any] = {
         "server_version": _SERVER_VERSION,
         "ws_port": ws_port,
         "lifespan_start_ms": lifespan_start_ms,
         "diagnostic_hints_suppressed": client.default_hint_policy == "discard",
     }
+    ## The HTTP port is the one 4.6 moved for new installs (8642), and the one
+    ## a foreign process can hold. Omitted when this process does not serve
+    ## HTTP on a known port.
+    if http_port is not None:
+        data["http_port"] = http_port
+    return data
 
 
 ACCEPT_FAILED_MESSAGE = "Accept failed on a socket"
 
 ## Consecutive failed polls required before the listener probe requests a
 ## shutdown; one slow poll under load must not kill a healthy server.
-PROBE_FAILURE_THRESHOLD = 3  # threshold rationale: docs/server-lifecycle.md listener probe
+PROBE_FAILURE_THRESHOLD = 3  # See docs/plugin-architecture.md#server-lifecycle
 
 
 def _uvicorn_shutting_down() -> Callable[[], bool]:
@@ -660,11 +673,22 @@ async def watch_http_listener(
             guarded = True
 
 
+def _status_project(registry: SessionRegistry | None) -> dict[str, str]:
+    """Name a single connected project for local conflict UI, never its path."""
+    sessions = registry.list_all() if registry is not None else []
+    if len(sessions) != 1 or not sessions[0].project_path.rstrip("/\\"):
+        return {}
+    name = sessions[0].name
+    if not name.isprintable() or len(name) > 80 or "/" in name or "\\" in name:
+        return {}
+    return {"editor_project": name}
+
+
 def create_server(
     ws_port: int = 9500,
     *,
     capabilities: LaunchCapabilities,
-    http_port: int = 8000,
+    http_port: int = 8642,
     exclude_domains: Iterable[str] | None = None,
     owner_pid: int | None = None,
     allow_host_networks: Sequence[IPNetwork] | None = None,
@@ -674,10 +698,12 @@ def create_server(
     logging.basicConfig(level=logging.INFO, format="%(name)s | %(message)s")
     capabilities = validate_launch_capabilities(capabilities.http, capabilities.websocket)
     leases = LeaseRegistry(SERVER_INSTANCE_ID)
+    active_registry: SessionRegistry | None = None
 
     # Capture ws_port in the lifespan closure
     @asynccontextmanager
     async def _lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
+        nonlocal active_registry
         leases.clear()
         registry = SessionRegistry()
         ## Construct BEFORE GodotWebSocketServer — its __init__ resolves the
@@ -844,7 +870,10 @@ def create_server(
                 record_telemetry(
                     RecordType.STARTUP,
                     _startup_record_data(
-                        client, ws_port, (time.perf_counter() - start_clk) * 1000.0
+                        client,
+                        ws_port,
+                        (time.perf_counter() - start_clk) * 1000.0,
+                        http_port,
                     ),
                 )
                 record_milestone(MilestoneType.FIRST_STARTUP)
@@ -858,6 +887,7 @@ def create_server(
         try:
             if exit_on_listener_loss:
                 restore_loop_handler = exit_on_dead_listener(loop, request_listener_exit)
+            active_registry = registry
             yield AppContext(
                 registry=registry,
                 ws_server=ws_server,
@@ -865,6 +895,7 @@ def create_server(
                 leases=leases,
             )
         finally:
+            active_registry = None
             lifespan_exiting = True
             startup_handle.cancel()
             if reaper_task is not None:
@@ -1008,6 +1039,7 @@ def create_server(
                 ## authorize killing or replacing a process.
                 "instance_id": SERVER_INSTANCE_ID,
                 "owner_type": owner_type_from_env(),
+                **_status_project(active_registry),
                 "attach_protocol_version": ATTACH_PROTOCOL_VERSION,
                 "tool_catalog_hash": catalog_digest,
                 ## #824: how many attach bridges currently hold this instance

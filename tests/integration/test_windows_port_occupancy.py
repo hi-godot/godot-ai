@@ -242,10 +242,11 @@ def test_windows_listener_feedback_regressions(tmp_path: Path) -> None:
     lifecycle = addon / "utils/server_lifecycle.gd"
     source = lifecycle.read_text(encoding="utf-8")
     start = source.index("func _read_capability(")
-    end = source.index("static func probe_live_server_status(", start)
+    # Stop at the end of this method so the fixture keeps neighboring peer probes.
+    end = source.index("\n\n", start)
     source = (
         source[:start]
-        + 'func _read_capability(_port: int) -> Dictionary:\n\treturn {"http": "test-token"}\n\n\n'
+        + 'func _read_capability(_port: int) -> Dictionary:\n\treturn {"http": "test-token"}\n'
         + source[end:]
     )
     lifecycle.write_text(source, encoding="utf-8")
@@ -283,7 +284,7 @@ def test_windows_listener_feedback_regressions(tmp_path: Path) -> None:
     assert result["restart_status"]["episode_reason"] == "port_occupancy_unknown", result
     assert result["restart_status"]["recovery_pending"] is True, result
     assert result["pending_preserved"] is True, result
-    assert result["dock_heading"] == "Windows port discovery unavailable; re-probing...", result
+    assert result["dock_heading"] == "Windows port discovery unavailable; re-probing…", result
     assert "Windows could not query listening ports" in result["dock_body"], result
     assert "occupied by another process" not in result["dock_body"], result
     assert result["upgrade_queries"] == 2, result

@@ -441,8 +441,9 @@ def run_update(
     engine = runtime.engine.verify_executable(Path(executable), godot_version)
     executable = engine["path"]
     actual_version = runtime._validate_godot_version(str(executable), godot_version)
+    http_port = runtime._http_port(previous["version"])
     support.require(
-        runtime._free_port(runtime.HTTP_PORT) and runtime._free_port(runtime.WS_PORT),
+        runtime._free_port(http_port) and runtime._free_port(runtime.WS_PORT),
         "predecessor qualification ports are busy",
     )
     with tempfile.TemporaryDirectory(
@@ -651,7 +652,7 @@ def run_update(
                     "update did not download exact canonical triple",
                 )
             runtime._wait_for_ports_free(
-                runtime.HTTP_PORT, runtime.WS_PORT, timeout=runtime.EDITOR_EXIT_TIMEOUT_SECONDS
+                http_port, runtime.WS_PORT, timeout=runtime.EDITOR_EXIT_TIMEOUT_SECONDS
             )
             capability_dir = runtime._capability_directory(environment)
             runtime._wait_for_capability_release(capability_dir)

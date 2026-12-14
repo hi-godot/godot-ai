@@ -2,7 +2,7 @@
 # Smoke-test the editor_quit tool in CI.
 # Calls editor_quit, then verifies the Godot session disconnects.
 #
-# Expects: Python server reachable at $MCP_SERVER_URL (default :8000, set in
+# Expects: Python server reachable at $MCP_SERVER_URL (default :8642, set in
 # _ci_env.sh), Godot editor with plugin connected.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -67,7 +67,7 @@ fi
 echo "Verifying Godot session..."
 SESSIONS=$(mcp_call session_manage '{"op":"list"}')
 if ! TARGET_GODOT_SESSION=$(ci_select_godot_session \
-  "$SESSIONS" "$REPO_ROOT/test_project" "${GODOT_AI_SESSION_ID:-}"); then
+  "$SESSIONS" "$REPO_ROOT/tests/godot" "${GODOT_AI_SESSION_ID:-}"); then
   exit 1
 fi
 echo "Godot session selected: $TARGET_GODOT_SESSION"

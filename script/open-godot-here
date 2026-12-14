@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Open Godot on the test_project belonging to the *current* working tree
+# Open Godot on the tests/godot project belonging to the *current* working tree
 # (main checkout or worktree). Avoids the gotcha where editing a worktree's
-# plugin doesn't show up because Godot is still running on main's test_project.
+# plugin doesn't show up because Godot is still running on main's tests/godot project.
 #
 # Usage: script/open-godot-here
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TEST_PROJECT="$REPO_ROOT/test_project"
+TEST_PROJECT="$REPO_ROOT/tests/godot"
 
 GODOT_BIN="${GODOT_BIN:-/Applications/Godot_mono.app/Contents/MacOS/Godot}"
 

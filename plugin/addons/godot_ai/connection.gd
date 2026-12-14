@@ -973,7 +973,7 @@ const _SERVICE_REJECT_LOG_EVERY := 100
 ## blocked, so `_process` cannot poll; without this the server keepalive
 ## (`DEFAULT_KEEPALIVE_PING_INTERVAL_SECONDS` / `_PING_TIMEOUT_SECONDS` in
 ## `transport/websocket.py` — 20s interval, 60s pong deadline since #958)
-## closes the session mid-run. See docs/test-run-transport-starvation-plan.md.
+## closes the session mid-run. See docs/testing.md#long-runs-and-the-abort-ceiling.
 ##
 ## Contract — do NOT extend this method to dispatch:
 ## - `WebSocketPeer.poll()` has no heartbeat-only mode; it also buffers

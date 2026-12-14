@@ -32,6 +32,20 @@ var _inspection_budget := 100000
 var refusal_reason := "The independent activation handoff was refused."
 
 
+## Copy only values that belong to the existing installer's swap record.
+## Static so the copy can be checked without running an activation.
+static func copy_record(record: Dictionary) -> Dictionary:
+	var copied := {}
+	for key: String in ["from_version", "to_version", "manifest_sha256", "expected_tree_sha256", "editor_nonce", "replace_owned_mismatches"]:
+		copied[key] = record[key]
+	# Optional: the instance id of the server this editor owned before the
+	# update ("" when it owned none), so the reloaded plugin replaces only
+	# that exact server.
+	if record.get("owned_server_instance_id") is String:
+		copied["owned_server_instance_id"] = record["owned_server_instance_id"]
+	return copied
+
+
 func start(package: Dictionary) -> bool:
 	if _phase != Phase.IDLE:
 		refusal_reason = "The activation runner has already started."
@@ -56,10 +70,7 @@ func start(package: Dictionary) -> bool:
 	if not record.get("replace_owned_mismatches") is bool:
 		refusal_reason = "The update record requires a boolean replace_owned_mismatches field."
 		return false
-	# Copy only values that belong to the existing installer's swap record.
-	_package = {"stage_root": STAGE_ROOT, "record": {}}
-	for key: String in ["from_version", "to_version", "manifest_sha256", "expected_tree_sha256", "editor_nonce", "replace_owned_mismatches"]:
-		_package.record[key] = record[key]
+	_package = {"stage_root": STAGE_ROOT, "record": copy_record(record)}
 	_installer = ResourceLoader.load(INSTALLER_PATH, "", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as Script
 	_verifier = ResourceLoader.load(VERIFIER_PATH, "", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as Script
 	if _installer == null or _verifier == null:

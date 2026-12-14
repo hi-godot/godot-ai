@@ -17,7 +17,7 @@ keeps working.
 
 Two data sources, in preference order. Exact per-star history rebuilds the
 whole curve and is used whenever the stargazers endpoint is reachable. When it
-refuses (as it has since 2026-07-24 — see docs/star-history.md), the run keeps
+refuses (as it has since 2026-07-24 — see docs/images/README.md#star-history), the run keeps
 the history banked in `--series` and extends it with the repo's
 `stargazers_count`, which needs only `metadata=read`. A run that can reach
 neither fails rather than drawing an invented curve.
@@ -189,7 +189,7 @@ def fetch_star_count(repo: str, token: str, token_source: str) -> int:
     Deliberately a different endpoint from fetch_star_dates: /repos/{repo}
     answers on `metadata=read` alone, and kept working through the 2026-07-24
     outage that made the stargazers list demand `contents=write` (see
-    docs/star-history.md). It gives a total but no history, which is why the
+    docs/images/README.md#star-history). It gives a total but no history, which is why the
     series file exists.
     """
     url = f"{API_ROOT}/repos/{repo}"

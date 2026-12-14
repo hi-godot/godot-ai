@@ -77,3 +77,12 @@ def test_startup_record_keeps_existing_fields(monkeypatch) -> None:
         "lifespan_start_ms": 7.25,
         "diagnostic_hints_suppressed": False,
     }
+
+
+def test_startup_record_carries_the_http_port_when_given(monkeypatch) -> None:
+    client = _client(monkeypatch)
+
+    data = _startup_record_data(client, ws_port=9500, lifespan_start_ms=1.0, http_port=8642)
+
+    assert data["http_port"] == 8642
+    assert data["ws_port"] == 9500

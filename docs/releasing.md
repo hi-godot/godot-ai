@@ -48,13 +48,9 @@ those exact bytes:
   minus the bundled README, so testing B's install would only repeat A's
   evidence.
 - **Runtime rows** — the same three operating systems × Godot 4.7.0 × Python
-  3.11, plus one Linux row at Godot 4.7.2, the newest supported engine: one
-  real-editor exact A -> B hot update through the private HTTPS
-  origin and the retained package index, with the engine executable checked
-  against its reviewed pin. The row launches the editor with explicit headless
-  display and audio drivers rather than `--headless`, because Godot forwards
-  only the explicit options when the update restarts the editor, and it waits
-  for that restarted editor to report the case's result.
+  3.11, plus one Linux row at Godot 4.7.2, a second pinned build. The runtime case exercises
+  an exact A → B hot update through the private HTTPS origin and retained
+  package index. It checks the engine executable against its reviewed pin.
 
 `complete-qualification` requires every one of those rows to be present,
 passed, and bound to the same candidate pair; the runtime row's required case
@@ -63,9 +59,9 @@ set is exactly `exact-a-to-b-hot-update`, and that case runs with a real
 attached through the whole update: the driver clicks Update only once the
 bridge has listed the session A serves, and the case passes only once the
 same bridge process has listed the session B serves (the row's
-`attached_bridge` evidence). The full contract is in the
-[verification plan](architecture-simplification-verification-plan.md); the
-[PR #949 follow-up](v4-release-review-followup.md) records the development
+`attached_bridge` evidence). For historical context, see the original
+[verification plan](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/architecture-simplification-verification-plan.md); the
+[PR #949 follow-up](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/v4-release-review-followup.md) records the development
 evidence behind it.
 
 `release-qualification.yml` separates credential-free packaging from protected
@@ -143,6 +139,8 @@ SPKI fingerprint, and the size and SHA-256 of every release asset (all six),
 distribution (wheel and sdist), and verifier file, plus the public PyPI and
 GitHub URLs that were re-downloaded and compared.
 
+### Partial publication recovery
+
 Existing public version data is a recovery case, not an automatic success:
 PyPI's existing files must match approved metadata **and downloaded bytes**.
 Only missing files are uploaded; `skip-existing` is disabled. Before any PyPI
@@ -188,14 +186,14 @@ the embedded public key; it is not release qualification.
 
 ### Release notes, the changelog, and Discord
 
-`CHANGELOG.md` at the repository root is the human-facing changelog. Add the
+[`CHANGELOG.md`](CHANGELOG.md) in `docs/` is the human-facing changelog. Add the
 release's entry (version, date, what changed for users, known issues) to
 candidate A, the reviewed `main` commit, before dispatching qualification: the
 published release body links to that file at candidate A's commit, so an entry
 added afterward is invisible from the release page until the next release. The
 body the promotion writes is `release_notes()` in
 `script/release_promotion.py`: the version-pinned migration guide, the pinned
-`CHANGELOG.md`, then GitHub's generated "What's Changed" list from the
+`docs/CHANGELOG.md`, then GitHub's generated "What's Changed" list from the
 `previous_version` tag to candidate A's commit. If GitHub cannot generate the
 list, the body carries the two links alone and the operator edits the notes by
 hand; notes are mutable and are not a trust anchor, so this is never a reason
@@ -207,7 +205,11 @@ A successful promotion run starts `discord-changelog.yml` through its
 the release name, URL, and notes to the Discord `#changelog` channel through
 the `DISCORD_CHANGELOG_WEBHOOK` repository secret, silently (no push
 notifications). It fails red when the post fails so a broken webhook is
-noticed. A failed or cancelled promotion published nothing and is skipped.
+noticed. A failed or cancelled run skips this announcement. **Check PyPI and GitHub
+separately before retrying.** PyPI publishes first. A later failure can leave
+packages public even if GitHub publication or receipt verification failed.
+Compare downloaded bytes against the approved qualification and follow
+[partial publication recovery](#partial-publication-recovery).
 
 The workflow also listens for GitHub's `release: published` event, but the
 promotion publishes the draft with the workflow token, and GitHub never starts
@@ -249,7 +251,7 @@ the protected copy passed a fresh signing check before the repository fallback
 was removed. The temporary token secret and transfer code have been removed.
 The operator must also revoke the temporary token at its issuer; deleting an
 Actions secret does not revoke the credential. See the
-[setup checkpoint](v4-pr-head-checkpoint.md#signing-and-attestation-setup--owner-approved-boundary)
+[setup checkpoint](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/v4-pr-head-checkpoint.md#signing-and-attestation-setup--owner-approved-boundary)
 for run links and the revocation status. No bootstrap operation approves a release.
 
 ### Trust roots and the retired attestation channel
@@ -308,7 +310,8 @@ canonical file hash. Both ZIPs are deterministic.
 ## Build, sign, and verify candidate bytes
 
 `script/v4-release` is the source-of-truth CLI. Package unsigned deterministic
-bytes first:
+bytes first. These examples use 4.0.0 for illustration. Substitute the approved
+version, tag, paths and commit throughout.
 
 ```bash
 python3 script/v4-release package \
@@ -363,18 +366,11 @@ documentation are not their own trust anchor.
 
 ## The update path
 
-Every v4 update — the dock's **Update** click and the final-v3 crossing through
-the signed capsule alike — is the one flow specified in
-[self-update.md](self-update.md): download the canonical triple, verify the
-manifest signature, release identity, archive hash and complete inventory,
-stage the tree under `res://addons/.godot_ai_update/stage/`, wait for the
-dispatcher to drain, take the editor lock, rename the live tree to
-`backup/<old version>/` and the stage into place, write the marker, persist
-the enabled entry, restart the editor, and re-hash the live tree in the new
-process. There is no separate update process; `uvx` runs the server, not the
-plugin. The capsule differs only in who starts it: v3's own signed-sidecar
-runner extracts the bridge, and the bridge runs the same installer on the
-embedded triple ([v4-migration.md](v4-migration.md)).
+The [current updater](self-update.md) and the [final v3 capsule](v4-migration.md)
+verify, stage, swap and verify again in the same editor. Check the editor PID,
+scene, selection, undo history and authenticated bridge after activation. An
+untouched older updater such as 4.0.4 can restart on its first update.
+Interrupted-install recovery may also require a restart.
 
 `script/v4-release install` performs the same verify, stage, swap sequence
 from outside a running editor. It exists for release qualification and for
@@ -408,13 +404,13 @@ project, a `.gdignore`d and `.gitignore`d directory beside the live tree:
 
 - `pending.json` — the marker: from and to versions, the manifest SHA-256, the
   expected tree hash, the backup path, the editor nonce, and after the
-  post-restart check a `status`;
+  live-tree check a `status`;
 - `backup/<old version>/` — the complete previous add-on tree;
 - `stage/addons/godot_ai/` — the verified candidate before the swap;
-- `quarantine/` — a live tree that failed the post-restart check;
+- `quarantine/` — a live tree that failed the live-tree check;
 - `lock.json` — the updating editor's PID and process fingerprint.
 
-Nothing under it is deleted automatically on a failure path. After the restart
+Nothing under it is deleted automatically on a failure path. After verification
 the marker's `status` is one of:
 
 - **`success`** — the live tree hashed equal to the signed inventory. The
@@ -459,17 +455,85 @@ Any change to release identity or layout, `utils/release_verifier.gd`,
 enabled-entry persistence, plugin disable/enable, or client repinning must
 pass:
 
-- `test_project/tests/test_update_installer.gd` via `test_run` — the verifier
+- `tests/godot/tests/test_update_installer.gd` via `test_run` — the verifier
   and installer as pure functions with an injected fixture key pair — and the
   Python verifier/installer unit tests behind `script/v4-release`;
-- the three real-editor scenarios in
-  `tests/integration/test_self_update_upgrade_paths.py`, run with `GODOT_BIN`
-  set: a signed v4-to-v4 update restarts into a working server, a final-v3
-  install crosses the capsule, and a tampered live tree after a swap is rolled
-  back.
+- the [real-editor upgrade suite](../tests/integration/test_self_update_upgrade_paths.py)
+  with `GODOT_BIN` set. Cover current activation, the v3 capsule, legacy
+  restart and tamper recovery. See [verification](verification.md) for manual checks.
 
-CI runs the three scenarios on Linux on every pull request and on all three
-desktop OSes nightly; the release pipeline's A-to-B row runs the first one on
-the exact signed candidate on every OS before publication. Historical pre-v4
-behavior remains recorded in
-[pre-v4-updater-one-time-evidence.md](verification/pre-v4-updater-one-time-evidence.md).
+Use [qualification](../.github/workflows/release-qualification.yml) and
+[public validation](../.github/workflows/release-validation.yml) for the exact
+candidate. Keep the [one-time pre-v4 evidence](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/verification/pre-v4-updater-one-time-evidence.md)
+separate from recurring checks.
+
+## Package trust boundaries
+
+The Asset Store is a fresh-install channel. The old Asset Library listing
+serves the legacy line. For an existing install, click **Update** in the
+dock. For an AI client, copy **Run this manually** from its row to keep the
+version, Python selection and dependency cutoff flags in sync with the editor.
+See [client configuration](client-configuration.md).
+
+`script/v4-release` loads the sibling verifier from the reviewed source tree.
+Compare its identity and the signed inventory with the publication receipt.
+Release notes are mutable. The signing key, GitHub account and protected
+approval environments form the release trust boundary.
+
+The Python server has a separate trust boundary. The [uv resolution policy](../plugin/addons/godot_ai/utils/uv_resolution_policy.gd)
+constrains package sources, interpreter selection and publication dates.
+The [runtime version check](../src/godot_ai/runtime_dependencies.py) runs before
+FastMCP loads. Later public installs still depend on PyPI, TLS, the local uv
+executable and its cache. They do not compare every resolved distribution’s
+bytes with the retained qualification inventory.
+
+The private qualification index requires `GODOT_AI_QUALIFICATION_PYTHON_INDEX=1`
+and explicit index settings in the launching environment. Keep the switch
+and credentials out of client commands, logs and project files.
+
+The v4 SPKI fingerprint compiled into both standalone and in-plugin verification
+is:
+
+```text
+84ebbd811f3a12c09ff4e236bbbbb9310fc23e03fcfc3717ba546747d0d21072
+```
+
+The standalone verifier rejects duplicate JSON keys, non-canonical manifests,
+unexpected identity fields, unsafe or colliding paths, links, size violations,
+invalid signatures and tree mismatches. It also enforces ZIP timestamps and
+compression method. The plugin verifies the signed archive hash and file
+contents without separately checking those ZIP attributes.
+
+## Reviewing engine pins
+
+[godot-builds-v1.json](verification/godot-builds-v1.json) pins six executables.
+Runtime qualification requires four of them — 4.7.0 on Linux, macOS and
+Windows, plus 4.7.2 on Linux. Review pin changes with the release inputs.
+
+The archives were downloaded on September 3, 2026 from the official
+[4.7-stable release](https://github.com/godotengine/godot-builds/releases/tag/4.7-stable)
+and [4.7.2-stable release](https://github.com/godotengine/godot-builds/releases/tag/4.7.2-stable).
+Each archive's SHA-256 matched its GitHub release-asset `digest` before its
+listed executable entry was hashed. Linux and Windows are x86_64; macOS uses
+the official universal binary (the required runner architecture is arm64).
+The Windows pin is the full engine, not the small `_console.exe` launcher.
+
+To reproduce a pin, download the named archive from the corresponding release,
+compare `shasum -a 256 ARCHIVE.zip` with the published asset digest, then obtain
+the listed entry's size with `unzip -l ARCHIVE.zip` and hash its exact bytes:
+
+```sh
+unzip -p ARCHIVE.zip EXECUTABLE_ENTRY | shasum -a 256
+```
+
+The qualification workflow's pinned setup action installs the engine and
+exports `GODOT`. The runtime harness resolves that path and verifies its exact
+size and SHA-256 before executing it. The setup action/cache is not trusted to
+choose the expected digest. Aggregate evidence validation checks the retained
+identity against this same checked-in manifest.
+
+`archive_sha256` in a runtime case identifies the source of the reviewed pin;
+it is not a claim that the runtime job downloaded or retained the archive.
+This gate authenticates the main executable only, not the complete app bundle,
+system libraries, runner image, or runner integrity. It does not replace the
+exact-candidate runtime checks and human approvals. Storm baselines are diagnostic.

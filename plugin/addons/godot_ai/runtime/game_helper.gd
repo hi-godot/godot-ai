@@ -382,7 +382,7 @@ func _capture_and_reply(
 		_reply_error(request_id, "Root viewport has no texture (headless?)")
 		return
 
-	var image := texture.get_image()
+	var image := ScreenshotEncode.read_viewport_texture(texture)
 	if image == null or image.is_empty():
 		_reply_error(request_id, "Captured an empty image from game viewport")
 		return

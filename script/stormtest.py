@@ -11,8 +11,8 @@ and error hot-spots per tool.
 Each worker is its own MCP connection. Legacy runs follow the active session;
 locked runs prove an explicit endpoint/project/editor identity, and the
 multi-editor profile session-pins every scheduled operation. Writes are
-namespaced per-worker (`<root>/wN/...`). Disk artifacts land under
-res://_stormtest/ in each target project.
+namespaced per-worker (`<root>/wN/...`). Scratch files land under
+res://_stormtest/. Exploratory runs can also change project.godot.
 
 Reads dominate the op mix (like real traffic); writes exercise most domains.
 Locked input-map coverage is read-only so project.godot remains unchanged.
@@ -20,7 +20,7 @@ A full JSON snapshot is flushed to stormtest_report.json every few seconds so
 a crash or kill still leaves analyzable data (latency p50/p95/p99/max + per-op
 error codes).
 
-Run against a running editor whose MCP server is on :8000 (use `python` with
+Run against a running editor whose MCP server is on :8642 (use `python` with
 the venv active, or the venv interpreter directly — same on every OS):
 
     python script/stormtest.py
@@ -34,14 +34,14 @@ Knobs (all env-overridable):
     SS_RELOAD_MODE        concurrent | isolated          (default concurrent)
     SS_ISOLATED_ITERS     reloads in isolated mode       (default 10)
     SS_RECONNECT_TIMEOUT  seconds to wait for the server to return (default 30)
-    SS_URL       target MCP endpoint  (default http://127.0.0.1:8000/mcp)
+    SS_URL       target MCP endpoint  (default http://127.0.0.1:8642/mcp)
 
 Locked runs use --profile, --seed, --target, --qualification-project, and
 optionally --trace-out or --replay-trace. See
 docs/verification/storm-profiles-v1.json.
 
     Default ≈ 1000 calls.  Brutal: SS_WORKERS=12 SS_WAVES=30 (≈ 9000 calls).
-    Reads-only smoke: SS_RELOAD=0.
+    SS_RELOAD=0 skips reloads. It still writes files and can change project.godot.
     Windows-friendly reload survival check: SS_RELOAD_MODE=isolated.
 """
 
@@ -236,7 +236,7 @@ except StormConfigError as error:
     CONFIG_ERROR = str(error)
 
 
-URL = os.environ.get("SS_URL", "http://127.0.0.1:8000/mcp")
+URL = os.environ.get("SS_URL", "http://127.0.0.1:8642/mcp")
 try:
     if ARGS.target:
         TARGETS = parse_target_specs(ARGS.target)

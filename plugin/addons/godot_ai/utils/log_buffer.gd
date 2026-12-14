@@ -24,6 +24,11 @@ var _lines: Array[String] = []
 ## cursor would freeze and the consumer would stop seeing new entries.
 var _total_logged: int = 0
 var enabled := true
+## Detail lines are the bracketed ones (`[event]`, `[debug]`, `[send]`,
+## `[busy]`, `[defer]`, ...). The plugin follows Developer mode here, so a
+## normal user's Output panel shows only lifecycle lines ("plugin loaded",
+## "started server", connection state) (#626). The ring records them all.
+var detail_echo := true
 
 
 ## `echo=false` records the line into the ring (so the dock's log panel shows
@@ -32,12 +37,17 @@ var enabled := true
 ## every install (#626) — filesystem scans toggle readiness on each import.
 func log(msg: String, echo: bool = true) -> void:
 	var line := "MCP | %s" % msg
-	if enabled and console_echo and echo:
+	if echoes(msg, echo):
 		print(line)
 	_lines.append(line)
 	if _lines.size() > MAX_LINES:
 		_lines = _lines.slice(-MAX_LINES)
 	_total_logged += 1
+
+
+## Whether `log(msg, echo)` prints to the Godot console.
+func echoes(msg: String, echo: bool = true) -> bool:
+	return enabled and console_echo and echo and (detail_echo or not msg.begins_with("["))
 
 
 func get_recent(count: int = 50) -> Array[String]:

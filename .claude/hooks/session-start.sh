@@ -9,10 +9,7 @@
 #   - venv:    test -x .venv/bin/pytest
 #   - godot:   command -v godot
 #   - editor:  pgrep -f 'godot.*--editor' >/dev/null
-#   - server:  curl -sf -o /dev/null http://127.0.0.1:8000/mcp -X POST \
-#                -H 'Content-Type: application/json' \
-#                -H 'Accept: application/json, text/event-stream' \
-#                -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"check","version":"1"}}}'
+#   - editor identity and authentication: see docs/verification.md
 echo '{"async": true, "asyncTimeout": 300000}'
 
 set -euo pipefail
@@ -30,7 +27,7 @@ export GODOT_AI_DISABLE_TELEMETRY=true
 
 # Keep in step with ci.yml (godot-version: "4.7.0" — the chickensoft action
 # wants 3-part semver; the Godot release tag/asset uses the 2-part form) and
-# test_project/project.godot (config/features "4.7"). See #672.
+# tests/godot/project.godot (config/features "4.7"). See #672.
 GODOT_VERSION="4.7"
 GODOT_CACHE="$HOME/.cache/godot-ai"
 # Version-keyed binary path: bumping GODOT_VERSION invalidates the cache, so
@@ -75,25 +72,23 @@ mkdir -p "$HOME/.local/bin"
 ln -sf "$GODOT_BIN" "$HOME/.local/bin/godot"
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$CLAUDE_ENV_FILE"
 
-echo "[godot-ai session-start] importing test_project assets..."
-"$GODOT_BIN" --headless --path test_project --import \
-  > /tmp/godot-import.log 2>&1 || \
-  echo "[godot-ai session-start] WARN: godot --import returned non-zero (see /tmp/godot-import.log)"
-
-# Skip starting the editor if a session is already running on :8000.
-if curl -sf -o /dev/null -X POST \
-    -H "Content-Type: application/json" \
-    -H "Accept: application/json, text/event-stream" \
-    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"hook","version":"1.0"}}}' \
-    http://127.0.0.1:8000/mcp; then
-  echo "[godot-ai session-start] MCP server already running on :8000"
-else
-  echo "[godot-ai session-start] launching headless Godot editor (plugin auto-spawns MCP server on :8000)..."
+source script/_ci_env.sh
+# Refuse an unauthenticated listener or ambiguous target before importing files.
+project=tests/godot
+status=$(.venv/bin/python -m script.web_editor_status "$project")
+if [ "$status" = connected ]; then
+  echo "[godot-ai session-start] $project already connected"
+elif [ "$status" = launch ]; then
+  echo "[godot-ai session-start] importing $project assets..."
+  "$GODOT_BIN" --headless --path "$project" --import \
+    > /tmp/godot-import.log 2>&1 || \
+    echo "[godot-ai session-start] WARN: godot --import returned non-zero (see /tmp/godot-import.log)"
+  echo "[godot-ai session-start] launching headless Godot editor..."
   # GODOT_AI_ALLOW_HEADLESS=1 is required: without it the plugin disables
   # itself in --headless launches (plugin.gd::_mcp_disabled_for_headless)
   # and the promised MCP server never spawns. A web session driving MCP
   # tools is exactly the intentional-headless case AGENTS.md carves out.
-  nohup env GODOT_AI_ALLOW_HEADLESS=1 "$GODOT_BIN" --headless --path test_project --editor \
+  nohup env GODOT_AI_ALLOW_HEADLESS=1 "$GODOT_BIN" --headless --path "$project" --editor \
     > /tmp/godot-editor.log 2>&1 &
   disown
 fi

@@ -6,12 +6,14 @@ Godot AI bridges Claude Code, Codex, Antigravity, DeepSeek Harness, and other MC
 
 ## Quick Start
 
-1. For a fresh install, verify and extract the signed v4 exact-tree archive;
-   for v3 migration, follow `docs/v4-migration.md` in the repository
-2. Enable the plugin: **Project > Project Settings > Plugins > Godot AI**
-3. Pick your MCP client in the **Godot AI** dock and press **Configure**
+Already installed? Click **Update** in the Godot AI dock.
+See the [v3 migration guide](https://github.com/hi-godot/godot-ai/blob/main/docs/v4-migration.md)
+if you are moving from v3.
 
-The plugin auto-starts the MCP server and connects over WebSocket. No manual configuration required.
+1. Install Godot AI from the **Asset Store** tab.
+2. Enable **Project → Project Settings → Plugins → Godot AI**.
+3. Open **Godot AI → Clients & Tools** and choose your app. Click
+   **Configure** or follow its manual setup instructions.
 
 ## Requirements
 

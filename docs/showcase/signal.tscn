@@ -1,0 +1,18 @@
+[gd_scene format=3 uid="uid://cunosg2gh8bcl"]
+
+[ext_resource type="Script" uid="uid://6ispkn12bdav" path="res://signal.gd" id="1_nbpgf"]
+[ext_resource type="Script" uid="uid://0nolrs24h4h5" path="res://skyline.gd" id="2_1yodm"]
+[ext_resource type="Script" uid="uid://btxq4557c4k6r" path="res://transit.gd" id="3_vctjp"]
+[ext_resource type="Script" uid="uid://3mucekd4gsip" path="res://interface.gd" id="4_1yodm"]
+
+[node name="Signal" type="Node2D" unique_id=1543068531]
+script = ExtResource("1_nbpgf")
+
+[node name="Skyline" type="Node2D" parent="." unique_id=621743201]
+script = ExtResource("2_1yodm")
+
+[node name="Transit" type="Node2D" parent="." unique_id=157561089]
+script = ExtResource("3_vctjp")
+
+[node name="Interface" type="Node2D" parent="." unique_id=1694545301]
+script = ExtResource("4_1yodm")

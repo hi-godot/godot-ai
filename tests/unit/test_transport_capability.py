@@ -940,7 +940,7 @@ def test_flatpak_filesystem_grants_are_read_from_the_context_group_only(
 def test_flatpak_shares_config_home_with_the_home_or_the_whole_xdg_config(
     monkeypatch, tmp_path, filesystems, expected
 ) -> None:
-    # Mirrors test_project/tests/test_transport_capability.gd: the plugin reads
+    # Mirrors tests/godot/tests/test_transport_capability.gd: the plugin reads
     # where this publishes.
     _flatpak_info(monkeypatch, tmp_path, filesystems)
 

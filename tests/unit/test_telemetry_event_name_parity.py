@@ -18,7 +18,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from godot_ai.transport.websocket import _PLUGIN_EVENT_NAMES, TELEMETRY_OPT_OUT_EVENT
+from godot_ai.transport.websocket import (
+    _PLUGIN_EVENT_NAMES,
+    _SERVER_START_BLOCKED_STATES,
+    TELEMETRY_OPT_OUT_EVENT,
+)
 
 TELEMETRY_GD = (
     Path(__file__).resolve().parents[2]
@@ -98,3 +102,30 @@ def test_opt_out_event_is_not_in_the_recorded_event_allowlist() -> None:
     set equality above and turn a privacy signal into a telemetry event."""
     assert TELEMETRY_OPT_OUT_EVENT not in _PLUGIN_EVENT_NAMES
     assert TELEMETRY_OPT_OUT_EVENT not in _parse_gdscript_allowlist()
+
+
+_BLOCKED_STATES_BLOCK_RE = re.compile(
+    r"const\s+SERVER_START_BLOCKED_STATES\s*:=\s*\[(?P<body>.*?)\]", re.DOTALL
+)
+SERVER_STATE_GD = TELEMETRY_GD.parent / "utils" / "mcp_server_state.gd"
+
+
+def _parse_blocked_states() -> frozenset[str]:
+    match = _BLOCKED_STATES_BLOCK_RE.search(TELEMETRY_GD.read_text(encoding="utf-8"))
+    assert match is not None, "Could not find SERVER_START_BLOCKED_STATES in telemetry.gd"
+    names = frozenset(_NAME_RE.findall(match.group("body")))
+    assert names, "Parsed an empty SERVER_START_BLOCKED_STATES block — regex drift?"
+    return names
+
+
+def test_server_start_blocked_states_match() -> None:
+    """Both sides replace an unknown state with "other", so one-sided drift
+    would silently fold a real state into that bucket."""
+    assert _parse_blocked_states() == _SERVER_START_BLOCKED_STATES
+
+
+def test_server_start_blocked_states_are_real_server_states() -> None:
+    """Every reported state is a name `McpServerState.name_of` can return."""
+    state_names = set(re.findall(r':\s*"([a-z_]+)",', SERVER_STATE_GD.read_text(encoding="utf-8")))
+    assert state_names, "Parsed no state names from mcp_server_state.gd"
+    assert _SERVER_START_BLOCKED_STATES <= state_names

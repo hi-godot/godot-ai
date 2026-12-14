@@ -2,13 +2,13 @@
 extends McpTestSuite
 
 ## Transport-starvation regression fixture — NOT part of the normal corpus.
-## Lives in script/fixtures/ and is copied into test_project/tests/ only by
+## Lives in script/fixtures/ and is copied into tests/godot/tests/ only by
 ## script/ci-slow-suite-smoke, which removes it again on exit.
 ##
 ## Each test blocks the editor main thread for ~BLOCK_MS; the whole suite
 ## runs ~50 s — well past the websockets heartbeat window (~20-40 s) that
 ## used to kill the editor session mid-run (see
-## docs/test-run-transport-starvation-plan.md). The blocks sit BETWEEN
+## docs/testing.md#long-runs-and-the-abort-ceiling). The blocks sit BETWEEN
 ## runner checkpoints, so cooperative transport servicing gets a chance to
 ## answer pings 25 times across the run; on pre-fix plugins the suite
 ## reliably reproduces the 1011 keepalive disconnect instead.
