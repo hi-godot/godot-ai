@@ -162,7 +162,7 @@ Or in cmd: `mklink /J tests\godot\addons\godot_ai ..\..\plugin\addons\godot_ai`.
 
 - Server start/adopt/teardown, discovery tiers, `editor_reload_plugin`: [docs/server-lifecycle.md](docs/server-lifecycle.md)
 - Cutting a release: [docs/releasing.md](docs/releasing.md). The release
-  candidate's source commit carries the release's `CHANGELOG.md` entry; the
+  candidate's source commit carries the release's `docs/CHANGELOG.md` entry; the
   published notes link to that file at that commit.
 - Self-update, migration capsule, or release verification changes:
   [docs/self-update.md](docs/self-update.md). **Any change touching update

@@ -315,7 +315,7 @@ func test_bake_does_not_step_before_the_dispatcher_registers() -> void:
 	assert_has_key(deferred, "_deferred")
 	assert_eq(int(deferred.get("_deferred_timeout_ms", 0)), 30000)
 	assert_eq(
-		connection.pending_checks, 0,
+		connection.dispatcher.pending_checks, 0,
 		"bake must not run a pending check before the dispatcher registers the request"
 	)
 	assert_true(NavigationHandler._active_bakes.is_empty(),
@@ -323,6 +323,10 @@ func test_bake_does_not_step_before_the_dispatcher_registers() -> void:
 	assert_eq(region.navigation_mesh, original_mesh,
 		"a driver that cannot run must restore the pre-bake resource")
 	_remove_node(region)
+	var connection_ref: WeakRef = weakref(connection)
+	handler = null
+	connection = null
+	assert_eq(connection_ref.get_ref(), null, "The completed bake must release its connection")
 
 
 func test_bake_driver_with_a_freed_connection_restores_the_prebake_resource() -> void:
@@ -725,27 +729,18 @@ class _FreedConnection:
 class _RecordingDispatcher:
 	extends RefCounted
 
-	var owner = null
-
-
-	func _init(p_owner) -> void:
-		owner = p_owner
+	var pending_checks := 0
 
 
 	func has_pending_deferred_response(_request_id: String) -> bool:
-		owner.pending_checks += 1
+		pending_checks += 1
 		return true
 
 
 class _RecordingConnection:
 	extends RefCounted
 
-	var dispatcher = null
-	var pending_checks := 0
-
-
-	func _init() -> void:
-		dispatcher = _RecordingDispatcher.new(self)
+	var dispatcher := _RecordingDispatcher.new()
 
 
 	func get_tree() -> SceneTree:

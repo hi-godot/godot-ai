@@ -505,9 +505,12 @@ func test_capture_and_reply_flags_stale_when_no_new_frame() -> void:
 	helper._capture_and_reply("rid-stale", viewport, 64, Engine.get_frames_drawn())
 	var reply: Dictionary = helper._last_screenshot_reply
 	helper.free()
-	if str(reply.get("kind")) == "error":
-		skip("Viewport readback unavailable in this environment: %s" % str(reply.get("message")))
+	if DisplayServer.get_name() == "headless":
+		assert_eq(reply.get("kind"), "error")
+		assert_eq(reply.get("request_id"), "rid-stale")
+		assert_contains(reply.get("message", ""), "empty image")
 		return
+	assert_eq(reply.get("kind"), "response", str(reply))
 	assert_eq(reply.get("request_id"), "rid-stale")
 	assert_true(bool(reply.get("stale")), "no frame drawn after receipt -> stale flag set")
 	assert_gt(int(reply.get("frames_drawn")), 0, "frames_drawn rides with the reply")
@@ -524,9 +527,12 @@ func test_capture_and_reply_fresh_when_frame_advanced() -> void:
 	helper._capture_and_reply("rid-fresh", viewport, 64, Engine.get_frames_drawn() - 1)
 	var reply: Dictionary = helper._last_screenshot_reply
 	helper.free()
-	if str(reply.get("kind")) == "error":
-		skip("Viewport readback unavailable in this environment: %s" % str(reply.get("message")))
+	if DisplayServer.get_name() == "headless":
+		assert_eq(reply.get("kind"), "error")
+		assert_eq(reply.get("request_id"), "rid-fresh")
+		assert_contains(reply.get("message", ""), "empty image")
 		return
+	assert_eq(reply.get("kind"), "response", str(reply))
 	assert_false(bool(reply.get("stale")), "a frame drawn after receipt -> not stale")
 
 
