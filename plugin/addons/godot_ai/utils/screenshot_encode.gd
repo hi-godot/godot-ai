@@ -2,7 +2,7 @@
 class_name McpScreenshotEncode
 extends RefCounted
 
-## Shared downscale + PNG + base64 block for the screenshot paths (#716).
+## Shared viewport readback, downscale, PNG and base64 handling for the screenshot paths (#716).
 ##
 ## Two call sites straddle the editor/game process boundary — the editor's
 ## take_screenshot (editor_handler) and the game-process autoload
@@ -16,6 +16,14 @@ extends RefCounted
 ## Keep SCREENSHOT_RESULT_MAX_BYTES in sync with handlers/editor.py.
 const SCREENSHOT_RESULT_MAX_BYTES := 1024 * 1024 - 4096
 const MAX_PNG_BYTES := (SCREENSHOT_RESULT_MAX_BYTES - 64 * 1024) * 3 / 4
+
+
+## Headless Godot can supply a ViewportTexture with no backing pixels.
+## Calling get_image() on it logs an engine error before returning null.
+static func read_viewport_texture(texture: Texture2D) -> Image:
+	if texture == null or DisplayServer.get_name() == "headless":
+		return null
+	return texture.get_image()
 
 
 ## Downscale `image` in place so its longest edge is at most
