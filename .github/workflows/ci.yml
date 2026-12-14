@@ -12,9 +12,7 @@ on:
       - "docs/**"
       - "**.md"
 
-## One run per PR at a time: a new push cancels the previous run's 30-odd
-## jobs instead of letting two full matrices race. Pushes to main are never
-## cancelled, so every merged commit keeps a complete record.
+# Supersede older PR runs. Keep every push to main.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -34,31 +32,37 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    name: Select CI matrix
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      python: ${{ steps.plan.outputs.python }}
+      capture: ${{ steps.plan.outputs.capture }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: script/ci_plan.py
+          sparse-checkout-cone-mode: false
+      - id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CI_MATRIX_MODE: ${{ vars.CI_MATRIX_MODE }}
+        run: python3 script/ci_plan.py
+
   python-tests:
+    needs: plan
     name: Python ${{ matrix.python-version }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        # Two independent axes, not their product. Interpreter-version
-        # behavior is the same on every OS, so every supported version runs
-        # on Linux, where a cell costs ~4 minutes. Process, path, lease, and
-        # updater behavior is OS-specific, so Windows (the platform with the
-        # most platform-specific code: kernel32 process identity, junctions,
-        # sharing-violation retries) runs the floor and the ceiling, and macOS
-        # runs the ceiling; 3.14 is what uvx hands users (#746). The full
-        # 3x4 product cost twelve cells, four of them Windows at 10+ minutes
-        # each and four macOS cells that queued behind the runner limit, for
-        # no class of regression these seven cells do not catch.
-        os: [ubuntu-latest]
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
-        include:
-          - os: windows-latest
-            python-version: "3.11"
-          - os: windows-latest
-            python-version: "3.14"
-          - os: macos-latest
-            python-version: "3.14"
+        include: ${{ fromJSON(needs.plan.outputs.python) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -159,12 +163,12 @@ jobs:
 
   release-smoke:
     name: Release smoke / ${{ matrix.os }}
-    needs: build-distributions
+    needs: [plan, build-distributions]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.plan.outputs.release) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -374,6 +378,8 @@ jobs:
           tail -n 300 mcp-server.log || echo "(log not found)"
 
   unsupported-godot-floor:
+    needs: plan
+    if: needs.plan.outputs.mode != 'lean'
     name: Unsupported Godot refusal / ${{ matrix.godot-version }}
     runs-on: ubuntu-latest
     strategy:
@@ -461,6 +467,7 @@ jobs:
   # windowed. This job verifies editor_screenshot(source="game") round-
   # trips real game pixels — see closes #72.
   game-capture-smoke:
+    needs: plan
     name: Game capture smoke / ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
     env:
@@ -470,22 +477,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            label: Linux
-            hdr_2d: "0"
-          - os: macos-latest
-            label: macOS
-            hdr_2d: "0"
-          - os: windows-latest
-            label: Windows
-            hdr_2d: "0"
-          - os: macos-latest
-            label: macOS (HDR 2D)
-            hdr_2d: "1"
-          - os: windows-latest
-            label: Windows (HDR 2D)
-            hdr_2d: "1"
+        include: ${{ fromJSON(needs.plan.outputs.capture) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -600,3 +592,25 @@ jobs:
             godot-editor.log
             mcp-server.log
           if-no-files-found: ignore
+
+  ci-result:
+    name: CI result
+    if: always()
+    runs-on: ubuntu-latest
+    needs: [plan, python-tests, build-distributions, release-smoke, editor-updater,
+            godot-tests, unsupported-godot-floor, server-ownership-smoke, game-capture-smoke]
+    steps:
+      - name: Require every selected job
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        shell: python
+        run: |
+          import json, os
+          jobs = json.loads(os.environ["JOBS"])
+          mode = jobs["plan"]["outputs"].get("mode")
+          if mode not in {"full", "capture", "lean"}:
+              raise SystemExit("Missing or invalid matrix plan")
+          for name, job in jobs.items():
+              skip = mode == "lean" and name == "unsupported-godot-floor"
+              if job["result"] != ("skipped" if skip else "success"):
+                  raise SystemExit(f"{name} returned {job['result']}")

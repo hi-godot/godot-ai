@@ -29,9 +29,13 @@ Use a clean disposable test project. Never point a runner at a user’s game.
 | Dispatcher, transport, readiness, routing or reload | [Storm tests](#storm-tests) on a disposable project |
 | Release | [Release gates](releasing.md) on every supported desktop OS |
 
-[CI](../.github/workflows/ci.yml) defines the exact interpreter and OS combinations.
-It runs all supported Python versions on Linux, both endpoints on Windows and
-the newest on macOS. Read the workflow for the conflict and reload steps.
+[CI](../.github/workflows/ci.yml) reports the [proposed matrix](../script/ci_plan.py)
+and runs the full suite by default. The repository variable `CI_MATRIX_MODE`
+can enable two stages for allowlisted PRs. `capture` keeps Linux SDR and Windows
+HDR. `lean` also trims two Python versions, two package installs and both
+unsupported-engine checks for standalone tool changes. Other paths, release
+branches, pushes to main and manual runs keep full coverage. Use **Run workflow**
+for a full run on a branch. Clear the variable to return to reporting only.
 [Documentation checks](../tests/unit/test_documentation.py) also run on Markdown-only pull requests.
 
 ## Choose the editor
