@@ -35,6 +35,9 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "script"))
+from release_support import LoopbackBind  # noqa: E402
+
 DEFAULT_PROJECT = ROOT / "tests/godot"
 HTTP_PORT = int(os.environ.get("GODOT_AI_HTTP_PORT", "8642"))
 WS_PORT = int(os.environ.get("GODOT_AI_WS_PORT", "9500"))
@@ -238,6 +241,10 @@ def wait_for_log(path: Path, marker: str, process: subprocess.Popen, timeout: fl
     raise SmokeError(f"never saw {marker!r} in {path}")
 
 
+class _OccupantServer(LoopbackBind, ThreadingHTTPServer):
+    pass
+
+
 class _OccupantHandler(BaseHTTPRequestHandler):
     http_capability = ""
     instance = ""
@@ -305,7 +312,7 @@ def serve_occupant(
     _OccupantHandler.stale = stale
     _OccupantHandler.http_capability = http_capability
     _OccupantHandler.instance = instance
-    server = ThreadingHTTPServer(("127.0.0.1", HTTP_PORT), _OccupantHandler)
+    server = _OccupantServer(("127.0.0.1", HTTP_PORT), _OccupantHandler)
     print(OCCUPANT_READY_MARKER, flush=True)
     server.serve_forever()
 

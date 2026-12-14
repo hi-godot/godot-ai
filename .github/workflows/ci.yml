@@ -217,6 +217,41 @@ jobs:
           "$PY" -m pip install dist/*.tar.gz
           "$GODOT_AI" --version
 
+  editor-updater:
+    name: Real-editor updater / Linux
+    runs-on: ubuntu-latest
+    env:
+      GODOT_AI_MODE: dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The release-blocking bridge smoke starts from the exact final-v3
+          # tree rather than a hand-written approximation.
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-editor
+
+      # Nightly adds Windows, macOS and local-file delivery.
+      - name: Real-editor updater scenarios
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          xvfb-run -a env GODOT_BIN=godot pytest -v -s --durations=0 -k 'not local-files' --basetemp="${RUNNER_TEMP}/pytest-basetemp" \
+            tests/integration/test_godot_editor_restart.py \
+            tests/integration/test_test_run_cache_warning.py \
+            tests/integration/test_migration_bridge_failures.py \
+            tests/integration/test_linux_listener_tools.py \
+            tests/integration/test_self_update_status_driver.py \
+            tests/integration/test_self_update_receipt.py \
+            tests/integration/test_post_update_handoff.py \
+            tests/integration/test_self_update_upgrade_paths.py \
+            tests/integration/test_qualification_https.py \
+            tests/integration/test_plugin_reload_persistence.py \
+            tests/integration/test_two_editor_client_ports.py \
+            tests/integration/test_peer_update.py \
+            tests/integration/test_runtime_qualification_driver.py
+
   godot-tests:
     name: Godot tests / ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
@@ -228,44 +263,17 @@ jobs:
         include:
           - os: ubuntu-latest
             label: Linux
-            godot-version: "4.7.0"
           - os: macos-latest
             label: macOS
-            godot-version: "4.7.0"
           - os: windows-latest
             label: Windows
-            godot-version: "4.7.0"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The release-blocking bridge smoke starts from the exact final-v3
-          # tree rather than a hand-written approximation.
-          fetch-depth: 0
 
-      - name: Build plugin link
-        shell: bash
-        run: bash script/verify-worktree
-
-      - uses: chickensoft-games/setup-godot@669df51f7f4c210f0b1d58fde5dd0a1b0f031c63 # v2.5.0
-        with:
-          version: ${{ matrix.godot-version }}
-          use-dotnet: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: pyproject.toml
-
-      - name: Install dependencies
-        run: pip install -e ".[dev]"
-
-      - name: Install virtual display for Linux restart smoke
-        if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y xvfb
+      - uses: ./.github/actions/setup-editor
 
       - name: Client mutation queue regression
         shell: bash
@@ -311,34 +319,6 @@ jobs:
         shell: bash
         timeout-minutes: 4
         run: GODOT_BIN=godot pytest -v -s tests/integration/test_animation_bezier_editor.py
-
-      - name: Real-editor updater scenarios
-        # Linux only on pull requests and pushes: the lean updater's real-editor
-        # scenarios (signed update, v3 capsule crossing, post-swap rollback) plus
-        # the restart, bridge, reload-persistence and qualification-fixture
-        # suites. Windows and macOS run the same files nightly
-        # (nightly-diagnostics.yml); their editor starts are 3-5x slower and the
-        # per-OS Godot and smoke jobs already prove the plugin and server start
-        # on every OS. The local-files delivery duplicate runs nightly;
-        # ordinary CI exercises private HTTPS. See docs/self-update.md.
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        timeout-minutes: 12
-        run: |
-          xvfb-run -a env GODOT_BIN=godot pytest -v -s --durations=0 -k 'not local-files' --basetemp="${RUNNER_TEMP}/pytest-basetemp" \
-            tests/integration/test_godot_editor_restart.py \
-            tests/integration/test_test_run_cache_warning.py \
-            tests/integration/test_migration_bridge_failures.py \
-            tests/integration/test_linux_listener_tools.py \
-            tests/integration/test_self_update_status_driver.py \
-            tests/integration/test_self_update_receipt.py \
-            tests/integration/test_post_update_handoff.py \
-            tests/integration/test_self_update_upgrade_paths.py \
-            tests/integration/test_qualification_https.py \
-            tests/integration/test_plugin_reload_persistence.py \
-            tests/integration/test_two_editor_client_ports.py \
-            tests/integration/test_peer_update.py \
-            tests/integration/test_runtime_qualification_driver.py
 
       - name: Start MCP server
         shell: bash
@@ -440,24 +420,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build plugin link
-        shell: bash
-        run: bash script/verify-worktree
-
-      - uses: chickensoft-games/setup-godot@669df51f7f4c210f0b1d58fde5dd0a1b0f031c63 # v2.5.0
-        with:
-          version: 4.7.0
-          use-dotnet: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: pyproject.toml
-
-      - name: Install dependencies
-        run: pip install -e ".[dev]"
+      - uses: ./.github/actions/setup-editor
 
       - name: Import and validate GDScript
         shell: bash
@@ -502,6 +465,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       GODOT_AI_MODE: dev
+      CAPTURE_CHECK_ENCODER: ${{ matrix.os == 'windows-latest' && matrix.hdr_2d == '1' }}
       CAPTURE_HDR_2D: ${{ matrix.hdr_2d }}
     strategy:
       fail-fast: false
@@ -510,66 +474,28 @@ jobs:
           - os: ubuntu-latest
             label: Linux
             hdr_2d: "0"
-            godot-version: "4.7.0"
           - os: macos-latest
             label: macOS
             hdr_2d: "0"
-            godot-version: "4.7.0"
           - os: windows-latest
             label: Windows
             hdr_2d: "0"
-            ## Godot 4.7's Windows game subprocess requires a working
-            ## Vulkan ICD that the headless GitHub runner's GPU-less
-            ## graphics stack does not provide (VK_KHR_surface missing).
-            ## The "Install software Vulkan driver" step below installs
-            ## Mesa lavapipe so 4.7 can run — see #586.
-            godot-version: "4.7.0"
-
           - os: macos-latest
             label: macOS (HDR 2D)
             hdr_2d: "1"
-            godot-version: "4.7.0"
           - os: windows-latest
             label: Windows (HDR 2D)
             hdr_2d: "1"
-            godot-version: "4.7.0"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Build plugin link
-        shell: bash
-        run: bash script/verify-worktree
+      - uses: ./.github/actions/setup-editor
 
-      - uses: chickensoft-games/setup-godot@669df51f7f4c210f0b1d58fde5dd0a1b0f031c63 # v2.5.0
-        with:
-          version: ${{ matrix.godot-version }}
-          use-dotnet: false
-
-      - name: Install xvfb
-        if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y xvfb
-
-      ## Godot 4.7 on the headless Windows runner fails with
-      ## "Required Vulkan instance extension VK_KHR_surface not found"
-      ## because the runner has no GPU/Vulkan driver. Install Mesa's
-      ## lavapipe software Vulkan ICD from mesa-dist-win. Version and archive
-      ## SHA-256 are pinned for reproducibility. Every setup failure exits non-zero —
-      ## no silent fallback to the broken no-ICD state.
-      ##
-      ## Registration is via the HKLM registry, not just env vars (#675):
-      ## the Vulkan loader silently discards VK_DRIVER_FILES /
-      ## VK_ICD_FILENAMES in elevated processes, and GitHub's Windows
-      ## runner executes jobs elevated — job logs from #675 show both a
-      ## passing and a failing run hitting the VK_KHR_surface error and
-      ## falling back to the D3D12 Microsoft Basic Render Driver with the
-      ## env vars set correctly. HKLM\SOFTWARE\Khronos\Vulkan\Drivers is
-      ## the loader's system-wide discovery path and is honored regardless
-      ## of integrity level. The env vars are kept as a belt-and-braces
-      ## for any non-elevated child. The "Report rendering driver" step
-      ## below surfaces which driver actually engaged on every run.
+      # Windows runners lack a GPU. Elevated processes ignore Vulkan driver
+      # environment overrides, so also register the pinned ICD under HKLM (#675).
       - name: Install software Vulkan driver (Mesa lavapipe)
         if: matrix.os == 'windows-latest'
         shell: pwsh
@@ -599,16 +525,6 @@ jobs:
           "VK_ICD_FILENAMES=$icd" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Installed lavapipe ICD: $icd (registered in $reg)"
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: pyproject.toml
-
-      - name: Install dependencies
-        run: pip install -e ".[dev]"
-
       - name: Start MCP server
         shell: bash
         run: bash script/ci-start-server
@@ -620,17 +536,7 @@ jobs:
           godot --headless --path tests/godot --import > godot-import.log 2>&1 || true
           bash script/ci-check-gdscript godot-import.log
 
-      ## Editor output goes to godot-editor.log (mirroring the godot-tests
-      ## jobs) so a failed run keeps the boot/driver evidence — before #675
-      ## the smoke job's editor output was only interleaved into whichever
-      ## step happened to be running, and a stalled run left no artifact.
-      ## GODOT_AI_STARTUP_TRACE makes the plugin print "MCP startup trace |
-      ## phase=... total_ms=..." lines to that log as it boots. The smoke
-      ## streams them with elapsed stamps while it waits for the session,
-      ## so a slow start says where the time went (editor boot before the
-      ## plugin's first phase vs. probe/connect inside it) instead of a bare
-      ## "never registered" — the macOS registration wait runs 42–90s on
-      ## the paravirtualized runner and has timed out with no evidence.
+      # Stream boot phases while waiting for the plugin to register.
       - name: Start Godot editor (Linux / xvfb)
         if: matrix.os == 'ubuntu-latest'
         shell: bash
@@ -648,37 +554,9 @@ jobs:
           GODOT_AI_STARTUP_TRACE: "1"
         run: godot --path tests/godot --editor > godot-editor.log 2>&1 &
 
-      ## Surface which rendering driver actually engaged, pass or fail.
-      ## On Windows this is the canary for the #661 lavapipe path: if the
-      ## editor fell back to the D3D12 Microsoft Basic Render Driver the
-      ## software path is in play (slow enough to flake — #675), so warn
-      ## loudly. A warning rather than a failure: the smoke has passed on
-      ## the fallback driver, so don't turn a working (if fragile) run
-      ## into a hard outage. Promote to a hard check once lavapipe is
-      ## confirmed engaging on the runner.
-      - name: Report rendering driver
-        shell: bash
-        run: |
-          pattern='Vulkan [0-9]|D3D12 |Metal [0-9]|OpenGL API'
-          for _ in $(seq 1 60); do
-            if grep -qE "$pattern" godot-editor.log 2>/dev/null; then
-              break
-            fi
-            sleep 1
-          done
-          driver_line=$(grep -m1 -E "$pattern" godot-editor.log 2>/dev/null || true)
-          if [ -z "$driver_line" ]; then
-            echo "::warning title=No rendering driver detected::godot-editor.log has no driver line after 60s — editor may not have booted"
-            exit 0
-          fi
-          echo "Rendering driver: $driver_line"
-          if echo "$driver_line" | grep -q "Microsoft Basic Render Driver"; then
-            echo "::warning title=lavapipe did not engage::Editor fell back to the D3D12 Microsoft Basic Render Driver (#675) — the Mesa lavapipe ICD was not picked up, and the software D3D12 path is slow enough to flake"
-          fi
-
       - name: Run capture smoke test
         # Phase ceilings: registration240 + readiness180 + capture120,
-        # setup251 + diagnostics60 + stop10 =861s; allow cleanup/I/O margin.
+        # setup280 + diagnostics30 + stop10 =860s; allow cleanup/I/O margin.
         timeout-minutes: 16
         shell: bash
         env:
@@ -686,6 +564,18 @@ jobs:
           ## loses the buffered attempt log entirely.
           PYTHONUNBUFFERED: "1"
         run: python script/ci-game-capture-smoke
+
+      - name: Report rendering driver
+        if: always()
+        shell: bash
+        run: |
+          driver=$(grep -m1 -E 'Vulkan [0-9]|D3D12 |Metal [0-9]|OpenGL API' godot-editor.log 2>/dev/null || true)
+          echo "Rendering driver: $driver"
+          if [[ -z "$driver" ]]; then
+            echo "::warning::No rendering driver found in godot-editor.log"
+          elif [[ "$driver" == *"Microsoft Basic Render Driver"* ]]; then
+            echo "::warning::Windows fell back to software D3D12 instead of lavapipe (#675)"
+          fi
 
       - name: Dump Godot editor log on failure
         if: failure()
