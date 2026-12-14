@@ -5,6 +5,25 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
+## 4.6.1 (2026-12-13)
+
+### Fixed
+
+- Updating one of two editors that share a server now leaves the other
+  editor connected. The updated editor uses temporary ports for the session,
+  even after a plugin reload. If no pair is free, you can retry without
+  changing your AI apps’ settings.
+- The dock focuses on clients set up for this editor. Open **Clients & Tools**
+  to see all clients, switch an app with **Use With This Editor**, or follow
+  manual setup instructions for apps such as Zed.
+
+### Known issues
+
+- While using temporary ports, change ports in the Godot AI dock. Changes
+  made directly in Editor Settings take effect when you reopen the editor.
+- If another update in the same session leaves an older server on the
+  temporary ports, you may need to choose **Replace Server…** in the dock.
+
 ## 4.6.0 (2026-12-13)
 
 ### Changed
