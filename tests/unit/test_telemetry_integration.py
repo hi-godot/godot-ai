@@ -454,6 +454,8 @@ class TestPluginEventAllowlist:
         for name, data in (
             ("plugin_reload", {"success": "yes", "source": "shell"}),
             ("dev_server_toggle", {"action": "restart"}),
+            ("server_start_blocked", {"state": "foreign_port", "port": 8642, "message": "x"}),
+            ("server_start_blocked", {"state": "C:\\Users\\someone"}),
         ):
             _run_handle_event(
                 stub,  # type: ignore[arg-type]
@@ -464,7 +466,7 @@ class TestPluginEventAllowlist:
                     "data": {"name": name, "data": data},
                 },
             )
-        _wait_for_plugin_events(captured, 2)
+        _wait_for_plugin_events(captured, 4)
 
         plugin_events = [r for r in captured if r.record_type is tel.RecordType.PLUGIN_EVENT]
         assert plugin_events[0].data == {
@@ -474,6 +476,16 @@ class TestPluginEventAllowlist:
         assert plugin_events[1].data == {
             "event_name": "dev_server_toggle",
             "action": "unknown",
+        }
+        ## Only the state name is kept; a port, a message or an unknown state
+        ## never reaches the record.
+        assert plugin_events[2].data == {
+            "event_name": "server_start_blocked",
+            "state": "foreign_port",
+        }
+        assert plugin_events[3].data == {
+            "event_name": "server_start_blocked",
+            "state": "other",
         }
 
     def test_unknown_event_dropped(self, captured) -> None:

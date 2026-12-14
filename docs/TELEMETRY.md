@@ -62,6 +62,9 @@ every successful call as its own event.
 A single `startup` record on server lifespan enter:
 - `server_version`
 - `ws_port`
+- `http_port` — the port the server serves MCP clients on. A port number
+  only, like `ws_port`; it shows how many installs use the 4.6 default
+  (8642) and how many kept an older or custom port.
 - `lifespan_start_ms` (time from lifespan begin to telemetry emit)
 - `diagnostic_hints_suppressed` — whether the client's default diagnostic
   hint policy is `discard` (the `GODOT_AI_SUPPRESS_DIAGNOSTIC_HINTS`
@@ -85,6 +88,13 @@ Allowlist (mirrored in `plugin/addons/godot_ai/telemetry.gd` and
 - `self_update` — `success`, `failed_clean`, or `failed_mixed`
 - `dev_server_toggle` — managed server start/restart/stop button activity (the
   legacy event name is retained for telemetry-schema continuity)
+- `server_start_blocked` — the editor could not start or adopt a server. It
+  carries one field, `state`: `incompatible`, `crashed`, `no_command`,
+  `port_excluded`, `foreign_port`, `unsupported_config` or `other`. No port
+  number, path or message is sent. A blocked start usually has no server to
+  report through, so the event is held in EditorSettings and sent the next
+  time an editor connects; at most one is ever waiting. Nothing is held
+  while telemetry is off, and an event held before an opt-out is discarded.
 
 ### What we never collect
 - Source code, scene contents, file paths

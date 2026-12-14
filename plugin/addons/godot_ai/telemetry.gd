@@ -34,6 +34,7 @@ const _ALLOWED_EVENTS := [
 	"plugin_reload",
 	"self_update",
 	"dev_server_toggle",
+	"server_start_blocked",
 ]
 
 ## Runtime opt-out sent over the authenticated WebSocket (#913). Twinned
@@ -51,6 +52,23 @@ const _MAX_BUFFER := 32
 ## plugin's ``_enter_tree`` flushes via ``flush_pending_plugin_reload``.
 const PENDING_PLUGIN_RELOAD_KEY := "godot_ai/pending_plugin_reload_event"
 
+## EditorSetting key that holds one ``server_start_blocked`` event until an
+## editor connects. A blocked start usually means there is no server to send
+## the event through, so it waits here, across editor restarts if needed.
+const PENDING_SERVER_START_BLOCKED_KEY := "godot_ai/pending_server_start_blocked_event"
+
+## The server states a blocked start can report, by ``McpServerState`` name.
+## Anything else is sent as "other". Twinned with
+## ``transport/websocket.py::_SERVER_START_BLOCKED_STATES``.
+const SERVER_START_BLOCKED_STATES := [
+	"incompatible",
+	"crashed",
+	"no_command",
+	"port_excluded",
+	"foreign_port",
+	"unsupported_config",
+]
+
 
 ## Persist a ``plugin_reload`` event so the re-enabled plugin instance
 ## can emit it once its new WebSocket is up. Static so callers without
@@ -64,6 +82,20 @@ static func record_pending_plugin_reload(source: String) -> void:
 		PENDING_PLUGIN_RELOAD_KEY,
 		JSON.stringify({"source": source, "success": true}),
 	)
+
+
+## Hold a ``server_start_blocked`` event until an editor connects. Only the
+## state name is kept: no port number, path or message. A later block
+## replaces an earlier one, so at most one event is ever waiting. Writes
+## nothing while telemetry is off.
+static func record_pending_server_start_blocked(state_name: String) -> void:
+	if not McpSettings.telemetry_enabled():
+		return
+	var settings := EditorInterface.get_editor_settings()
+	if settings == null:
+		return
+	var state := state_name if SERVER_START_BLOCKED_STATES.has(state_name) else "other"
+	settings.set_setting(PENDING_SERVER_START_BLOCKED_KEY, JSON.stringify({"state": state}))
 
 
 ## Read + clear an EditorSetting JSON-encoded event payload. Returns
@@ -140,6 +172,7 @@ func _on_connection_state_changed(is_open: bool) -> void:
 		## Before the flush: a server we adopted must hear our preference
 		## before it records anything else on this session.
 		assert_opt_out()
+		flush_pending_server_start_blocked()
 		_flush()
 
 
@@ -249,6 +282,21 @@ func flush_pending_plugin_reload() -> void:
 	if error != "":
 		data["error"] = error.substr(0, 200)
 	record_event("plugin_reload", data)
+
+
+## Send the ``server_start_blocked`` event held by
+## ``record_pending_server_start_blocked``, if there is one. The key is
+## cleared even when telemetry is off, so an event recorded before an opt-out
+## is dropped, not kept for later.
+func flush_pending_server_start_blocked() -> void:
+	var parsed = _drain_editor_setting_dict(PENDING_SERVER_START_BLOCKED_KEY)
+	if parsed == null:
+		return
+	var state := str(parsed.get("state", "other"))
+	record_event(
+		"server_start_blocked",
+		{"state": state if SERVER_START_BLOCKED_STATES.has(state) else "other"},
+	)
 
 # --- test seam -------------------------------------------------------------
 

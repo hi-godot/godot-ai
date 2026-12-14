@@ -287,6 +287,7 @@ _PLUGIN_EVENT_NAMES: frozenset[str] = frozenset(
         "plugin_reload",
         "self_update",
         "dev_server_toggle",
+        "server_start_blocked",
     }
 )
 ## #913. Twinned with ``telemetry.gd::OPT_OUT_EVENT``, locked by
@@ -299,6 +300,18 @@ _SELF_UPDATE_STATUSES: frozenset[str] = frozenset(
 )
 _PLUGIN_RELOAD_SOURCES: frozenset[str] = frozenset({"dock_button", "mcp_tool", "unknown"})
 _DEV_SERVER_ACTIONS: frozenset[str] = frozenset({"start", "stop", "unknown"})
+## Twinned with ``telemetry.gd::SERVER_START_BLOCKED_STATES``; locked by
+## test_telemetry_event_name_parity.py. Anything else is recorded as "other".
+_SERVER_START_BLOCKED_STATES: frozenset[str] = frozenset(
+    {
+        "incompatible",
+        "crashed",
+        "no_command",
+        "port_excluded",
+        "foreign_port",
+        "unsupported_config",
+    }
+)
 _VERSION_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 
 
@@ -340,6 +353,9 @@ def _sanitized_plugin_event_data(name: str, data: dict[str, Any]) -> dict[str, A
     elif name == "dev_server_toggle":
         action = str(data.get("action", "unknown"))
         sanitized["action"] = action if action in _DEV_SERVER_ACTIONS else "unknown"
+    elif name == "server_start_blocked":
+        state = str(data.get("state", "other"))
+        sanitized["state"] = state if state in _SERVER_START_BLOCKED_STATES else "other"
 
     sanitized["event_name"] = name
     return sanitized
