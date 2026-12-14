@@ -35,7 +35,12 @@ from godot_ai.protocol.envelope import (
 from godot_ai.protocol.errors import EditorTransportError, EditorTransportSubCode
 from godot_ai.services.custom_tool_service import CustomToolDefinition, CustomToolService
 from godot_ai.sessions.registry import Session, SessionRegistry
-from godot_ai.telemetry import RecordType, latch_runtime_opt_out, record_telemetry
+from godot_ai.telemetry import (
+    RecordType,
+    flush_now_if_initialized,
+    latch_runtime_opt_out,
+    record_telemetry,
+)
 from godot_ai.transport.origin_guard import make_websocket_request_guard
 
 logger = logging.getLogger(__name__)
@@ -287,6 +292,7 @@ _PLUGIN_EVENT_NAMES: frozenset[str] = frozenset(
         "plugin_reload",
         "self_update",
         "dev_server_toggle",
+        "server_start_blocked",
     }
 )
 ## #913. Twinned with ``telemetry.gd::OPT_OUT_EVENT``, locked by
@@ -294,11 +300,25 @@ _PLUGIN_EVENT_NAMES: frozenset[str] = frozenset(
 ## stop delivering opt-outs. Not in ``_PLUGIN_EVENT_NAMES``: that allowlist
 ## gates events the server *records*, and this is the opposite.
 TELEMETRY_OPT_OUT_EVENT = "telemetry_opt_out"
+## "started" is sent before the download begins; the other three are
+## outcomes, recorded after the restart.
 _SELF_UPDATE_STATUSES: frozenset[str] = frozenset(
-    {"success", "failed_clean", "failed_mixed", "unknown"}
+    {"started", "success", "failed_clean", "failed_mixed", "unknown"}
 )
 _PLUGIN_RELOAD_SOURCES: frozenset[str] = frozenset({"dock_button", "mcp_tool", "unknown"})
 _DEV_SERVER_ACTIONS: frozenset[str] = frozenset({"start", "stop", "unknown"})
+## Twinned with ``telemetry.gd::SERVER_START_BLOCKED_STATES``; locked by
+## test_telemetry_event_name_parity.py. Anything else is recorded as "other".
+_SERVER_START_BLOCKED_STATES: frozenset[str] = frozenset(
+    {
+        "incompatible",
+        "crashed",
+        "no_command",
+        "port_excluded",
+        "foreign_port",
+        "unsupported_config",
+    }
+)
 _VERSION_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 
 
@@ -340,6 +360,9 @@ def _sanitized_plugin_event_data(name: str, data: dict[str, Any]) -> dict[str, A
     elif name == "dev_server_toggle":
         action = str(data.get("action", "unknown"))
         sanitized["action"] = action if action in _DEV_SERVER_ACTIONS else "unknown"
+    elif name == "server_start_blocked":
+        state = str(data.get("state", "other"))
+        sanitized["state"] = state if state in _SERVER_START_BLOCKED_STATES else "other"
 
     sanitized["event_name"] = name
     return sanitized
@@ -776,11 +799,17 @@ class GodotWebSocketServer:
                 payload = PluginTelemetryEvent.model_validate(event_data)
                 if payload.name in _PLUGIN_EVENT_NAMES:
                     try:
+                        sanitized = _sanitized_plugin_event_data(payload.name, payload.data)
                         record_telemetry(
                             RecordType.PLUGIN_EVENT,
-                            _sanitized_plugin_event_data(payload.name, payload.data),
+                            sanitized,
                             session_id=session_id,
                         )
+                        ## The update that follows hard-kills this process,
+                        ## which skips the shutdown flush. Send the attempt
+                        ## now, or it is never sent.
+                        if payload.name == "self_update" and sanitized.get("status") == "started":
+                            flush_now_if_initialized()
                     except Exception:  # noqa: BLE001
                         logger.debug("plugin event telemetry failed", exc_info=True)
                 else:

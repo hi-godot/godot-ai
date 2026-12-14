@@ -71,6 +71,9 @@ _PERSIST_MILESTONES = object()
 ## Worker-queue sentinel: wake the worker so shutdown() doesn't wait out a
 ## poll timeout before the final flush.
 _WAKE = object()
+## Sentinel: send what is queued now instead of at the next interval. Queued
+## like a record, so everything recorded before it is in the batch it sends.
+_FLUSH_NOW = object()
 
 ## Upper bounds (ms) of the ``tool_rollup`` latency histogram buckets: a
 ## duration lands in the first bucket whose bound is >= it, the last
@@ -100,6 +103,7 @@ __all__ = [
     "TelemetryCollector",
     "TelemetryConfig",
     "TelemetryRecord",
+    "flush_now_if_initialized",
     "get_telemetry",
     "hash_session_id",
     "latch_runtime_opt_out",
@@ -588,6 +592,14 @@ class TelemetryCollector:
         )
         return True
 
+    def flush_now(self) -> None:
+        """Ask the worker to send what is queued without waiting for the
+        interval. Non-blocking; a no-op when telemetry is off."""
+        if self._worker is None or not self._worker.is_alive():
+            return
+        with contextlib.suppress(queue.Full):
+            self._queue.put_nowait(_FLUSH_NOW)
+
     def shutdown(self) -> None:
         ## The worker drains the queue, does one final flush, then exits.
         self._shutdown = True
@@ -646,6 +658,8 @@ class TelemetryCollector:
             if rec is _PERSIST_MILESTONES:
                 with self._lock:
                     self._save_milestones()
+            elif rec is _FLUSH_NOW:
+                self._flush()
             elif rec is not _WAKE:
                 self._add_pending(rec)
         except Exception:  # noqa: BLE001  ## telemetry must never raise out
@@ -826,6 +840,20 @@ def record_telemetry(
     session_id: str | None = None,
 ) -> None:
     get_telemetry().record(record_type, data, milestone, session_id=session_id)
+
+
+def flush_now_if_initialized() -> None:
+    """Send queued records now, without creating a collector to do it.
+
+    For the rare record that precedes this process being killed: the plugin
+    stops its server with a hard kill, which skips the shutdown flush, so a
+    record that must survive (an update starting) cannot wait for the
+    interval.
+    """
+    with _collector_lock:
+        collector = _collector
+    if collector is not None:
+        collector.flush_now()
 
 
 def record_milestone(milestone: MilestoneType, data: dict[str, Any] | None = None) -> bool:

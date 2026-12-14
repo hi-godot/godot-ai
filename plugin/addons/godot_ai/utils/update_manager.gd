@@ -152,6 +152,11 @@ func has_install_candidate() -> bool:
 	return not is_install_in_flight() and not _release.is_empty()
 
 
+## Version of the release the last check offered, or "" when there is none.
+func candidate_version() -> String:
+	return str(_release.get("version", ""))
+
+
 static func _directory_is_empty(path: String) -> bool:
 	var directory := DirAccess.open(path)
 	if directory == null:

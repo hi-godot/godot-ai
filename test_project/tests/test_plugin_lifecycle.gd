@@ -393,6 +393,24 @@ func test_rollback_telemetry_uses_the_supported_clean_failure_vocabulary() -> vo
 	plugin.free()
 
 
+func test_update_start_is_counted_before_the_download() -> void:
+	## The outcome is only recorded after the restart, so an update that
+	## leaves the editor unable to connect reports nothing. The attempt is
+	## counted here, while the connection is still up.
+	var plugin := Plugin.new()
+	var telemetry := FakeTelemetry.new()
+	plugin._telemetry = telemetry
+	plugin._record_update_started("9.9.9")
+	assert_eq(telemetry.updates.size(), 1)
+	assert_eq(telemetry.updates[0].status, "started")
+	assert_eq(telemetry.updates[0].to, "9.9.9")
+	assert_eq(telemetry.updates[0].from, McpClientConfigurator.get_plugin_version())
+	assert_eq(telemetry.updates[0].error, "")
+	plugin._telemetry = null
+	plugin._lifecycle = null
+	plugin.free()
+
+
 func test_manual_migration_does_not_masquerade_as_hot_update_telemetry() -> void:
 	var plugin := Plugin.new()
 	var telemetry := FakeTelemetry.new()

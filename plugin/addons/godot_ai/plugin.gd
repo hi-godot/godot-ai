@@ -158,6 +158,7 @@ var banner_clock: Callable = Callable()
 var _post_update_banner_versions := {}
 const POST_UPDATE_BANNER_MIN_MSEC := 20000
 var _last_logged_block := ""
+var _last_reported_block_state := ""
 ## Bounded re-probes while that backend is still binding its port: a port
 ## that is bound but not yet answering status reads as merely occupied.
 const POST_UPDATE_REPROBE_LIMIT := 10
@@ -1148,7 +1149,20 @@ func _on_dock_settings_apply_requested(changes: Dictionary, reload: bool) -> voi
 
 func _on_dock_update_requested() -> void:
 	if _update_manager != null and _update_manager.has_install_candidate():
+		var to_version: String = _update_manager.candidate_version()
 		_update_manager.start_install(_preflight_update())
+		if _update_manager.is_install_in_flight():
+			_record_update_started(to_version)
+
+
+## Count an update attempt while the connection is still up. The outcome is
+## recorded after the restart, and an update that leaves the editor unable
+## to connect never reports one; attempts minus outcomes is that gap.
+func _record_update_started(to_version: String) -> void:
+	if _telemetry != null:
+		_telemetry.record_self_update(
+			"started", ClientConfigurator.get_plugin_version(), to_version, ""
+		)
 
 
 func _on_update_check_completed(result: Dictionary) -> void:
@@ -1785,6 +1799,7 @@ func _on_lifecycle_snapshot_changed(snapshot: Dictionary) -> void:
 	_replace_server_left_by_update(snapshot)
 	_refresh_post_update_banner(snapshot)
 	_log_lifecycle_block(snapshot)
+	_report_lifecycle_block(snapshot)
 	if _client_jobs != null:
 		_client_jobs.set_client_health_blocked(
 			ServerStateScript.blocks_client_health(
@@ -1792,6 +1807,23 @@ func _on_lifecycle_snapshot_changed(snapshot: Dictionary) -> void:
 			)
 		)
 	_publish_dock_status_snapshots()
+
+
+## Count a blocked server start in telemetry, once per distinct state. Only
+## the state name leaves the editor. The event waits in EditorSettings until
+## an editor connects, because a blocked start usually has no server to send
+## it through.
+func _report_lifecycle_block(snapshot: Dictionary) -> void:
+	if str(snapshot.get("episode_state", "")) != "BLOCKED":
+		_last_reported_block_state = ""
+		return
+	var state_name := ServerStateScript.name_of(
+		int(snapshot.get("state", ServerStateScript.UNINITIALIZED))
+	)
+	if state_name == _last_reported_block_state:
+		return
+	_last_reported_block_state = state_name
+	Telemetry.record_pending_server_start_blocked(state_name)
 
 
 ## The dock shows why a server start blocked; the editor log should too, once

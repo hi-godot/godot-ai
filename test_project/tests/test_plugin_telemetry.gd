@@ -56,6 +56,7 @@ func suite_teardown() -> void:
 	_restore_tenv(_TENV1, _saved_tenv1)
 	_restore_tenv(_TENV2, _saved_tenv2)
 	EditorInterface.get_editor_settings().set_setting(McpSettings.SETTING_TELEMETRY_ENABLED, _saved_telemetry_setting)
+	EditorInterface.get_editor_settings().set_setting(Telemetry.PENDING_SERVER_START_BLOCKED_KEY, "")
 
 
 func _restore_tenv(name: String, saved: Variant) -> void:
@@ -356,3 +357,175 @@ func test_opt_out_is_outside_the_recorded_event_allowlist() -> void:
 	assert_eq(Telemetry.OPT_OUT_EVENT, "telemetry_opt_out")
 	assert_false(Telemetry._ALLOWED_EVENTS.has(Telemetry.OPT_OUT_EVENT),
 		"the opt-out must never be forwarded into the telemetry pipeline")
+
+
+# --- server_start_blocked --------------------------------------------------
+
+func _clear_pending_block() -> void:
+	EditorInterface.get_editor_settings().set_setting(
+		Telemetry.PENDING_SERVER_START_BLOCKED_KEY, ""
+	)
+
+
+func _enable_telemetry_setting() -> void:
+	_clear_telemetry_env_vars()
+	EditorInterface.get_editor_settings().set_setting(
+		McpSettings.SETTING_TELEMETRY_ENABLED, true
+	)
+
+
+func test_blocked_start_waits_then_ships_on_connect() -> void:
+	## A blocked start has no server to report through, so the event waits in
+	## EditorSettings and leaves when a connection opens.
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	var conn := StubConnection.new()
+	conn.is_connected = false
+	var t := Telemetry.new(conn)
+	t._test_set_state(conn, false)
+
+	Telemetry.record_pending_server_start_blocked("foreign_port")
+	assert_eq(conn.sent.size(), 0, "nothing is sent while the start is blocked")
+
+	conn.is_connected = true
+	t._on_connection_state_changed(true)
+
+	assert_eq(conn.sent.size(), 1, "the held event ships on connect")
+	assert_eq(conn.sent[0]["data"]["name"], "server_start_blocked")
+	assert_eq(conn.sent[0]["data"]["data"], {"state": "foreign_port"},
+		"only the state name is sent")
+	t._on_connection_state_changed(true)
+	assert_eq(conn.sent.size(), 1, "the key is cleared, so it is sent once")
+
+
+func test_blocked_start_keeps_only_the_latest_state() -> void:
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	var conn := StubConnection.new()
+	conn.is_connected = true
+	var t := Telemetry.new(conn)
+	t._test_set_state(conn, false)
+
+	Telemetry.record_pending_server_start_blocked("crashed")
+	Telemetry.record_pending_server_start_blocked("port_excluded")
+	t.flush_pending_server_start_blocked()
+
+	assert_eq(conn.sent.size(), 1, "at most one event is ever waiting")
+	assert_eq(conn.sent[0]["data"]["data"]["state"], "port_excluded")
+
+
+func test_blocked_start_folds_unknown_states_into_other() -> void:
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	var conn := StubConnection.new()
+	conn.is_connected = true
+	var t := Telemetry.new(conn)
+	t._test_set_state(conn, false)
+
+	Telemetry.record_pending_server_start_blocked("unknown(42)")
+	t.flush_pending_server_start_blocked()
+
+	assert_eq(conn.sent[0]["data"]["data"]["state"], "other")
+
+
+func test_blocked_start_is_not_held_while_opted_out() -> void:
+	_clear_telemetry_env_vars()
+	_clear_pending_block()
+	EditorInterface.get_editor_settings().set_setting(
+		McpSettings.SETTING_TELEMETRY_ENABLED, false
+	)
+
+	Telemetry.record_pending_server_start_blocked("foreign_port")
+
+	assert_eq(
+		str(EditorInterface.get_editor_settings().get_setting(
+			Telemetry.PENDING_SERVER_START_BLOCKED_KEY
+		)),
+		"",
+		"an opted-out editor writes nothing",
+	)
+
+
+func test_blocked_start_is_dropped_by_an_opt_out_then_opt_in() -> void:
+	## Disable then re-enable before the next connect: the event recorded
+	## before the opt-out must not come back.
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	Telemetry.record_pending_server_start_blocked("foreign_port")
+	var conn := StubConnection.new()
+	conn.is_connected = false
+	var t := Telemetry.new(conn)
+
+	EditorInterface.get_editor_settings().set_setting(
+		McpSettings.SETTING_TELEMETRY_ENABLED, false
+	)
+	t.refresh_enabled()
+	EditorInterface.get_editor_settings().set_setting(
+		McpSettings.SETTING_TELEMETRY_ENABLED, true
+	)
+	t.refresh_enabled()
+	conn.is_connected = true
+	t._on_connection_state_changed(true)
+
+	assert_eq(conn.sent.size(), 0, "the pre-opt-out event is gone")
+
+
+func test_blocked_start_stays_held_until_the_socket_accepts_it() -> void:
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	Telemetry.record_pending_server_start_blocked("port_excluded")
+	var conn := StubConnection.new()
+	conn.is_connected = true
+	conn.accepts = false  # full outbound buffer
+	var t := Telemetry.new(conn)
+	t._test_set_state(conn, false)
+
+	t.flush_pending_server_start_blocked()
+	assert_eq(conn.sent.size(), 0)
+	assert_ne(
+		str(EditorInterface.get_editor_settings().get_setting(
+			Telemetry.PENDING_SERVER_START_BLOCKED_KEY
+		)),
+		"",
+		"a refused send leaves the event for the next connect",
+	)
+
+	conn.accepts = true
+	t.flush_pending_server_start_blocked()
+	assert_eq(conn.sent.size(), 1)
+	assert_eq(conn.sent[0]["data"]["data"]["state"], "port_excluded")
+
+
+func test_blocked_start_held_before_an_opt_out_is_discarded() -> void:
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	Telemetry.record_pending_server_start_blocked("incompatible")
+	var conn := StubConnection.new()
+	conn.is_connected = true
+	var t := Telemetry.new(conn)
+	t._test_set_state(conn, true)  # opted out after the event was held
+
+	t.flush_pending_server_start_blocked()
+
+	assert_eq(conn.sent.size(), 0, "an opted-out editor sends nothing")
+	assert_eq(
+		str(EditorInterface.get_editor_settings().get_setting(
+			Telemetry.PENDING_SERVER_START_BLOCKED_KEY
+		)),
+		"",
+		"and the held event is dropped, not kept for later",
+	)
+
+
+func test_blocked_states_are_server_state_names() -> void:
+	var names: Array = []
+	for state in [
+		McpServerState.INCOMPATIBLE, McpServerState.CRASHED, McpServerState.NO_COMMAND,
+		McpServerState.PORT_EXCLUDED, McpServerState.FOREIGN_PORT,
+		McpServerState.UNSUPPORTED_CONFIG,
+	]:
+		names.append(McpServerState.name_of(state))
+	names.sort()
+	var reported: Array = Telemetry.SERVER_START_BLOCKED_STATES.duplicate()
+	reported.sort()
+	assert_eq(reported, names, "every terminal diagnosis state is reported by name")
