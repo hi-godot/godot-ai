@@ -2386,7 +2386,7 @@ static func _is_launcher_noise(line: String) -> bool:
 ## authority; `_blocked_probe_result` keeps `replaceable` false. It answers
 ## one question, "is that a Godot AI 3.x server?", so the user is told to
 ## quit the AI client whose bridge keeps it alive instead of hunting for a
-## foreign process. docs/server-lifecycle.md states the exception.
+## foreign process. docs/plugin-architecture.md#server-lifecycle states the exception.
 static func _untrusted_pre_v4_occupant_version(port: int, timeout_ms: int) -> String:
 	var client := HTTPClient.new()
 	if client.connect_to_host("127.0.0.1", port) != OK:

@@ -17,6 +17,6 @@ Two things worth knowing before you start:
 
 - **Python mocks do not catch GDScript bugs**, editor API regressions, or
   undo/redo breakage. A green `pytest` is not a verified change.
-- **Running a scene persists in-memory scene mutations to disk.** See
+- **Playing saves pending scene changes by default.** Use `project_run(autosave=False)` for a smoke test. Check file writes separately. See
   "Live-smoke scene hygiene" in [AGENTS.md](../../../AGENTS.md) before smoking
   against `main.tscn`.

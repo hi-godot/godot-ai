@@ -4,7 +4,7 @@ extends McpTestSuite
 ## Tests for Vision Routing (vision_routing.gd): the encrypted key storage,
 ## prompt building, and the deferred-reply conversion that replaces the raw
 ## screenshot with a text description for text-only models. The Groq HTTP
-## worker itself is live-verified in the editor (see docs/vision-routing.md).
+## worker itself is live-verified in the editor (see docs/testing.md#vision-routing).
 
 const VisionRoutingScript := preload("res://addons/godot_ai/vision_routing.gd")
 const EditorHandler := preload("res://addons/godot_ai/handlers/editor_handler.gd")

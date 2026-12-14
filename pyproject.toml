@@ -71,6 +71,7 @@ Documentation = "https://github.com/hi-godot/godot-ai#readme"
 
 [project.optional-dependencies]
 dev = [
+    "markdown-it-py>=3",  # offline documentation checks
     "pytest>=9.0.3",
     "pytest-asyncio>=0.24",
     "pytest-cov>=6.0",

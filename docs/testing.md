@@ -1,20 +1,8 @@
-# GDScript Testing — Writing and Running Test Suites
+# Test a game in Godot
 
-The plugin ships an in-editor GDScript test framework: `McpTestSuite` (base
-class: assertions + lifecycle hooks) and `McpTestRunner` (discovery, execution,
-result collection), invoked via the `test_run` MCP tool. It runs against
-**whatever project the connected editor has open** — godot-ai's own
-`tests/godot/`, or **your game** (any project with the plugin enabled — see
-[Testing your own game](#testing-your-own-game)).
-
-Sources of truth:
-[`test_suite.gd`](../plugin/addons/godot_ai/testing/test_suite.gd) (API),
-[`test_runner.gd`](../plugin/addons/godot_ai/testing/test_runner.gd) (runner),
-[`test_handler.gd`](../plugin/addons/godot_ai/handlers/test_handler.gd)
-(discovery), [`tools/testing.py`](../src/godot_ai/tools/testing.py) (MCP
-surface). CI policy and test-layer strategy live in
-[testing-strategy.md](testing-strategy.md); test-hygiene rules for
-contributors are in [AGENTS.md](../AGENTS.md).
+`test_run` runs GDScript suites in the connected editor's current project.
+Use `session_id` to [choose the editor](verification.md#choose-the-editor)
+when several projects are open.
 
 ## Skeleton
 
@@ -30,69 +18,18 @@ func test_something() -> void:   # every test_* method runs, alphabetical order
 ```
 
 Save as `res://tests/test_player.gd` in the open project, then call `test_run`.
-That's the whole loop.
 
 ## Discovery rules
 
-- Scanned directory: `res://tests/` in the currently open project, including
-  every subdirectory, so a test tree can mirror a feature-based source layout
-  (`res://tests/auth/login/test_login.gd`).
-- Hidden directories and any directory containing a `.gdignore` file are
-  skipped with everything below them, and links to directories are not
-  followed. Fixture scripts named `test_*.gd` belong in a `.gdignore`
-  directory; Godot also does not import resources there, so keep fixtures your
-  tests load (scenes, `.tres`) elsewhere.
-- Filename must match `test_*.gd`; the script must extend `McpTestSuite` and
-  be instantiable.
-- A file that fails to load (parse error, duplicate method, wrong base class)
-  is reported in the response's `load_errors` by its path relative to
-  `res://tests/`; the remaining suites still run.
-- `suite_name()` must be unique across the whole tree. When two scripts
-  return the same name, the one whose relative path sorts first runs and the
-  other is reported in `load_errors` with both paths, so a `suite=` filter
-  never matches two suites.
-- Suites run sorted by `suite_name()`; within a suite, `test_*` methods run in
-  alphabetical order.
-- A `suite=` filter that names no registered suite is an `INVALID_PARAMS`
-  protocol error carrying `suite` and `suites_available` in its error data,
-  not an empty run — `{"total": 0}` would be indistinguishable from a
-  silently truncated discovery (#882).
-- Test methods must be synchronous. The runner does not await coroutines — a
-  test that suspends at an `await` fails even if earlier assertions passed.
-  Awaiting a helper that completes synchronously does not suspend the test.
+The runner searches `res://tests/` recursively for `test_*.gd` scripts
+extending `McpTestSuite`. It skips hidden directories, directory links
+and folders containing `.gdignore`. Keep loadable assets outside ignored folders.
 
-## Complete minimal example
-
-Own-game flavor (`res://tests/test_player.gd`):
-
-```gdscript
-@tool
-extends McpTestSuite
-
-const PlayerScene := preload("res://player/player.tscn")
-
-func suite_name() -> String:
-	return "player"
-
-func test_player_instantiates() -> void:
-	var player = track(PlayerScene.instantiate())  # track() = freed after the test
-	assert_true(player is CharacterBody2D, "player root should be a CharacterBody2D")
-
-func test_speed_positive() -> void:
-	var player = track(PlayerScene.instantiate())
-	assert_gt(player.speed, 0.0, "speed must be positive")
-
-func test_selected_node_readable() -> void:
-	if EditorInterface.get_edited_scene_root() == null:
-		skip("no scene open")   # unmet precondition — counts as skipped, not passed
-		return
-	assert_true(EditorInterface.get_edited_scene_root().name != "")
-```
-
-Contributor flavor: plugin handler suites `preload` the handler in
-`suite_setup()` and assert on the `{"data": ...}` / `{"error": ...}` dict each
-handler returns. Reference pattern:
-[`tests/godot/tests/test_scene.gd`](../tests/godot/tests/test_scene.gd).
+Use a unique `suite_name()`. For duplicates the first relative path in sort
+order wins. Check `load_errors` for skipped scripts and duplicates.
+An unknown `suite` filter returns `INVALID_PARAMS` and `suites_available`.
+Suites run by name, then `test_*` methods alphabetically. Tests must run
+synchronously. Suspending at `await` fails a test.
 
 ## API reference — `McpTestSuite`
 
@@ -179,87 +116,58 @@ test_run session_id=mygame@7f9c3a10d8e426b1 # pin to one editor when several are
 Re-fetch the last results without re-running: `test_manage(op="results_get")`
 (accepts `verbose` in `params`), or read the resource `godot://test/results`.
 
-### Result shape
+### Test-run freshness after dependency edits
 
-```json
-{
-  "passed": 12, "failed": 1, "skipped": 2, "total": 15,
-  "duration_ms": 240,
-  "suites_run": ["player", "scene"], "suite_count": 2,
-  "failures": [
-    {"suite": "player", "test": "test_speed_positive",
-     "passed": false, "message": "Expected 0.0 > 0.0", "assertion_count": 1}
-  ],
-  "edited_scene": "res://main.tscn"
-}
-```
-
-- `failures` is present only when non-empty. `verbose=true` adds `results`
-  with every test (skipped entries carry `"skipped": true` and the skip
-  reason as `message`).
-- `load_errors` (array of `"file (reason)"` strings) appears when any
-  `test_*.gd` failed to load.
-- `edited_scene` is always present. `scene_warning` appears when there are
-  failures and the edited scene differs from the project's main scene — many
-  suites assume the main scene is open, so `scene_open` it and re-run before
-  treating those failures as real.
-- A suite aborted by `fail_setup` / `skip_suite` reports one entry with
-  `"test": "<suite_setup>"`.
-- Every executed test entry carries `duration_ms` (visible with
-  `verbose=true`) — use it to find the slow tests when a run approaches the
-  abort ceiling.
+Inspect `load_errors` and `cache_warning` even when a run passes. The runner
+reloads suites, but compiled consumers can still use old preloaded scripts.
+Restart the editor after changing a preloaded dependency, including nested
+helpers. A filesystem scan or plugin reload alone is insufficient.
 
 ## Long runs and the abort ceiling
 
-Live `test_run` calls service the WebSocket transport between tests, suite
-phases, and discovery script-loads, so a long suite no longer starves the
-server's keepalive and drops the MCP session. Three consequences:
+Call `test_run` directly. Batches reject `run_tests`. The runner services the
+connection between phases. Keep each test, setup and teardown well under
+20 seconds to prevent heartbeat timeouts. Check `duration_ms` in verbose results.
 
-- **Budget**: the v4 server grants each run a 300 s budget in the authenticated
-  command envelope. The plugin aborts between tests ~10 s before the budget
-  expires and replies with a `TEST_RUN_TIMEOUT` error carrying the partial
-  summary; full partial results stay available via
-  `test_manage(op="results_get")`. V4 does not accept pre-v4 protocol peers,
-  so there is no legacy no-budget fallback. The ceiling is **best-effort**:
-  it is only checked between atomic phases, so a test that starts just before
-  it can overshoot.
-- **Concurrent clients**: commands arriving from other MCP clients while a
-  run holds the editor are rejected immediately with a retryable
-  `EDITOR_NOT_READY` (`sub_code: EDITOR_TEST_RUNNING`) instead of timing
-  out — retry after the run, or fetch results with
-  `test_manage(op="results_get")`. A pathological command flood (>2048
-  packets in one run) closes the connection (code 1013) rather than
-  buffering stale commands; the run aborts with partials preserved.
-- **Residual limitation**: any single non-yielding phase longer than the
-  heartbeat window (~20-40 s) — one long test body, `suite_setup`/
-  `suite_teardown`, or a huge script load — still blocks servicing and ends
-  in a keepalive disconnect. That doubles as the fail-fast for genuinely
-  hung tests. Keep individual phases well under ~20 s; `duration_ms` in
-  verbose results identifies offenders.
-
-`run_tests` is rejected inside `batch_execute` — a batch executes
-synchronously with no transport servicing (and a 30 s server budget), which
-is exactly the starvation this design removes. Call `test_run` directly.
+The 300-second budget includes a roughly ten-second margin. The runner
+checks between phases, so a long phase can overshoot. On `TEST_RUN_TIMEOUT`
+inspect partial results with `test_manage(op="results_get")`. Other callers
+receiving `EDITOR_NOT_READY` with `EDITOR_TEST_RUNNING` should retry after
+the run. More than 2,048 packets during a run can close the connection.
 
 ## Testing your own game
 
-Everything above works in any project with the plugin enabled: discovery is
-`res://tests/` of whatever project the connected editor has open, and
-`McpTestSuite` is a global class registered by the plugin. A typical loop with
-an AI client: ask it to *"write a test suite for the player controller and run
-it"* — it creates `res://tests/test_player.gd` (e.g. via `script_create`),
-calls `test_run`, and iterates on the failures.
+Save your [suite](#skeleton) under `res://tests/` with the plugin enabled.
+Avoid modal dialogs, scene changes and starting or stopping the game from
+a test. Use `skip()` when prerequisites are missing. Track objects you
+create with `track()` and name temporary scene nodes `_McpTest*`.
 
-Constraints (tests run synchronously on the editor's main thread):
+## Screenshots
 
-- Don't open modal dialogs, switch scenes, or start/stop the game from a test
-  — these block or invalidate the runner mid-run. Test the validation paths
-  synchronously and `skip()` on unmet preconditions (see the
-  "validation only" sections in
-  [`test_scene.gd`](../tests/godot/tests/test_scene.gd)).
-- Keep per-test work small: each test (and each `suite_setup`/teardown)
-  should stay well under ~20 s so transport servicing between phases keeps
-  the MCP session alive, and the whole run must finish within `test_run`'s
-  300 s budget (see "Long runs and the abort ceiling" above).
-- Free what you create: `track()` for objects and out-of-tree nodes, or the
-  `_McpTest*` name prefix for scene nodes.
+`editor_screenshot` captures scene content. It cannot show editor docks or the
+Inspector. For startup or update UX checks, inspect the actual editor window.
+
+| Call | When to use it |
+| --- | --- |
+| `editor_screenshot(source="viewport")` | 3D scene in the editor (default). Set `view_target` before adjusting coverage or angles. |
+| `editor_screenshot(source="viewport_2d")` | 2D scene. Keep the current pan and zoom or target one visible Control or textured Sprite2D. |
+| `editor_screenshot(source="cinematic")` | View through the current Camera3D, falling back to the first camera. |
+| `editor_screenshot(source="game")` | Runtime menus, animation or effects. Start with `project_run` and wait for `game_capture_ready`. |
+
+If game capture times out, check `game_status` and the editor log for boot
+errors, confirm the `_mcp_game_helper` autoload and start a fresh play cycle.
+See [playtesting](TOOLS.md#run-the-game-and-diagnose-errors) and the
+[archived capture troubleshooting guide](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/screenshot-testing.md).
+
+## Vision routing
+
+For text-only clients, open **Clients & Tools → Settings → Vision Routing**.
+Routing is off by default. Enabling it sends single screenshots and a prompt
+to your selected external provider, even with `include_image=false`. Review
+the provider's privacy terms and pricing before enabling it.
+
+Choose an image-capable model, enter its ID and key and click **Test Connection**.
+`GROQ_API_KEY`, `GOOGLE_API_KEY` or `XAI_API_KEY` overrides the corresponding key
+stored in Editor Settings. Treat stored keys as locally recoverable.
+A successful call returns `vision_description`. On failure the original image
+passes through with a note. Turn routing off for image-capable clients.

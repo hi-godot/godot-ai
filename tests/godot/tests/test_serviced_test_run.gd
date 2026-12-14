@@ -4,7 +4,7 @@ extends McpTestSuite
 ## Tests for the serviced test-run path (transport-starvation fix):
 ## McpTestRunner.run_suites_serviced outcome contract, the handler's budget
 ## validation + outcome→envelope mapping, and McpConnection's exclusive-run
-## servicing primitives. See docs/test-run-transport-starvation-plan.md.
+## servicing primitives. See docs/testing.md#long-runs-and-the-abort-ceiling.
 ##
 ## NOTE: nothing here calls TestHandler.run_tests() end-to-end — that would
 ## recursively re-run the whole corpus from inside itself. The live path is

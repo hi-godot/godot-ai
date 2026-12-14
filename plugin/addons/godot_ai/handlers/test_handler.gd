@@ -10,7 +10,7 @@ extends "res://addons/godot_ai/handlers/command_handler.gd"
 ## ceiling derived from the server-provided time budget. Direct callers,
 ## unit-test fixtures, and batch contexts (no request id / no connection)
 ## keep the legacy fully-synchronous behavior with no ceiling.
-## See docs/test-run-transport-starvation-plan.md.
+## See docs/testing.md#long-runs-and-the-abort-ceiling.
 
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 

@@ -247,7 +247,7 @@ async def editor_screenshot(
         "note",
         # Vision Routing: when the plugin routes a screenshot through a vision
         # API, the image is replaced by a placeholder and the text description
-        # rides here so text-only models can read it (docs/vision-routing.md).
+        # rides here so text-only models can read it (docs/testing.md#vision-routing).
         "vision_description",
         "routed_via",
     ):

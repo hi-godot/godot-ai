@@ -1303,7 +1303,7 @@ last shared tag).
   [#1001](https://github.com/hi-godot/godot-ai/pull/1001); ships in the next
   release.
 - The limits accepted for 4.0.0 after independent review are recorded in
-  [docs/self-update.md](self-update.md#known-limits-400).
+  [docs/self-update.md](self-update.md#known-limits).
 
 ## Earlier releases
 

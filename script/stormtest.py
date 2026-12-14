@@ -11,8 +11,8 @@ and error hot-spots per tool.
 Each worker is its own MCP connection. Legacy runs follow the active session;
 locked runs prove an explicit endpoint/project/editor identity, and the
 multi-editor profile session-pins every scheduled operation. Writes are
-namespaced per-worker (`<root>/wN/...`). Disk artifacts land under
-res://_stormtest/ in each target project.
+namespaced per-worker (`<root>/wN/...`). Scratch files land under
+res://_stormtest/. Exploratory runs can also change project.godot.
 
 Reads dominate the op mix (like real traffic); writes exercise most domains.
 Locked input-map coverage is read-only so project.godot remains unchanged.
@@ -41,7 +41,7 @@ optionally --trace-out or --replay-trace. See
 docs/verification/storm-profiles-v1.json.
 
     Default ≈ 1000 calls.  Brutal: SS_WORKERS=12 SS_WAVES=30 (≈ 9000 calls).
-    Reads-only smoke: SS_RELOAD=0.
+    SS_RELOAD=0 skips reloads. It still writes files and can change project.godot.
     Windows-friendly reload survival check: SS_RELOAD_MODE=isolated.
 """
 

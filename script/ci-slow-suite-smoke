@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regression harness for test_run transport starvation
-# (docs/test-run-transport-starvation-plan.md).
+# (docs/testing.md#long-runs-and-the-abort-ceiling).
 #
 # Copies a ~50s main-thread-blocking fixture suite into tests/godot/tests/,
 # runs it via the test_run MCP tool, and asserts the ORIGINAL request

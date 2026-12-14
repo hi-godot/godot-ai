@@ -163,23 +163,23 @@ your user. On Windows, Godot AI does not guarantee isolation from other
 local accounts.
 
 [Security model](plugin-architecture.md#security-model) ·
-[Package trust boundaries](packaging-distribution.md)
+[Package trust boundaries](releasing.md#package-trust-boundaries)
 
 </details>
 
 ## Privacy
 
 Telemetry records a random installation ID, tool usage, errors, timing,
-platform, and version. It excludes code, scene contents, and project and file
-names. [Opt out](TELEMETRY.md) in the editor or set
+platform, and version. It excludes code, scene contents, and file paths. Session IDs
+use a short hash in place of the project folder name. [Opt out](TELEMETRY.md) in the editor or set
 `GODOT_AI_DISABLE_TELEMETRY=true` or `DISABLE_TELEMETRY=true`.
 
 ## Docs and help
 
 - [Tools, operations, and resources](TOOLS.md) ·
   [Write and run tests for your game](testing.md) ·
-  [Community addons and custom tools](community-addons.md)
-- [Linux troubleshooting](troubleshooting-linux.md) (Bazzite, Steam, Flatpak) ·
+  [Community addons and custom tools](CONTRIBUTING.md#community-addons)
+- [Linux troubleshooting](steam-capability-directory.md) (Bazzite, Steam, Flatpak) ·
   [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md) ·
   [Discord](https://discord.gg/FDZ5fr2QkP) for questions and showcases ·
