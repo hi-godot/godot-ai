@@ -185,3 +185,76 @@ def test_http_lease_failure_uses_stderr_only(monkeypatch, capsys) -> None:
     assert captured.out == ""
     assert "ATTACH_START_FAILED" in captured.err
     assert "lease refused" in captured.err
+
+
+def _fail_with(code: str):
+    async def fail(*_args):
+        raise AttachStartupError(code, "blocked", hint="free the port", exit_code=98)
+
+    return fail
+
+
+def test_startup_failure_is_recorded_by_code_then_flushed(monkeypatch, capsys) -> None:
+    """A bridge that cannot start never reaches a server, so it reports the
+    failure itself: the code only, flushed before the process exits."""
+    from godot_ai import telemetry
+
+    calls: list[object] = []
+    monkeypatch.setattr(telemetry, "record_failure", lambda *args: calls.append(args))
+    monkeypatch.setattr(telemetry, "shutdown_if_initialized", lambda: calls.append("flushed"))
+    monkeypatch.setattr(attach_main_module, "run_attach", _fail_with("PORT_OCCUPIED"))
+
+    with pytest.raises(SystemExit) as exc_info:
+        attach_main_module.main([])
+
+    assert calls == [("attach", "PORT_OCCUPIED"), "flushed"]
+    assert exc_info.value.code == 98
+    assert capsys.readouterr().out == "", "stdout stays clean for the stdio transport"
+
+
+def test_unlisted_startup_failure_code_is_recorded_as_other(monkeypatch) -> None:
+    from godot_ai import telemetry
+
+    calls: list[object] = []
+    monkeypatch.setattr(telemetry, "record_failure", lambda *args: calls.append(args))
+    monkeypatch.setattr(telemetry, "shutdown_if_initialized", lambda: None)
+    monkeypatch.setattr(attach_main_module, "run_attach", _fail_with("C:/Users/someone/project"))
+
+    with pytest.raises(SystemExit):
+        attach_main_module.main([])
+
+    assert calls == [("attach", "other")]
+
+
+def test_telemetry_error_never_changes_the_startup_exit(monkeypatch, capsys) -> None:
+    from godot_ai import telemetry
+
+    def boom(*_args):
+        raise RuntimeError("telemetry is broken")
+
+    monkeypatch.setattr(telemetry, "record_failure", boom)
+    monkeypatch.setattr(attach_main_module, "run_attach", _fail_with("PORT_OCCUPIED"))
+
+    with pytest.raises(SystemExit) as exc_info:
+        attach_main_module.main([])
+
+    assert exc_info.value.code == 98
+    assert "PORT_OCCUPIED" in capsys.readouterr().err
+
+
+def test_reported_startup_failures_cover_every_code_the_bridge_raises() -> None:
+    """A new AttachStartupError code must be added to the reported set, or it
+    is silently folded into "other"."""
+    import re
+    from pathlib import Path
+
+    attach_dir = Path(attach_main_module.__file__).parent
+    raised: set[str] = set()
+    for source in attach_dir.glob("*.py"):
+        text = source.read_text(encoding="utf-8")
+        for literal, enum_member in re.findall(
+            r'AttachStartupError\(\s*(?:"([A-Z_]+)"|ErrorCode\.([A-Z_]+)\.value)', text
+        ):
+            raised.add(literal or enum_member)
+    assert raised, "found no AttachStartupError codes; regex drift?"
+    assert raised == set(attach_main_module._REPORTED_STARTUP_FAILURES)

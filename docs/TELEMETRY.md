@@ -85,7 +85,9 @@ Allowlist (mirrored in `plugin/addons/godot_ai/telemetry.gd` and
 `src/godot_ai/transport/websocket.py::_PLUGIN_EVENT_NAMES`):
 - `dock_startup` — dock loaded
 - `plugin_reload` — `set_plugin_enabled(false→true)` outcome
-- `self_update` — `success`, `failed_clean`, or `failed_mixed`
+- `self_update` — `started` when an update begins downloading, then
+  `success`, `failed_clean`, or `failed_mixed` after the restart. Comparing
+  the two shows updates that began and never reported an outcome.
 - `dev_server_toggle` — managed server start/restart/stop button activity (the
   legacy event name is retained for telemetry-schema continuity)
 - `server_start_blocked` — the editor could not start or adopt a server. It
@@ -95,6 +97,20 @@ Allowlist (mirrored in `plugin/addons/godot_ai/telemetry.gd` and
   report through, so the event is held in EditorSettings and sent the next
   time an editor connects; at most one is ever waiting. Nothing is held
   while telemetry is off, and an event held before an opt-out is discarded.
+
+### Attach bridge startup failures
+When `godot-ai attach` (the bridge an AI client launches) cannot start, it
+sends one `failure` record before exiting:
+- `component` — always `attach`
+- `error` — the startup error code: `PORT_OCCUPIED`,
+  `CAPABILITY_DIR_INACCESSIBLE`, `BACKEND_START_FAILED`,
+  `BACKEND_START_TIMEOUT`, `BACKEND_CAPABILITY_UNAVAILABLE`,
+  `BACKEND_UNVERIFIABLE`, `NEW_CLIENT_SESSION_REQUIRED`, `ATTACH_LOCK_ERROR`,
+  `ATTACH_LOCK_TIMEOUT`, `ATTACH_RUNTIME_DIR_ERROR`, or `other`
+
+No port number, path or message is sent. The bridge honors the same opt-out
+as the server, including its `--disable-telemetry` flag, and waits at most
+two seconds for the record to leave before it exits.
 
 ### What we never collect
 - Source code, scene contents, file paths

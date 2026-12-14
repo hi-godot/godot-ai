@@ -295,8 +295,10 @@ _PLUGIN_EVENT_NAMES: frozenset[str] = frozenset(
 ## stop delivering opt-outs. Not in ``_PLUGIN_EVENT_NAMES``: that allowlist
 ## gates events the server *records*, and this is the opposite.
 TELEMETRY_OPT_OUT_EVENT = "telemetry_opt_out"
+## "started" is sent before the download begins; the other three are
+## outcomes, recorded after the restart.
 _SELF_UPDATE_STATUSES: frozenset[str] = frozenset(
-    {"success", "failed_clean", "failed_mixed", "unknown"}
+    {"started", "success", "failed_clean", "failed_mixed", "unknown"}
 )
 _PLUGIN_RELOAD_SOURCES: frozenset[str] = frozenset({"dock_button", "mcp_tool", "unknown"})
 _DEV_SERVER_ACTIONS: frozenset[str] = frozenset({"start", "stop", "unknown"})
