@@ -1089,7 +1089,7 @@ def test_verify_pypi_requires_both_unyanked_exact_public_files(pair, monkeypatch
 # installer scripts in-process, so the capsule must carry them, and the bridge
 # must trust the same signing key as the v4 updater.
 
-BRIDGE_ROOT = support.ROOT / "migration_bridge"
+BRIDGE_ROOT = support.ROOT / "script/migration_bridge"
 BRIDGE_SCRIPTS = {
     "migration_bridge.gd",
     "migration_coordinator.gd",
