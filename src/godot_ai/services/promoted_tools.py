@@ -8,7 +8,7 @@ cannot validate params or surface the tool natively. A spec that sets
 ``tools/list_changed`` broadcast the catalog already emits.
 
 Budget: the repo deliberately caps its tool surface (see
-``docs/CONTRIBUTING.md#adding-a-tool``), so promotion is capped at
+``docs/plugin-architecture.md#exposure-custom_manage-vs-promoted``), so promotion is capped at
 ``MAX_PROMOTED_TOOLS``; overflow tools stay fully reachable through
 ``custom_manage`` and the cap is logged once per sync.
 

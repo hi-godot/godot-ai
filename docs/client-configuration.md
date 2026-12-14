@@ -100,6 +100,14 @@ header works only until the next server start.
    wrappers and panel instructions. Quote each argument for the remote
    shell and preserve the version, dependency cutoff, Python selection,
    ports, domain exclusions and telemetry options.
+
+   If the panel says **Attach launch command unavailable**, start Godot where
+   it can run `uvx` and reopen the panel. Alternatively, with a matching
+   `godot-ai` installation on the editor host, use its absolute path and the
+   dock's ports, for example `/opt/bin/godot-ai attach --port 8642 --ws-port 9500`.
+   Add `--disable-telemetry` if opted out and `--exclude-domains` with your
+   comma-separated exclusions, if any. For a local sandbox, use this command
+   directly in the client's stdio entry. Only remote clients need the SSH step.
 3. On the client machine, put that launch command in the last SSH argument
    as one JSON string. Escape any quotes and backslashes for JSON.
 
@@ -120,10 +128,7 @@ header works only until the next server start.
    persisting the entry, connect once by hand from the client machine
    (`ssh -T you@<host> true`), check the host key fingerprint, and accept it so
    `known_hosts` carries it; do not turn off host-key checking to skip that
-   step. The version
-   pin must share the installed plugin's major version (4.x with a 4.x
-   plugin) or the bridge refuses the server. Within a major version a running
-   bridge keeps serving across plugin updates.
+   step. The bridge and plugin must share a major version.
 4. **Host name:** Docker Desktop on Windows or macOS resolves
    `host.docker.internal` to the host; Docker Engine on Linux needs
    `--add-host=host.docker.internal:host-gateway` on the container. From WSL2

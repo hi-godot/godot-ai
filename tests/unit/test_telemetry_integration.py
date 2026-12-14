@@ -454,6 +454,9 @@ class TestPluginEventAllowlist:
         for name, data in (
             ("plugin_reload", {"success": "yes", "source": "shell"}),
             ("dev_server_toggle", {"action": "restart"}),
+            ("server_start_blocked", {"state": "foreign_port", "port": 8642, "message": "x"}),
+            ("server_start_blocked", {"state": "C:\\Users\\someone"}),
+            ("self_update", {"status": "started", "from_version": "4.6.1", "to_version": "4.6.2"}),
         ):
             _run_handle_event(
                 stub,  # type: ignore[arg-type]
@@ -464,7 +467,7 @@ class TestPluginEventAllowlist:
                     "data": {"name": name, "data": data},
                 },
             )
-        _wait_for_plugin_events(captured, 2)
+        _wait_for_plugin_events(captured, 5)
 
         plugin_events = [r for r in captured if r.record_type is tel.RecordType.PLUGIN_EVENT]
         assert plugin_events[0].data == {
@@ -474,6 +477,23 @@ class TestPluginEventAllowlist:
         assert plugin_events[1].data == {
             "event_name": "dev_server_toggle",
             "action": "unknown",
+        }
+        ## Only the state name is kept; a port, a message or an unknown state
+        ## never reaches the record.
+        assert plugin_events[2].data == {
+            "event_name": "server_start_blocked",
+            "state": "foreign_port",
+        }
+        assert plugin_events[3].data == {
+            "event_name": "server_start_blocked",
+            "state": "other",
+        }
+        ## "started" counts an update attempt; it is a status, not "unknown".
+        assert plugin_events[4].data == {
+            "event_name": "self_update",
+            "status": "started",
+            "from_version": "4.6.1",
+            "to_version": "4.6.2",
         }
 
     def test_unknown_event_dropped(self, captured) -> None:
@@ -595,3 +615,41 @@ class TestRuntimeTelemetryOptOut:
         self._dispatch(reg, "demo@a3f2", {})
 
         assert tel.live_telemetry_enabled() is False
+
+
+class TestUpdateStartIsSentAtOnce:
+    """The update that follows a `started` event hard-kills the server, which
+    skips the shutdown flush, so that one event is flushed as it is recorded."""
+
+    def _send(self, captured, monkeypatch, status: str) -> list[str]:
+        from godot_ai.transport import websocket as ws_mod
+
+        flushes: list[str] = []
+        monkeypatch.setattr(ws_mod, "flush_now_if_initialized", lambda: flushes.append(status))
+        reg = SessionRegistry()
+        reg.register(
+            Session(
+                session_id="demo@a3f2",
+                godot_version="4.4.1",
+                project_path="/tmp/demo",
+                plugin_version="0.0.1",
+            )
+        )
+        captured.clear()
+        _run_handle_event(
+            types.SimpleNamespace(registry=reg),  # type: ignore[arg-type]
+            "demo@a3f2",
+            {
+                "type": "event",
+                "event": "plugin_event",
+                "data": {"name": "self_update", "data": {"status": status}},
+            },
+        )
+        _wait_for_plugin_events(captured, 1)
+        return flushes
+
+    def test_started_flushes(self, captured, monkeypatch) -> None:
+        assert self._send(captured, monkeypatch, "started") == ["started"]
+
+    def test_outcomes_wait_for_the_interval(self, captured, monkeypatch) -> None:
+        assert self._send(captured, monkeypatch, "success") == []

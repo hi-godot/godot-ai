@@ -38,9 +38,10 @@ The three authority values are deliberately separate:
 - `TransportAuthority` contains the HTTP/WS ports, server instance ID, and the
   two independent private capabilities. Its public snapshot omits both
   secrets. It permits authenticated communication, not process control.
-- `OwnedProcessGrant` binds a PID to a process fingerprint captured after the
-  launched backend publishes and proves its capability record. Stop/restart
-  rechecks that exact identity before killing anything.
+- `OwnedProcessGrant` binds a PID to a process fingerprint. `_complete_launch()`
+  records the launcher so Stop can end it before the backend publishes its
+  capability record. After proof, `_complete_prove()` replaces that grant with
+  the backend's. Stop and Restart recheck process identity before termination.
 - `ReplacementAuthorization` is created only from an explicit Dock intent. It
   is short-lived, bound to one instance/version/port tuple, and spend-once.
   Re-probing must match that tuple before replacement proceeds.

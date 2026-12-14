@@ -462,7 +462,7 @@ def build_instructions(exclude: set[str]) -> str:
 
 
 def _startup_record_data(
-    client: GodotClient, ws_port: int, lifespan_start_ms: float
+    client: GodotClient, ws_port: int, lifespan_start_ms: float, http_port: int | None = None
 ) -> dict[str, Any]:
     """Build the STARTUP telemetry payload (#761 follow-up).
 
@@ -473,12 +473,18 @@ def _startup_record_data(
     client's value is the behavior the process actually runs with — a
     fresh env read could disagree with it.
     """
-    return {
+    data: dict[str, Any] = {
         "server_version": _SERVER_VERSION,
         "ws_port": ws_port,
         "lifespan_start_ms": lifespan_start_ms,
         "diagnostic_hints_suppressed": client.default_hint_policy == "discard",
     }
+    ## The HTTP port is the one 4.6 moved for new installs (8642), and the one
+    ## a foreign process can hold. Omitted when this process does not serve
+    ## HTTP on a known port.
+    if http_port is not None:
+        data["http_port"] = http_port
+    return data
 
 
 ACCEPT_FAILED_MESSAGE = "Accept failed on a socket"
@@ -863,7 +869,10 @@ def create_server(
                 record_telemetry(
                     RecordType.STARTUP,
                     _startup_record_data(
-                        client, ws_port, (time.perf_counter() - start_clk) * 1000.0
+                        client,
+                        ws_port,
+                        (time.perf_counter() - start_clk) * 1000.0,
+                        http_port,
                     ),
                 )
                 record_milestone(MilestoneType.FIRST_STARTUP)

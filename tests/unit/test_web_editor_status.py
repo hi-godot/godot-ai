@@ -22,6 +22,15 @@ async def test_free_port_launches_editor(monkeypatch, tmp_path):
     connect.assert_called_once_with(("127.0.0.1", 8123), timeout=2)
 
 
+async def test_refused_connection_with_pinned_session_does_not_launch(monkeypatch, tmp_path):
+    monkeypatch.setenv("GODOT_AI_SESSION_ID", "pinned")
+    monkeypatch.setattr(
+        probe.socket, "create_connection", MagicMock(side_effect=ConnectionRefusedError)
+    )
+    with pytest.raises(SystemExit, match="GODOT_AI_SESSION_ID"):
+        await probe.status(URL, tmp_path)
+
+
 async def test_occupied_port_requires_authentication(monkeypatch, tmp_path):
     monkeypatch.setattr(probe.socket, "create_connection", MagicMock())
     monkeypatch.setattr(probe, "raw_capability", MagicMock(side_effect=RuntimeError("missing")))

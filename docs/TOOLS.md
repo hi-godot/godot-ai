@@ -207,7 +207,7 @@ that the call created.
 |----|---------|
 | `shader_create(resource_path, code, overwrite=false, shader_type="spatial")` | Validate + atomically write a `.gdshader` or `.gdshaderinc`. |
 | `shader_get(path)` | Full source + parsed metadata. Resource form: `godot://shader/{path*}`. |
-| `shader_validate(code, kind="shader", shader_type="spatial", base_dir="")` | Parse/type-check source without writing anything. |
+| `shader_validate(code, kind="shader", shader_type="spatial", base_dir="")` | Check code without changing the destination shader. Temporary files require writable space in `user://` or the supplied `base_dir`. |
 | `shader_patch(path, old_text, new_text, replace_all=false)` | Exact-match edit, revalidated before replacement. |
 
 For example, create a shader with one uniform.

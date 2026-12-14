@@ -1,10 +1,7 @@
 # Godot AI Telemetry
 
-Godot AI includes pseudonymous telemetry that helps us
-understand which tools are used, surface performance regressions, and
-prioritize bug fixes. This document covers what is collected, where it
-goes, and how to opt out. All telemetry code is open source and lives in
-`src/godot_ai/telemetry.py` and `plugin/addons/godot_ai/telemetry.gd`.
+Godot AI uses pseudonymous telemetry to track usage, performance and failures.
+[Opt out](#opting-out) in the editor or via an environment variable.
 
 ## Privacy first
 
@@ -14,17 +11,10 @@ goes, and how to opt out. All telemetry code is open source and lives in
   name with the first eight hex characters of `sha256(customer_uuid + slug)`.
   The hash stays consistent on that install. Common names may still be
   guessable because events also include the installation ID.
-- **Successful tool calls are counted, not logged one by one**: only
-  failures are sent as individual events. Successes are reduced to a count
-  and a coarse latency histogram per tool per ~15-minute window (see
-  "Tool & resource execution" below), so the timing and order of what you
-  did in the editor never leaves the process.
-- **Batched and non-blocking**: events go through a bounded in-process
-  queue and a single daemon worker that sends them in one batched request
-  roughly every 15 minutes, plus once when the server shuts down. Telemetry
-  failures never propagate to tool callers.
-- **Easy opt-out**: Respects opt-out via environment variable or through
-  in-editor settings menu. See "Opting out" below.
+- **Tool usage.** The server groups successes into counts and latency histograms.
+  It reports failed calls and resource requests individually.
+- **Delivery.** A background worker sends batches about every 15 minutes and
+  at shutdown. Update starts and bridge startup failures can send immediately.
 
 ## What we collect
 
@@ -50,21 +40,13 @@ the window since the previous flush. Its `data` holds `window_start` /
   bounds of 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000 and
   60000 ms, the last bucket counting everything slower (`ok` = `sum(h)`)
 
-No per-call timestamps or exact durations are kept for successful calls.
-This is strictly less data than earlier versions sent, which recorded
-every successful call as its own event.
+Successful calls have no individual timestamps or exact durations.
 
 ### Startup
-A single `startup` record on server lifespan enter:
-- `server_version`
-- `ws_port`
-- `lifespan_start_ms` (time from lifespan begin to telemetry emit)
-- `diagnostic_hints_suppressed` — whether the client's default diagnostic
-  hint policy is `discard` (the `GODOT_AI_SUPPRESS_DIAGNOSTIC_HINTS`
-  escape hatch). Read from the constructed client, not the env var, so
-  the flag reflects actual behavior. A single boolean derived from a
-  config flag — no new identifying data.
-- `FIRST_STARTUP` milestone (one-shot, persisted to `milestones.json`)
+
+The server reports `server_version`, `ws_port`, `http_port` when known,
+`lifespan_start_ms` and `diagnostic_hints_suppressed` (whether the default
+hint policy is `discard`). It records `FIRST_STARTUP` once in `milestones.json`.
 
 ### Connection events
 - `godot_connection` on plugin connect / disconnect: `godot_version`,
@@ -78,9 +60,32 @@ Allowlist (mirrored in `plugin/addons/godot_ai/telemetry.gd` and
 `src/godot_ai/transport/websocket.py::_PLUGIN_EVENT_NAMES`):
 - `dock_startup` — dock loaded
 - `plugin_reload` — `set_plugin_enabled(false→true)` outcome
-- `self_update` — `success`, `failed_clean`, or `failed_mixed`
-- `dev_server_toggle` — managed server start/restart/stop button activity (the
-  legacy event name is retained for telemetry-schema continuity)
+- `self_update` — `started` is sent immediately when downloading begins.
+  The outcome is `success`, `failed_clean` or `failed_mixed`.
+- `dev_server_toggle` — managed server start, restart or stop button activity.
+- `server_start_blocked` — the editor could not start or adopt a server. It
+  carries one field, `state`: `incompatible`, `crashed`, `no_command`,
+  `port_excluded`, `foreign_port`, `unsupported_config` or `other`. No port
+  number, path or message is sent. A blocked start usually has no server to
+  report through, so the event is held in EditorSettings and sent the next
+  time an editor connects; at most one is ever waiting, and it stays held
+  until a connection accepts it. Nothing is held while telemetry is off, and
+  an event held before an opt-out is discarded when the opt-out is applied.
+
+### Attach bridge startup failures
+When `godot-ai attach` (the bridge an AI client launches) cannot start, it
+sends one `failure` record before exiting:
+- `component` — always `attach`
+- `error` — the startup error code: `PORT_OCCUPIED`,
+  `CAPABILITY_DIR_INACCESSIBLE`, `BACKEND_START_FAILED`,
+  `BACKEND_START_TIMEOUT`, `BACKEND_CAPABILITY_UNAVAILABLE`,
+  `BACKEND_UNVERIFIABLE`, `NEW_CLIENT_SESSION_REQUIRED`, `ATTACH_LOCK_ERROR`,
+  `ATTACH_LOCK_TIMEOUT`, `ATTACH_RUNTIME_DIR_ERROR`, `ATTACH_START_FAILED`
+  (the backend lease could not be set up), or `other`
+
+No port number, path or message is sent. The bridge honors the same opt-out
+as the server, including its `--disable-telemetry` flag, and waits at most
+two seconds for the record to leave before it exits.
 
 ### Fields excluded from telemetry payloads
 - Source code, scene contents, file paths
@@ -95,20 +100,13 @@ events to the maintainers' endpoint. There are two ways to opt out:
 
 ### Via the editor UI
 
-Click "Clients & Tools" in the Godot AI dock, open the "Settings" tab, and
-switch "Telemetry" off. The change is saved as soon as you flip the switch;
-there is no Apply button. Turning it off reaches the running server right
-away (see below). Turning it back on takes effect the next time the server
-starts. The preference is persisted in EditorSettings and survives across
-editor restarts.
+Turn off **Godot AI → Clients & Tools → Settings → Telemetry**. Godot saves
+the preference in Editor Settings. The current server stops sending immediately.
+Enabling telemetry again takes effect on the next server start.
 
-The preference reaches both server-spawn paths: plugin-spawned servers get
-`GODOT_AI_DISABLE_TELEMETRY` injected into their environment at spawn time,
-and client-owned `godot-ai attach` entries carry `--disable-telemetry` on
-their argv (the bridge sets the same env var for itself and any backend it
-spawns). Attach entries written before the toggle changed read as
-`configured_mismatch` — re-run Configure so the client relaunches the bridge
-with the current preference.
+Godot passes `GODOT_AI_DISABLE_TELEMETRY` to servers it starts. Reconfigure
+existing client entries so `godot-ai attach` gets `--disable-telemetry` and
+passes the preference to any server it launches.
 
 ### Reaching a server the plugin did not spawn
 
@@ -133,39 +131,20 @@ export GODOT_AI_DISABLE_TELEMETRY=true
 export DISABLE_TELEMETRY=true
 ```
 
-If either of the above environment variables is enabled, the opt-out is
-saved to Godot's editor settings and will persist between runs. Similarly,
-if an environment variable is explicitly set and disabled, that will be
-persisted to the editor settings.
-
-If telemetry is disabled, any local telemetry files are removed upon server
-startup.
+Explicit environment values update the editor preference across restarts.
 
 ### Effect
 
-On opt-out, the collector enters disabled mode. No records are enqueued,
-no UUID is generated, no worker thread is spawned, and no data directory
-is created. Existing local telemetry files (`customer_uuid.txt`,
-`milestones.json`) are deleted on the next server startup. The plugin-side
-helper honors the same variables and stops buffering events.
-
-A *runtime* opt-out — a later in-process env change, or the latched
-`telemetry_opt_out` event — arrives after those startup decisions were already
-made, so it is narrower: records and sends stop immediately, but an already-
-spawned worker thread stays idle rather than exiting and local files already on
-disk are left alone. They are cleaned up the next time that server starts with
-telemetry disabled.
+A disabled server starts without creating an ID, worker or telemetry directory.
+It removes existing telemetry files. Opting out during a run stops collection
+and discards queued events. The worker stays idle and files remain until the
+next startup with telemetry disabled.
 
 ## Endpoint configuration
 
-Telemetry POSTs to a baked-in default endpoint operated by the
-godot-ai maintainers. Each request body is a batch,
-`{"events": [<record>, ...]}` (at most 500 records per request), sent at
-most once per flush interval — 15 minutes by default — and once more when
-the server shuts down. Records still queued when telemetry is opted out
-are discarded unsent. The endpoint URL lives in
-``TelemetryConfig.DEFAULT_ENDPOINT`` (`src/godot_ai/telemetry.py`); see
-the source for the current value.
+The default endpoint is `TelemetryConfig.DEFAULT_ENDPOINT` in
+`src/godot_ai/telemetry.py`. Each POST contains an `events` array with
+up to 500 records.
 
 Self-hosters and CI flows can override the destination:
 
@@ -206,7 +185,9 @@ Two files:
 - `customer_uuid.txt` — random installation ID
 - `milestones.json` — one-shot event ledger (so each FIRST_X fires once)
 
-To reset these records, close the server and remove only those two files.
+Servers on different ports share these files. To reset them, close editors
+and AI clients that could restart a server, stop all Godot AI servers for
+this account, then remove only these two files.
 
 ## Adding a new plugin event
 
