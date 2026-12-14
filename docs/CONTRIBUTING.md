@@ -51,19 +51,27 @@ A broken checkout can make the entire add-on appear deleted.
 Set `GODOT_BIN` to your Godot executable. From your checkout, run
 `script/open-godot-here` in Bash or `& $env:GODOT_BIN --editor --path .\tests\godot`
 in PowerShell. Projects can share a server. [Confirm the target](verification.md#choose-the-editor)
-before writing and check which Python source tree the server loaded.
+before writing. The session identifies the editor. The server can run another checkout’s Python code.
 
 ## Development server
 
-For Python auto-reload, use **Start Dev Server** in the dock or launch
-`script/serve-this-worktree` in Bash or `.\script\serve-this-worktree.ps1`
-in PowerShell from the checkout. The terminal launcher uses
-the root repository’s virtual environment with this checkout’s `src/` first.
-The terminal owns that process. Stop it there when finished.
+Enable **Developer mode** in the Godot AI dock to see **Start Managed Server**
+or **Restart Managed Server**. An external server stays under its launcher's control.
 
-> **Check both ports first.** The terminal launcher attempts to stop the HTTP
-> listener even if it belongs to another application. Use an unused pair that
-> matches your test editor. Never run it against a shared server.
+For Python auto-reload, use the terminal launcher below. Check its `Serving worktree`
+and `PYTHONPATH` lines for your checkout and its `src/`. If you cannot confirm the
+source of a running server, leave it alone and launch a separate one.
+
+**Choose two unused ports first.** The launcher can stop any listener on its HTTP
+port, even an unrelated app. Run one command from your checkout with free ports.
+The launcher uses the main checkout’s `.venv` and your worktree’s source.
+
+- Bash — `script/serve-this-worktree --port 18130 --ws-port 19630`
+- PowerShell — `.\script\serve-this-worktree.ps1 --port 18130 --ws-port 19630`
+
+Match the [test editor’s HTTP and WebSocket ports](port-conflicts.md#change-the-saved-ports)
+to that pair. Saved settings are shared across projects, so use isolated editor
+settings for parallel tests. Stop the server in the terminal that started it.
 
 ## Submit a change
 

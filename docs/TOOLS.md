@@ -267,7 +267,8 @@ after editing preloaded dependencies.
   session listing does not consume them. For game errors, check the editor
   log for script details too.
 - Poll the editor logger with `logs_read(source="editor", since_cursor=0)`.
-  Pass `next_cursor` as `since_cursor` while `has_more` is true.
+  Use `next_cursor` as the next `since_cursor`. Read immediately while `has_more`
+  is true, then save the last `next_cursor` for the next poll.
 - For reload errors shown only in the Debugger **Errors** tab, omit the cursor.
   Start with `logs_read(source="editor", offset=0)`. Increase `offset` by
   `returned_count` until it reaches `total_count` or the page is empty.
