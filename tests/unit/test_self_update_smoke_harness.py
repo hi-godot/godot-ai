@@ -488,6 +488,9 @@ def test_launch_passes_isolation_only_to_godot_child(
     if os.name == "nt":
         assert CAPABILITY_DIR_ENV not in child
         assert child["LOCALAPPDATA"] == str(fixture["local_app_data"])
+        ## EditorSettings live under %APPDATA% on Windows; an unisolated fixture
+        ## editor would save its port into the host's settings.
+        assert child["APPDATA"] == str(fixture["app_data"])
     else:
         assert child[CAPABILITY_DIR_ENV] == str(fixture["capability_dir"])
     assert captured["status"] == (18000, "4.0.1", fixture["capability_dir"])

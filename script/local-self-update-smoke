@@ -557,6 +557,7 @@ def fixture_environment_paths(project_dir: Path) -> dict[str, Path]:
         "codex_home": root / "codex",
         "xdg_config_home": root / "xdg-config",
         "local_app_data": local_app_data,
+        "app_data": root / "app-data",
         "capability_dir": capability_dir,
         "client_command": root / "client-command-disabled.txt",
     }
@@ -583,7 +584,7 @@ def prepare_isolated_client_environment(
     paths = fixture_environment_paths(project_dir)
     paths["home"].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     paths["home"].parent.chmod(0o700)
-    for key in ("home", "codex_home", "xdg_config_home", "capability_dir"):
+    for key in ("home", "codex_home", "xdg_config_home", "app_data", "capability_dir"):
         paths[key].mkdir(mode=0o700, parents=True, exist_ok=True)
     paths["client_command"].write_text(
         "Fixture sentinel: client launch is disabled for the self-update smoke.\n",
@@ -621,6 +622,11 @@ def godot_child_environment(project_dir: Path) -> dict[str, str]:
     }
     if os.name == "nt":
         environment["LOCALAPPDATA"] = str(paths["local_app_data"])
+        ## Godot keeps EditorSettings (`godot_ai/http_port` included) under
+        ## %APPDATA%\Godot. Without this the fixture editor writes into the
+        ## host's settings: an older plugin under test saves its own default
+        ## port there, and every later editor on the machine inherits it.
+        environment["APPDATA"] = str(paths["app_data"])
     else:
         environment[CAPABILITY_DIR_ENV] = str(paths["capability_dir"])
     return environment
