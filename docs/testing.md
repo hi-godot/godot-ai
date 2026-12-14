@@ -4,7 +4,7 @@ The plugin ships an in-editor GDScript test framework: `McpTestSuite` (base
 class: assertions + lifecycle hooks) and `McpTestRunner` (discovery, execution,
 result collection), invoked via the `test_run` MCP tool. It runs against
 **whatever project the connected editor has open** — godot-ai's own
-`test_project/`, or **your game** (any project with the plugin enabled — see
+`tests/godot/`, or **your game** (any project with the plugin enabled — see
 [Testing your own game](#testing-your-own-game)).
 
 Sources of truth:
@@ -92,7 +92,7 @@ func test_selected_node_readable() -> void:
 Contributor flavor: plugin handler suites `preload` the handler in
 `suite_setup()` and assert on the `{"data": ...}` / `{"error": ...}` dict each
 handler returns. Reference pattern:
-[`test_project/tests/test_scene.gd`](../test_project/tests/test_scene.gd).
+[`tests/godot/tests/test_scene.gd`](../tests/godot/tests/test_scene.gd).
 
 ## API reference — `McpTestSuite`
 
@@ -256,7 +256,7 @@ Constraints (tests run synchronously on the editor's main thread):
   — these block or invalidate the runner mid-run. Test the validation paths
   synchronously and `skip()` on unmet preconditions (see the
   "validation only" sections in
-  [`test_scene.gd`](../test_project/tests/test_scene.gd)).
+  [`test_scene.gd`](../tests/godot/tests/test_scene.gd)).
 - Keep per-test work small: each test (and each `suite_setup`/teardown)
   should stay well under ~20 s so transport servicing between phases keeps
   the MCP session alive, and the whole run must finish within `test_run`'s

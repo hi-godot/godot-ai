@@ -248,7 +248,7 @@ def _run_runner(
         ("127.0.0.1", 0),
         _handler(
             state,
-            checkout / "test_project",
+            checkout / "tests" / "godot",
             response_shape,
             runner_name,
             omitted_suite=omitted_suite,
@@ -312,7 +312,7 @@ def test_runner_reuses_one_mcp_session_and_accepts_both_response_shapes(
         assert "Godot tests: 2200/2200 passed, 0 failed, 0 skipped" in result.stdout
     else:
         assert "PASS: slow suite completed" in result.stdout
-        assert not (ROOT / "test_project/tests/test_mcp_slow_smoke.gd").exists()
+        assert not (ROOT / "tests/godot/tests/test_mcp_slow_smoke.gd").exists()
 
 
 def test_runner_reports_the_missing_suite_in_a_directory_with_spaces(tmp_path: Path) -> None:
@@ -328,7 +328,7 @@ def test_runner_reports_the_missing_suite_in_a_directory_with_spaces(tmp_path: P
         "_transport_auth.py",
     ):
         shutil.copyfile(ROOT / "script" / filename, runner_dir / filename)
-    tests_dir = checkout / "test_project" / "tests"
+    tests_dir = checkout / "tests" / "godot" / "tests"
     nested_dir = tests_dir / "feature area"
     nested_dir.mkdir(parents=True)
     (tests_dir / "test_present.gd").touch()

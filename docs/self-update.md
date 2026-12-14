@@ -250,7 +250,7 @@ still repins owned client entries to the installed version before serving.
 
 ## Testing
 
-- `test_project/tests/test_update_installer.gd`: the verifier and installer as
+- `tests/godot/tests/test_update_installer.gd`: the verifier and installer as
   pure functions with a fixture key pair injected: signature, identity,
   archive and inventory rejections, stage hashing, marker states, rollback and
   repair decisions.

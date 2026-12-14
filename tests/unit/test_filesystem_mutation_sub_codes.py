@@ -7,7 +7,7 @@ carries ``error.data.sub_code`` from a fixed vocabulary while the top-level
 code stays INVALID_PARAMS. These source checks keep that true as the handler
 changes: a refusal without a sub-code, a helper fault without one, or a
 sub-code added on one side only fails here. Behavior is covered by
-test_project/tests/test_filesystem.gd and
+tests/godot/tests/test_filesystem.gd and
 tests/integration/_filesystem_mutation_suite.gd in a real editor.
 """
 

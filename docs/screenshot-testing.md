@@ -220,5 +220,5 @@ scene and prints diagnostics on failure. Use it when you can't tell whether
 the bug is in your project, in the plugin, or in the AI's calling pattern.
 
 `script/ci-game-capture-smoke` is the CI equivalent — it requires the
-fixture scene `test_project/capture_smoke.tscn` and asserts pixel colors at
+fixture scene `tests/godot/capture_smoke.tscn` and asserts pixel colors at
 known coordinates.

@@ -108,12 +108,12 @@ jobs:
         shell: bash
         timeout-minutes: 3
         run: |
-          godot --headless --path test_project --import > diagnostics/godot-import.log 2>&1 || true
+          godot --headless --path tests/godot --import > diagnostics/godot-import.log 2>&1 || true
           bash script/ci-check-gdscript diagnostics/godot-import.log
 
       - name: Start Godot editor (headless)
         shell: bash
-        run: GODOT_AI_ALLOW_HEADLESS=1 godot --headless --path test_project --editor > diagnostics/godot-editor.log 2>&1 &
+        run: GODOT_AI_ALLOW_HEADLESS=1 godot --headless --path tests/godot --editor > diagnostics/godot-editor.log 2>&1 &
 
       - name: Run handler tests
         shell: bash
@@ -183,14 +183,14 @@ jobs:
       - name: Import and validate GDScript
         timeout-minutes: 3
         run: |
-          godot --headless --path test_project --import > diagnostics/godot-import.log 2>&1 || true
+          godot --headless --path tests/godot --import > diagnostics/godot-import.log 2>&1 || true
           bash script/ci-check-gdscript diagnostics/godot-import.log
 
       - name: Authorize the checkout's test project as a disposable storm target
         run: |
           # The marker is the storm harness's destructive-test authorization.
           # This checkout is discarded with the job; nothing else may carry it.
-          printf 'godot-ai-stormtest-disposable-v1\n' > test_project/.godot-ai-stormtest-disposable
+          printf 'godot-ai-stormtest-disposable-v1\n' > tests/godot/.godot-ai-stormtest-disposable
 
       - name: Start Godot editor on a virtual display
         run: |
@@ -198,7 +198,7 @@ jobs:
           # editor cannot draw, so run a windowed editor on Xvfb with the
           # OpenGL (Mesa software) renderer.
           xvfb-run -a --server-args="-screen 0 1280x720x24" \
-            godot --path test_project --editor --rendering-driver opengl3 \
+            godot --path tests/godot --editor --rendering-driver opengl3 \
             > diagnostics/godot-editor.log 2>&1 &
 
       - name: Wait for the editor session and open the saved scene
@@ -252,7 +252,7 @@ jobs:
           # contract line; the next step fails on anything beyond it.
           python script/stormtest.py --profile steady --seed 41001 --measure-baseline \
             --target editor-a=http://127.0.0.1:8642/mcp \
-            --qualification-project "editor-a=$PWD/test_project" \
+            --qualification-project "editor-a=$PWD/tests/godot" \
             --trace-out diagnostics/steady-41001-trace.json \
             2>&1 | tee diagnostics/steady-41001.log || true
 
@@ -283,7 +283,7 @@ jobs:
 
       - name: Sample post-quiescence editor and backend resources
         run: |
-          editor='^godot --path test_project --editor'
+          editor='^godot --path tests/godot --editor'
           backend='^python -m godot_ai --transport streamable-http --port 8642$'
           test "$(pgrep -c -f "$editor")" -eq 1
           test "$(pgrep -c -f "$backend")" -eq 1

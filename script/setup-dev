@@ -25,7 +25,7 @@ fi
 # Clear any stale core.hooksPath from earlier setup-dev runs that used it.
 git config --unset core.hooksPath 2>/dev/null || true
 
-# Build (or repair) the test_project/addons/godot_ai -> plugin/addons/godot_ai
+# Build (or repair) the tests/godot/addons/godot_ai -> plugin/addons/godot_ai
 # link. The link is not tracked in git (see #185 / .gitignore); this script
 # creates it on fresh clones and every `git worktree add` does the same via
 # the post-checkout hook.

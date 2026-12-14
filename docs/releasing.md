@@ -459,7 +459,7 @@ Any change to release identity or layout, `utils/release_verifier.gd`,
 enabled-entry persistence, plugin disable/enable, or client repinning must
 pass:
 
-- `test_project/tests/test_update_installer.gd` via `test_run` — the verifier
+- `tests/godot/tests/test_update_installer.gd` via `test_run` — the verifier
   and installer as pure functions with an injected fixture key pair — and the
   Python verifier/installer unit tests behind `script/v4-release`;
 - the three real-editor scenarios in

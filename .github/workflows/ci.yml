@@ -348,12 +348,12 @@ jobs:
         shell: bash
         timeout-minutes: 3
         run: |
-          godot --headless --path test_project --import > godot-import.log 2>&1 || true
+          godot --headless --path tests/godot --import > godot-import.log 2>&1 || true
           bash script/ci-check-gdscript godot-import.log
 
       - name: Start Godot editor (headless)
         shell: bash
-        run: GODOT_AI_ALLOW_HEADLESS=1 godot --headless --path test_project --editor > godot-editor.log 2>&1 &
+        run: GODOT_AI_ALLOW_HEADLESS=1 godot --headless --path tests/godot --editor > godot-editor.log 2>&1 &
 
       - name: Run handler tests
         shell: bash
@@ -463,7 +463,7 @@ jobs:
         shell: bash
         timeout-minutes: 3
         run: |
-          godot --headless --path test_project --import > godot-import.log 2>&1 || true
+          godot --headless --path tests/godot --import > godot-import.log 2>&1 || true
           bash script/ci-check-gdscript godot-import.log
 
       # Each invocation starts fresh processes and restores/removes its private
@@ -617,7 +617,7 @@ jobs:
         shell: bash
         timeout-minutes: 3
         run: |
-          godot --headless --path test_project --import > godot-import.log 2>&1 || true
+          godot --headless --path tests/godot --import > godot-import.log 2>&1 || true
           bash script/ci-check-gdscript godot-import.log
 
       ## Editor output goes to godot-editor.log (mirroring the godot-tests
@@ -638,7 +638,7 @@ jobs:
           GODOT_AI_STARTUP_TRACE: "1"
         run: |
           xvfb-run -a --server-args="-screen 0 1280x720x24" \
-            godot --rendering-method gl_compatibility --rendering-driver opengl3 --path test_project --editor \
+            godot --rendering-method gl_compatibility --rendering-driver opengl3 --path tests/godot --editor \
             > godot-editor.log 2>&1 &
 
       - name: Start Godot editor (windowed)
@@ -646,7 +646,7 @@ jobs:
         shell: bash
         env:
           GODOT_AI_STARTUP_TRACE: "1"
-        run: godot --path test_project --editor > godot-editor.log 2>&1 &
+        run: godot --path tests/godot --editor > godot-editor.log 2>&1 &
 
       ## Surface which rendering driver actually engaged, pass or fail.
       ## On Windows this is the canary for the #661 lavapipe path: if the
