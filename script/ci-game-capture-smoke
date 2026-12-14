@@ -1,40 +1,9 @@
 #!/usr/bin/env python3
-"""
-End-to-end smoke test for editor_screenshot(source="game").
+"""Check rendered editor and game pixels through the live MCP transport.
 
-Drives a running Godot editor (launched separately by CI with a real
-rendering driver, typically under xvfb-run on Linux) through the MCP
-streamable-HTTP transport:
-
-  1. wait for the plugin's WebSocket session to register
-  2. open res://capture_smoke.tscn (color quadrants and a midgray patch)
-     and verify editor viewport pixels, including independent 3D overlays
-  3. run the project in that scene
-  4. poll editor_state until is_playing=true AND game_capture_ready=true
-  5. capture-and-check loop until CAPTURE_BUDGET_SEC elapses:
-     call editor_screenshot(source="game"), decode the returned PNG,
-     sample the centre of each quadrant, and pass when every sample
-     matches its expected sRGB color within tolerance
-  6. stop the project
-
-The retry loop (not a fixed settle sleep) is deliberate: on GitHub's
-GPU-less paravirtualized macOS runners the game subprocess presents its
-first real frame nondeterministically late, so a single early capture
-either times out inside the bridge or reads back the pre-first-draw
-clear-color framebuffer (a uniform RGB(77,77,77) image). Polling until a
-correct frame arrives makes the test deterministic on slow runners while
-a genuine capture regression still fails every attempt until the budget
-expires.
-
-Exits non-zero on failure — each attempt prints per-quadrant diagnostics,
-and the final failure writes the last captured PNG plus an attempt log to
-CAPTURE_DIAG_DIR (default capture-smoke-diag/) for CI artifact upload.
-
-The core capture path is independent of Godot's render backend, but only
-returns game pixels when Godot can actually rasterise — on a headless
-runner the RenderingDevice is null and get_texture().get_image() is empty.
-CI must launch Godot with a rendering driver (opengl3 is the most
-forgiving on xvfb).
+Start a windowed editor first. An attached game can still present a blank
+frame on slow runners, so retry reads within a deadline, never scene edits.
+Failure artifacts go to CAPTURE_DIAG_DIR.
 """
 
 from __future__ import annotations
@@ -80,34 +49,16 @@ QUADRANTS = [
     ("white", 0.75, 0.75, (255, 255, 255), 40),
     ("gray", 0.5, 0.5, (127, 127, 127), 1),
 ]
-## Total wall-clock budget for the capture-and-check retry loop, and the
-## pause between attempts. Sized against the macOS runner evidence: first
-## presents have been observed lagging tens of seconds behind the helper's
-## boot beacon.
 CAPTURE_BUDGET_SEC = float(os.environ.get("CAPTURE_BUDGET_SEC", "120"))
 CAPTURE_RETRY_DELAY_SEC = 2.0
-## Where the final-failure artifacts (last PNG + attempt log) land; CI
-## uploads this directory when the job fails.
 DIAG_DIR = os.environ.get("CAPTURE_DIAG_DIR", "capture-smoke-diag")
-## How long the editor's WS session may stay unreachable mid-wait before
-## the ready-poll gives up. The plugin auto-reconnects after transient
-## drops, so a brief outage is tolerated; a persistent one means the
-## editor bridge is gone and the remaining minutes of ready-wait can only
-## end in a misleading "never registered" timeout (#675).
+# Allow brief WebSocket reconnects before reporting a lost editor.
 SESSION_LOSS_GRACE_SEC = 45.0
 
 
 SESSION_WAIT_SEC = float(os.environ.get("SESSION_WAIT_SEC", "240"))
 SESSION_POLL_DELAY_SEC = 2.0
-## Cadence of the "[session-wait +Ns]" progress line. New editor-log lines
-## are streamed on every poll regardless, so the plugin's boot markers
-## ("MCP startup trace | phase=...", "MCP | plugin loaded", "MCP | connected
-## to server") land here with an elapsed stamp the moment they print.
 SESSION_WAIT_PROGRESS_SEC = 15.0
-## The editor's redirected stdout/stderr — the workflow starts it with
-## `godot ... > godot-editor.log 2>&1 &`. Streamed during the session wait
-## and tailed on timeout. Missing locally is fine: the wait then only
-## reports elapsed time.
 EDITOR_LOG = os.environ.get("GODOT_EDITOR_LOG", "godot-editor.log")
 EDITOR_LOG_TAIL_LINES = 40
 GAME_READY_WAIT_SEC = 180.0
@@ -439,24 +390,7 @@ def _wait_for_godot_session(
 def _wait_for_game_capture_ready(
     session_id: str, timeout: float = GAME_READY_WAIT_SEC, history: list[str] | None = None
 ) -> None:
-    ## is_playing flips when the editor *spawns* the game subprocess; it does
-    ## NOT imply the game's _mcp_game_helper autoload has reached _ready() and
-    ## registered its EngineDebugger "mcp" capture. Sending take_screenshot
-    ## before that registration silently lands in a dead channel and times
-    ## out — the historical 4s magic sleep here was an attempt to paper over
-    ## this race and was the source of the Windows-runner flake.
-    ##
-    ## game_capture_ready is the editor-side mirror of the game-side
-    ## "mcp:hello" boot beacon — it flips true exactly when the capture
-    ## handler is wired up, so polling it is the deterministic replacement.
-    ##
-    ## Each observed state change is printed and appended to `history` so a
-    ## failed wait leaves a timeline in the diag artifacts (#675: this path
-    ## used to raise with zero evidence of what the editor reported). A
-    ## persistently unreachable session fails fast with an honest message
-    ## instead of burning the rest of the timeout — in the #675 run the
-    ## editor's WS session dropped mid-wait and the "never registered"
-    ## timeout pointed away from the real problem.
+    # is_playing only means spawned. Wait for the game helper’s mcp:hello.
     start = time.monotonic()
     deadline = start + timeout
     lost_since: float | None = None
@@ -565,72 +499,69 @@ def _dump_diagnostics(session_id: str) -> None:
         print(f"[diag] logs_read failed: {exc}")
 
 
+class _CaptureUnavailable(RuntimeError):
+    """The game may still be waiting for its first present."""
+
+
+def _dimensions(meta: dict, source: str, limit: int) -> tuple[int, int]:
+    if meta.get("source") != source or meta.get("format") != "png":
+        raise ValueError(f"Expected {source} PNG metadata: {meta}")
+    size = meta.get("width"), meta.get("height")
+    original = meta.get("original_width"), meta.get("original_height")
+    if any(type(n) not in (int, float) or n <= 0 or int(n) != n for n in (*size, *original)):
+        raise ValueError(f"Invalid screenshot dimensions: {meta}")
+    # These low-entropy fixtures fit the PNG budget. Godot truncates scaled edges.
+    scale = min(1, limit / max(original)) if limit else 1
+    expected = tuple(max(1, int(n * scale)) for n in original)
+    if size != expected:
+        raise ValueError(f"Wrong screenshot size at cap {limit}: {meta}")
+    return size
+
+
+def _screenshot(session_id, args, request_id, deadline, *, artifact=None):
+    response = _post(session_id, {
+        "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+        "params": {"name": "editor_screenshot", "arguments": {**args, "include_image": True}},
+    }, timeout=_remaining_timeout(40, deadline), deadline=deadline)
+    result = response.get("result", {})
+    blocks = result.get("content", [])
+    if "error" in response or result.get("isError"):
+        raise _CaptureUnavailable(str(response.get("error", blocks))[:500])
+    if ([b.get("type") for b in blocks] != ["text", "image"]
+            or blocks[1].get("mimeType") != "image/png"):
+        raise ValueError("Expected screenshot metadata followed by a PNG")
+    meta = json.loads(blocks[0]["text"])
+    png = base64.b64decode(blocks[1]["data"], validate=True)
+    if artifact:
+        Path(DIAG_DIR).mkdir(parents=True, exist_ok=True)
+        (Path(DIAG_DIR) / artifact).write_bytes(png)
+    with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
+        if image.size != _dimensions(meta, args["source"], args["max_resolution"]):
+            raise ValueError(f"PNG size {image.size} disagrees with metadata: {meta}")
+        return meta, image.convert("RGB"), png
+
+
 def _capture_attempt(
     session_id: str, request_id: int, max_resolution: int = 0,
-    *, deadline: float | None = None,
+    original: tuple[int, int] | None = None, *, deadline: float | None = None,
 ) -> tuple[list[str], bytes | None]:
-    """One capture-and-check pass. Returns (failures, png_bytes).
-
-    An empty failures list means the frame passed every color check.
-    Bridge errors (screenshot timeouts, not-live replies) come back as
-    failure strings rather than raising so the caller's retry loop treats
-    them the same as a blank frame — on slow runners they are the same
-    underlying condition (first present hasn't happened yet).
-    """
-    ## Fetch metadata (include_image=False) first: this is the easiest
-    ## way to assert the capture actually succeeded on the plugin side.
-    ## 40s HTTP timeout: an error reply can legitimately take up to the
-    ## editor's 20s ready-wait + 8s reply timer; a 20s socket timeout
-    ## would swallow the actionable error body.
-    meta = _tool_call(
-        session_id,
-        "editor_screenshot",
-        {"source": "game", "include_image": False, "max_resolution": max_resolution},
-        request_id,
-        timeout=_remaining_timeout(40, deadline), deadline=deadline,
-    )
-    if "source" in meta and meta["source"] != "game":
-        return ([f"metadata source mismatch: {meta}"], None)
-    if meta.get("error"):
-        return ([f"editor_screenshot returned error: {meta['error']}"], None)
-
-    ## For the image bytes, go back to the raw server response for the
-    ## include_image=True call: the transport puts an image content
-    ## block alongside the text block, base64-encoded.
-    body = {
-        "jsonrpc": "2.0",
-        "id": request_id + 1,
-        "method": "tools/call",
-        "params": {
-            "name": "editor_screenshot",
-            "arguments": {
-                "source": "game", "include_image": True, "max_resolution": max_resolution,
-            },
-        },
-    }
-    resp = _post(session_id, body, timeout=_remaining_timeout(40, deadline), deadline=deadline)
-    raw = resp.get("_raw", "")
-    image_b64: str | None = None
-    for line in raw.splitlines():
-        if not line.startswith("data: "):
-            continue
-        data = json.loads(line[6:])
-        for block in data.get("result", {}).get("content", []):
-            if block.get("type") == "image" and block.get("mimeType", "").startswith("image/"):
-                image_b64 = block.get("data")
-                break
-        if image_b64:
-            break
-    if not image_b64:
-        return ([f"no image block in response; raw: {raw[:500]}"], None)
-
-    png = base64.b64decode(image_b64)
-    img = Image.open(io.BytesIO(png)).convert("RGB")
+    args = {"source": "game", "max_resolution": max_resolution}
+    if not max_resolution:
+        meta = _tool_call(session_id, "editor_screenshot", {**args, "include_image": False},
+                          request_id, timeout=_remaining_timeout(40, deadline), deadline=deadline)
+        if "error" in meta:
+            return [f"editor_screenshot returned error: {meta['error']}"], None
+        native = _dimensions(meta, "game", 0)
+    try:
+        info, img, png = _screenshot(session_id, args, request_id + 1, deadline,
+                                     artifact="last-capture.png")
+    except _CaptureUnavailable as exc:
+        return [str(exc)], None
+    if not max_resolution and native != img.size:
+        raise ValueError(f"Metadata-only size {native} disagrees with PNG {img.size}")
+    if original and original != (info["original_width"], info["original_height"]):
+        raise ValueError(f"Expected the running game's viewport {original}, got {info}")
     print(f"Got PNG {img.width}x{img.height} ({len(png)} bytes)")
-
-    if not _capture_size_valid(img.size, max_resolution):
-        return ([f"unexpected capture size: {img.width}x{img.height} (cap {max_resolution})"], png)
-
     failures: list[str] = []
     samples: list[tuple[int, int, int]] = []
     for label, fx, fy, expected, tolerance in QUADRANTS:
@@ -655,7 +586,7 @@ def _capture_attempt(
     return (failures, png)
 
 
-def _check_2d_target_after_batch(session_id: str, history: list[str], deadline: float) -> None:
+def _editor_pin(session_id: str, deadline: float) -> dict:
     project = (ROOT / "tests/godot").resolve()
     sessions = _tool_call(session_id, "session_manage", {"op": "list"}, 40, deadline=deadline)
     matching = [
@@ -663,7 +594,11 @@ def _check_2d_target_after_batch(session_id: str, history: list[str], deadline: 
     ]
     if len(matching) != 1:
         raise RuntimeError(f"Expected one editor for {project}: {sessions}")
-    pin = {"session_id": matching[0]["session_id"]}
+    return {"session_id": matching[0]["session_id"]}
+
+
+def _check_2d_target_after_batch(session_id: str, history: list[str], deadline: float) -> None:
+    pin = _editor_pin(session_id, deadline)
     state = _tool_call(session_id, "editor_state", pin, 41, deadline=deadline)
     if state.get("current_scene") != SCENE_PATH:
         raise RuntimeError(f"Open {SCENE_PATH} in the pinned editor before the framing test")
@@ -699,25 +634,11 @@ def _check_2d_target_after_batch(session_id: str, history: list[str], deadline: 
         if result.get("succeeded") != len(edits) or result.get("stopped_at") is not None:
             raise RuntimeError(f"Could not create the framing marker: {result}")
         created = True
-        response = _post(session_id, {
-            "jsonrpc": "2.0", "id": 46, "method": "tools/call",
-            "params": {"name": "editor_screenshot", "arguments": {**pin, **capture}},
-        }, timeout=_remaining_timeout(30, deadline), deadline=deadline)
-        blocks = response.get("result", {}).get("content", [])
-        metadata = next((block for block in blocks if block.get("type") == "text"), None)
-        if metadata is None or json.loads(metadata["text"]).get("view_target") != target:
-            raise RuntimeError(f"Framed screenshot did not identify the target: {metadata}")
-        image = next((block for block in blocks if block.get("type") == "image"), None)
-        if image is None:
-            raise RuntimeError(f"Framed screenshot has no image: {response}")
-        png = base64.b64decode(image["data"])
-        with Image.open(io.BytesIO(png)) as opened:
-            if not _capture_size_valid(opened.size, 320):
-                raise RuntimeError(f"Unexpected framed screenshot size: {opened.size}")
-            pixel = opened.convert("RGB").getpixel((opened.width // 2, opened.height // 2))
-        os.makedirs(DIAG_DIR, exist_ok=True)
-        with open(os.path.join(DIAG_DIR, "framed-batch-marker.png"), "wb") as artifact:
-            artifact.write(png)
+        meta, image, _ = _screenshot(session_id, {**pin, **capture}, 46, deadline,
+                                     artifact="framed-batch-marker.png")
+        if meta.get("view_target") != target:
+            raise RuntimeError(f"Framed screenshot did not identify the target: {meta}")
+        pixel = image.getpixel((image.width // 2, image.height // 2))
         if not _within_tolerance(pixel, (255, 0, 255), 2):
             raise RuntimeError(f"The framed screenshot omitted the new ColorRect: {pixel}")
         note = f"Framed 2D capture after edit batch: center={pixel}"
@@ -744,18 +665,14 @@ def _write_diag_artifacts(attempt_log: list[str], last_png: bytes | None) -> Non
         print(f"(diag) failed to write artifacts: {exc}", file=sys.stderr)
 
 
-def _capture_size_valid(size: tuple[int, int], limit: int) -> bool:
-    # Floating-point scale followed by int truncation can leave the long edge 1px short.
-    return min(size) > 0 and (limit - 1 <= max(size) <= limit if limit else max(size) >= 64)
-
-
-def _check_game_rendering(session_id: str, history: list[str], deadline: float) -> None:
+def _check_game_rendering(session_id: str, history: list[str], deadline: float) -> tuple[int, int]:
     while True:
         if time.monotonic() >= deadline:
             raise RuntimeError("Game rendering probe exceeded the capture budget")
         response = _tool_call(session_id, "editor_manage", {
             "op": "game_eval", "params": {"code": (
                 'return {"hdr": get_tree().root.use_hdr_2d, '
+                '"width": get_tree().root.size.x, "height": get_tree().root.size.y, '
                 '"renderer": RenderingServer.get_current_rendering_method()}'
             )},
         }, 12, timeout=_remaining_timeout(30, deadline), deadline=deadline)
@@ -777,7 +694,7 @@ def _check_game_rendering(session_id: str, history: list[str], deadline: float) 
             raise RuntimeError(f"Unknown game renderer: {response}")
         if expected_hdr and rendering["renderer"] == "gl_compatibility":
             raise RuntimeError(f"HDR coverage requires a linear renderer: {response}")
-        return
+        return rendering["width"], rendering["height"]
 
 
 def _check_editor_capture(
@@ -803,27 +720,12 @@ def _check_editor_capture(
     if abs(metadata.get("raw_gray", -1) - expected_raw) > 0.015:
         raise RuntimeError(f"Editor gray patch did not render correctly: {metadata}")
     for limit in (0, 64):
-        response = _post(session_id, {
-            "jsonrpc": "2.0", "id": 21 + limit, "method": "tools/call",
-            "params": {"name": "editor_screenshot", "arguments": {
-                "source": "viewport_2d", "max_resolution": limit,
-            }},
-        }, timeout=_remaining_timeout(40, deadline), deadline=deadline)
-        blocks = response.get("result", {}).get("content", [])
-        image_block = next((b for b in blocks if b.get("type") == "image"), None)
-        if image_block is None:
-            raise RuntimeError(f"Editor screenshot has no image: {response}")
-        png = base64.b64decode(image_block["data"])
-        img = Image.open(io.BytesIO(png)).convert("RGB")
-        if not _capture_size_valid(img.size, limit):
-            raise RuntimeError(f"Unexpected editor screenshot size {img.size} (cap {limit})")
+        _, img, _ = _screenshot(session_id, {"source": "viewport_2d", "max_resolution": limit},
+                                21 + limit, deadline, artifact=f"editor-{limit}.png")
         sample = (int(metadata["sample_x"] * img.width), int(metadata["sample_y"] * img.height))
         pixel = img.getpixel(sample)
         history.append(f"Editor capture limit={limit}: size={img.size}, gray={pixel}")
         print(history[-1])
-        os.makedirs(DIAG_DIR, exist_ok=True)
-        with open(os.path.join(DIAG_DIR, f"editor-{limit}.png"), "wb") as artifact:
-            artifact.write(png)
         if not _within_tolerance(pixel, (127, 127, 127), 1):
             raise RuntimeError(f"Editor screenshot lost display gray: {pixel}")
 
@@ -832,15 +734,7 @@ def _check_editor_capture(
 
 
 def _check_3d_overlay_capture(session_id: str, history: list[str], deadline: float) -> None:
-    project = (ROOT / "tests/godot").resolve()
-    sessions = _tool_call(session_id, "session_manage", {"op": "list"}, 30, deadline=deadline)
-    matching = [
-        entry for entry in sessions.get("sessions", [])
-        if Path(entry["project_path"]).resolve() == project
-    ]
-    if len(matching) != 1:
-        raise RuntimeError(f"Expected one editor for {project} to check 3D overlays: {sessions}")
-    pin = {"session_id": matching[0]["session_id"]}
+    pin = _editor_pin(session_id, deadline)
     scene = "res://main.tscn"
     state_args = {**pin, "op": "viewport_overlays_get"}
     opened = _tool_call(session_id, "scene_open", {**pin, "path": scene}, 31, deadline=deadline)
@@ -860,21 +754,12 @@ def _check_3d_overlay_capture(session_id: str, history: list[str], deadline: flo
                 "view_target": "/Main/SnowGroup,/Main/Camera3D", "render_mode": "unshaded",
                 "show_grid": grid, "show_gizmos": gizmos,
             }
-            response = _post(session_id, {
-                "jsonrpc": "2.0", "id": request, "method": "tools/call",
-                "params": {"name": "editor_screenshot", "arguments": arguments},
-            }, timeout=_remaining_timeout(30, deadline), deadline=deadline)
-            blocks = response.get("result", {}).get("content", [])
-            if len(blocks) != 2 or [block.get("type") for block in blocks] != ["text", "image"]:
-                raise RuntimeError(f"3D overlay capture lacked PNG or metadata: {response}")
-            flags = json.loads(blocks[0]["text"]).get("viewport_overlays")
+            meta, image, _ = _screenshot(session_id, arguments, request, deadline,
+                                         artifact=f"editor-overlays-{name}.png")
+            flags = meta.get("viewport_overlays")
             if flags != {"show_grid": grid, "show_gizmos": gizmos, "global_grid_enabled": True}:
                 raise RuntimeError(f"3D overlay capture reported unexpected flags: {flags}")
-            png = base64.b64decode(blocks[1]["data"])
-            os.makedirs(DIAG_DIR, exist_ok=True)
-            (Path(DIAG_DIR) / f"editor-overlays-{name}.png").write_bytes(png)
-            with Image.open(io.BytesIO(png)) as image:
-                frames.append(image.convert("RGB"))
+            frames.append(image)
 
         def changed_pixels(frame):
             red, green, blue = ImageChops.difference(frames[0], frame).split()
@@ -899,6 +784,26 @@ def _check_3d_overlay_capture(session_id: str, history: list[str], deadline: flo
             raise RuntimeError(f"Could not reopen the game capture fixture: {restored}")
 
 
+def _check_encoder(session_id: str) -> None:
+    # The headless suite also runs these cases on all three platforms.
+    result = _tool_call(session_id, "test_run", {"suite": "screenshot_encode", "verbose": True},
+                        23, deadline=time.monotonic() + 30)
+    required = {
+        "test_sdr_retains_gray_at_native_and_reduced_sizes",
+        "test_hdr_retains_gray_at_native_and_reduced_sizes",
+        "test_noisy_png_fits_single_and_coverage_budgets",
+        "test_impossible_png_budget_stops_at_one_pixel",
+        "test_small_png_keeps_original_bytes_and_dimensions",
+    }
+    for failure in result.get("failures", []):
+        print(f"{failure['suite']}.{failure['test']}: {failure['message']}")
+    passed = {r["test"] for r in result.get("results", [])
+              if r.get("passed") and r.get("suite") == "screenshot_encode"}
+    errors = ("error", "failures", "failed", "skipped", "load_errors")
+    if required - passed or any(result.get(k) for k in errors):
+        raise RuntimeError(f"Screenshot encoder suite did not pass: {result}")
+
+
 def main() -> int:
     print(f"Connecting to MCP server at {SERVER_URL}")
     session_id: str | None = None
@@ -909,26 +814,12 @@ def main() -> int:
     try:
         session_id = _initialize_session()
         _wait_for_godot_session(session_id, editor_log=editor_log, history=attempt_log)
-        _dump_diagnostics(session_id)
         print(f"Opening {SCENE_PATH}")
         _tool_call(session_id, "scene_open", {"path": SCENE_PATH}, 10,
                    deadline=time.monotonic() + 30)
-        time.sleep(1)
         _check_editor_capture(session_id, attempt_log, time.monotonic() + 110)
-        encoding_tests = _tool_call(session_id, "test_run", {"suite": "screenshot_encode"}, 23,
-                                    deadline=time.monotonic() + 30)
-        attempt_log.append(f"Screenshot encoder suite: {encoding_tests}")
-        print(attempt_log[-1])
-        for failure in encoding_tests.get("failures", []):
-            print(f"{failure['suite']}.{failure['test']}: {failure['message']}")
-        if (
-            encoding_tests.get("failures")
-            or encoding_tests.get("failed", 0)
-            or encoding_tests.get("skipped", 0)
-            or encoding_tests.get("load_errors")
-            or encoding_tests.get("passed", 0) != 5
-        ):
-            raise RuntimeError(f"Screenshot encoder suite did not pass: {encoding_tests}")
+        if os.environ.get("CAPTURE_CHECK_ENCODER") == "true":
+            _check_encoder(session_id)
         print("Running project (current scene)")
         run_attempted = True
         _tool_call(session_id, "project_run", {"mode": "current", "autosave": False}, 11,
@@ -936,18 +827,19 @@ def main() -> int:
         _wait_for_game_capture_ready(session_id, history=attempt_log)
 
         deadline = time.monotonic() + CAPTURE_BUDGET_SEC
-        _check_game_rendering(session_id, attempt_log, deadline)
+        viewport = _check_game_rendering(session_id, attempt_log, deadline)
         attempt = 0
         last_failures: list[str] = ["capture budget expired before an attempt"]
         while time.monotonic() < deadline:
             attempt += 1
             print(f"Capturing source='game' (attempt {attempt})")
             try:
-                failures, png = _capture_attempt(session_id, 100 + attempt * 10, deadline=deadline)
-                if not failures:
+                for limit in (0, 64):
                     failures, png = _capture_attempt(
-                        session_id, 102 + attempt * 10, 64, deadline=deadline
+                        session_id, 100 + attempt * 100 + limit, limit, viewport, deadline=deadline
                     )
+                    if failures:
+                        break
                 _remaining_timeout(40, deadline)
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 failures, png = ([f"transport error: {exc}"], None)

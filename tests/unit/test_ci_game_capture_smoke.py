@@ -8,12 +8,19 @@ bare "never registered; last err: None".
 
 from __future__ import annotations
 
+import base64
 import importlib.machinery
 import importlib.util
+import io
+import json
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+import yaml
+from PIL import Image
+
+from script.release_support import LoopbackBind
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "script" / "ci-game-capture-smoke"
@@ -46,6 +53,7 @@ class _FakeClock:
 @pytest.fixture
 def smoke(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[ModuleType, _FakeClock, Path]:
     module = _load_smoke()
+    monkeypatch.setattr(module, "DIAG_DIR", str(tmp_path / "diag"))
     clock = _FakeClock()
     monkeypatch.setattr(module.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(module.time, "sleep", clock.sleep)
@@ -243,12 +251,12 @@ def test_session_wait_budget_covers_the_measured_macos_boot() -> None:
     ## comfortably above the observed maximum and documented where it lives.
     module = _load_smoke()
     assert module.SESSION_WAIT_SEC >= 240.0
-    assert (module.SESSION_WAIT_SEC + module.GAME_READY_WAIT_SEC + module.CAPTURE_BUDGET_SEC
-            + 111 + 2 * module.DIAGNOSTICS_BUDGET_SEC + 10 + 140) <= 16 * 60
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    smoke_step = workflow[workflow.index("- name: Run capture smoke test") :]
-    smoke_step = smoke_step[: smoke_step.index("run: python script/ci-game-capture-smoke")]
-    assert "timeout-minutes: 16" in smoke_step
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["game-capture-smoke"]["steps"]
+    step, = [s for s in steps if "script/ci-game-capture-smoke" in s.get("run", "")]
+    budget = (module.SESSION_WAIT_SEC + module.GAME_READY_WAIT_SEC + module.CAPTURE_BUDGET_SEC
+              + 111 + 2 * module.DIAGNOSTICS_BUDGET_SEC + 10 + 140)
+    assert budget <= step["timeout-minutes"] * 60
 
 
 @pytest.mark.parametrize("reply", [{"count": 0, "sessions": []}, {"count": 1, "sessions": [{}]}])
@@ -368,6 +376,48 @@ def test_post_uses_remaining_socket_allowance_and_rejects_late_body(smoke, monke
     assert observed == [1], "an expired phase must not send an HTTP request"
 
 
+def _meta(width, height):
+    return {"source": "game", "format": "png", "width": width, "height": height,
+            "original_width": 128, "original_height": 72}
+
+
+@pytest.mark.parametrize("sse", [True, False])
+@pytest.mark.parametrize("limit,size,metadata,error", [
+    (0, (128, 72), _meta(128, 72), None),
+    (64, (64, 36), _meta(64, 36), None),
+    (0, (64, 36), _meta(64, 36), "Wrong screenshot size"),
+    (64, (64, 64), _meta(64, 64), "Wrong screenshot size"),
+    (64, (64, 64), _meta(64, 36), "disagrees"),
+    (64, (64, 36), {}, "metadata"),
+    (64, (64, 36), {**_meta(64, 36), "source": "viewport"}, "metadata"),
+])
+def test_game_screenshot_contract(smoke, monkeypatch, sse, limit, size, metadata, error):
+    module, _, _ = smoke
+    image = Image.new("RGB", size)
+    for _, x, y, color, _ in module.QUADRANTS:
+        image.putpixel((int(x * image.width), int(y * image.height)), color)
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    png = buffer.getvalue()
+
+    async def respond(headers, body, timeout, deadline):
+        args = json.loads(body)["params"]["arguments"]
+        blocks = [{"type": "text", "text": json.dumps(metadata)}]
+        if args["include_image"]:
+            blocks.append({"type": "image", "mimeType": "image/png",
+                           "data": base64.b64encode(png).decode()})
+        data = json.dumps({"result": {"content": blocks}})
+        return (f"data: {data}\n\n" if sse else data).encode(), None
+
+    monkeypatch.setattr(module, "authorization_header", lambda url: "fixture")
+    monkeypatch.setattr(module, "_request_body", respond)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            module._capture_attempt("sid", 12, limit, (128, 72))
+    else:
+        assert module._capture_attempt("sid", 12, limit, (128, 72)) == ([], png)
+
+
 def test_capture_metadata_and_image_share_one_allowance(smoke, monkeypatch):
     module, clock, _ = smoke
     calls = []
@@ -375,16 +425,16 @@ def test_capture_metadata_and_image_share_one_allowance(smoke, monkeypatch):
     def metadata(*args, timeout, deadline):
         calls.append(("metadata", timeout, deadline))
         clock.now += 0.75
-        return {"source": "game"}
+        return _meta(128, 72)
 
     def image(*args, timeout, deadline):
         calls.append(("image", timeout, deadline))
-        return {"_raw": ""}
+        return {"error": "not ready"}
 
     monkeypatch.setattr(module, "_tool_call", metadata)
     monkeypatch.setattr(module, "_post", image)
     failures, _ = module._capture_attempt("sid", 12, deadline=1001)
-    assert failures == ["no image block in response; raw: "]
+    assert failures == ["not ready"]
     assert calls == [("metadata", 1, 1001), ("image", 0.25, 1001)]
 
 
@@ -567,8 +617,13 @@ def real_http_smoke(monkeypatch):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 disconnected.set()
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever)
+    class LocalServer(LoopbackBind, ThreadingHTTPServer):
+        pass
+
+    with monkeypatch.context() as patch:
+        patch.setattr("socket.getfqdn", lambda *_: pytest.fail("loopback bind performed DNS"))
+        server = LocalServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, args=(0.02,))
     thread.start()
     monkeypatch.setattr(module, "SERVER_URL", f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setattr(module, "authorization_header", lambda url: "Bearer owned-fixture")
