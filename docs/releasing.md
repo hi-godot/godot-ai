@@ -498,16 +498,17 @@ is:
 84ebbd811f3a12c09ff4e236bbbbb9310fc23e03fcfc3717ba546747d0d21072
 ```
 
-The verifier rejects duplicate JSON keys, non-canonical manifests, unexpected
-identity fields, unsafe/colliding paths, links, non-canonical ZIP metadata,
-oversized files/trees/archives, signature failure, and any exact-tree mismatch.
-
+The standalone verifier rejects duplicate JSON keys, non-canonical manifests,
+unexpected identity fields, unsafe or colliding paths, links, size violations,
+invalid signatures and tree mismatches. It also enforces ZIP timestamps and
+compression method. The plugin verifies the signed archive hash and file
+contents without separately checking those ZIP attributes.
 
 ## Reviewing engine pins
 
-[godot-builds-v1.json](verification/godot-builds-v1.json) is the source-controlled expected identity for the six
-required Godot executable rows. It is not generated from the executable under
-test. Pin changes require review with the release inputs.
+[godot-builds-v1.json](verification/godot-builds-v1.json) pins six executables.
+Runtime qualification requires four of them — 4.7.0 on Linux, macOS and
+Windows, plus 4.7.2 on Linux. Review pin changes with the release inputs.
 
 The archives were downloaded on September 3, 2026 from the official
 [4.7-stable release](https://github.com/godotengine/godot-builds/releases/tag/4.7-stable)

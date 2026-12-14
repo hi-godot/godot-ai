@@ -42,19 +42,22 @@ hidden editable-install paths. If Python subprocesses cannot import
 
 ## Worktrees
 
-Run `script/verify-worktree` if Godot cannot find the plugin. Check that
+If Godot cannot find the plugin, run `script/verify-worktree` in Bash
+or `.\script\setup-dev.ps1` in PowerShell. Check that
 `tests/godot/addons/godot_ai` resolves to **this checkout’s** `plugin/addons/godot_ai`.
 If the plugin directory looks empty, stop and repair the link before staging.
 A broken checkout can make the entire add-on appear deleted.
 
-Open only your own checkout in Godot. Set `GODOT_BIN` to your Godot executable and use `script/open-godot-here` to start
-its editor. A different project can share the same server. [Confirm the target](verification.md#choose-the-editor)
-before writing. When changing Python, check which source tree the server loaded.
+Set `GODOT_BIN` to your Godot executable. From your checkout, run
+`script/open-godot-here` in Bash or `& $env:GODOT_BIN --editor --path .\tests\godot`
+in PowerShell. Projects can share a server. [Confirm the target](verification.md#choose-the-editor)
+before writing and check which Python source tree the server loaded.
 
 ## Development server
 
 For Python auto-reload, use **Start Dev Server** in the dock or launch
-`script/serve-this-worktree` from the checkout. The terminal launcher uses
+`script/serve-this-worktree` in Bash or `.\script\serve-this-worktree.ps1`
+in PowerShell from the checkout. The terminal launcher uses
 the root repository’s virtual environment with this checkout’s `src/` first.
 The terminal owns that process. Stop it there when finished.
 

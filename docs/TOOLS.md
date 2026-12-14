@@ -266,10 +266,11 @@ after editing preloaded dependencies.
 - Diagnostic hints arrive on the next editor command response. A server-local
   session listing does not consume them. For game errors, check the editor
   log for script details too.
-- Read the editor logger buffer with `logs_read(source="editor", since_cursor=0)`.
-  Pass `next_cursor` as `since_cursor` while `has_more` is true. Also call
-  `logs_read(source="editor", offset=0)` for the latest 50 lines including
-  visible Debugger **Errors** rows. Cursor reads miss reload errors sent only there.
+- Poll the editor logger with `logs_read(source="editor", since_cursor=0)`.
+  Pass `next_cursor` as `since_cursor` while `has_more` is true.
+- For reload errors shown only in the Debugger **Errors** tab, omit the cursor.
+  Start with `logs_read(source="editor", offset=0)`. Increase `offset` by
+  `returned_count` until it reaches `total_count` or the page is empty.
 - After patching an open script, check `script_editor` for unsaved edits
   and `reloaded` or `reload_reason` for the cached script.
 

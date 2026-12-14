@@ -158,7 +158,7 @@ whether a first-class remote mode is worth building.
 | App | Where to look |
 | --- | --- |
 | [CodeBuddy IDE](https://www.codebuddy.ai/docs/zh/ide/User-guide/MCP) | Configure writes the user file `~/.codebuddy/mcp.json`. For project scope, use the manual entry in the file opened by the IDE. |
-| [ZCode](https://zcode.z.ai/en/docs/mcp-services) | Copy the manual stdio entry into `mcp.servers` in `~/.zcode/cli/config.json`. A native definition hides fallback servers in `~/.agents/mcp.json`. Preserve those first and keep the existing `enable` setting. |
+| [ZCode](https://zcode.z.ai/en/docs/mcp-services) | ZCode ignores `~/.agents/mcp.json` once you add a native server. First copy any servers you need from that file into `mcp.servers` in `~/.zcode/cli/config.json`. Add the manual stdio entry there and keep the existing `enable` setting. |
 | [Qoder](https://docs.qoder.com/cli/mcp-reference) and [Qoder CN](https://docs.qoder.cn/cli/mcp-reference) | Copy the entry to `mcpServers.godot-ai` in `~/.qoder/settings.json` or `~/.qoder-cn/settings.json`. Remove conflicting `qoder_url` fields. Check project overrides and custom config directories. Run `/mcp reload`. |
 | [Oh My Pi](https://github.com/can1357/oh-my-pi/blob/main/docs/mcp-config.md) | The first definition wins. Project settings override `~/.omp/agent/mcp.json`, which precedes `~/.omp/agent/.mcp.json`. Verify the active profile and any `disabledServers` entry. Configure leaves deliberately disabled entries alone. For long calls check `OMP_MCP_TIMEOUT_MS`. |
 
