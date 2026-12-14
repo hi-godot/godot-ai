@@ -659,6 +659,17 @@ async def watch_http_listener(
             guarded = True
 
 
+def _status_project(registry: SessionRegistry | None) -> dict[str, str]:
+    """Name a single connected project for local conflict UI, never its path."""
+    sessions = registry.list_all() if registry is not None else []
+    if len(sessions) != 1 or not sessions[0].project_path.rstrip("/\\"):
+        return {}
+    name = sessions[0].name
+    if not name.isprintable() or len(name) > 80 or "/" in name or "\\" in name:
+        return {}
+    return {"editor_project": name}
+
+
 def create_server(
     ws_port: int = 9500,
     *,
@@ -673,10 +684,12 @@ def create_server(
     logging.basicConfig(level=logging.INFO, format="%(name)s | %(message)s")
     capabilities = validate_launch_capabilities(capabilities.http, capabilities.websocket)
     leases = LeaseRegistry(SERVER_INSTANCE_ID)
+    active_registry: SessionRegistry | None = None
 
     # Capture ws_port in the lifespan closure
     @asynccontextmanager
     async def _lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
+        nonlocal active_registry
         leases.clear()
         registry = SessionRegistry()
         ## Construct BEFORE GodotWebSocketServer — its __init__ resolves the
@@ -857,6 +870,7 @@ def create_server(
         try:
             if exit_on_listener_loss:
                 restore_loop_handler = exit_on_dead_listener(loop, request_listener_exit)
+            active_registry = registry
             yield AppContext(
                 registry=registry,
                 ws_server=ws_server,
@@ -864,6 +878,7 @@ def create_server(
                 leases=leases,
             )
         finally:
+            active_registry = None
             lifespan_exiting = True
             startup_handle.cancel()
             if reaper_task is not None:
@@ -1007,6 +1022,7 @@ def create_server(
                 ## authorize killing or replacing a process.
                 "instance_id": SERVER_INSTANCE_ID,
                 "owner_type": owner_type_from_env(),
+                **_status_project(active_registry),
                 "attach_protocol_version": ATTACH_PROTOCOL_VERSION,
                 "tool_catalog_hash": catalog_digest,
                 ## #824: how many attach bridges currently hold this instance

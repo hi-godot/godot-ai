@@ -121,6 +121,9 @@ var _update_manager
 ## Process identity continuity and the immutable terminal outcome cross only
 ## as values. The coordinator retains neither this plugin nor its objects.
 var _post_update_outcome: Dictionary = {}
+var _update_port_thread: Thread
+var _update_port_checked := false
+var _update_port_notice := ""
 ## The version an update just replaced. An AI client attached through the
 ## update may spawn a backend of that version into the restart window; the
 ## restarted editor replaces it once instead of asking the user to.
@@ -664,6 +667,8 @@ func _continue_enter_tree_after_update_barrier() -> void:
 ## Endpoint selection is retryable before the immutable launch policy or any
 ## client migration worker exists. An old bridge keeps its own ports.
 func _activate_startup_endpoints() -> void:
+	if _update_port_thread != null:
+		return
 	if str(_post_update_outcome.get("outcome", "")) == "success":
 		var prepare_started := _startup_trace_call_begin("prepare_upgrade_endpoints")
 		var prepared := ClientConfigurator.prepare_major_upgrade_endpoints(
@@ -691,6 +696,9 @@ func _activate_startup_endpoints() -> void:
 		or http_port == configured_ws
 	):
 		_present_endpoint_setup_failure("Choose distinct HTTP and WebSocket ports between %d and %d in Godot AI settings." % [ClientConfigurator.MIN_PORT, ClientConfigurator.MAX_PORT])
+		return
+	## Check before freezing the launch policy or rewriting any client pins.
+	if not _update_port_checked and _begin_update_port_check(resolved_policy):
 		return
 	var ws_started := _startup_trace_call_begin("resolve_ws_port")
 	var resolved_ws := _resolve_ws_port(configured_ws)
@@ -725,6 +733,83 @@ func _activate_startup_endpoints() -> void:
 	var release_started := _startup_trace_call_begin("startup_release")
 	_begin_startup_release()
 	_startup_trace_call_end("startup_release", release_started)
+
+
+func _begin_update_port_check(policy: Dictionary) -> bool:
+	var outcome := _post_update_outcome
+	var previous := str(outcome.get("from_version", ""))
+	if (
+		outcome.get("outcome") != "success" or not is_inside_tree()
+		or outcome.get("to_version") != _loaded_plugin_version
+		or not McpServerVersionCheck.is_older_same_major(previous, _loaded_plugin_version)
+		or bool(outcome.get("manual_migration", false))
+		or bool(outcome.get("replace_owned_mismatches", false))
+		or not str(outcome.get("owned_server_instance_id", "")).is_empty()
+		or not str(policy.allow_hosts).is_empty()
+	):
+		return false
+	var path := TransportCapability.path_for_http_port(policy.http_port)
+	if not FileAccess.file_exists(path):
+		return false
+	_update_port_thread = Thread.new()
+	if _update_port_thread.start(_find_update_ports.bind(policy, path, previous)) != OK:
+		_update_port_thread = null
+		return false
+	return true
+
+
+static func _find_update_ports(policy: Dictionary, path: String, previous: String) -> Dictionary:
+	var peer := ServerLifecycleManager.probe_update_peer(policy.http_port, policy.ws_port, path, previous)
+	if peer.is_empty():
+		return {}
+	var occupancy := PortResolver.windows_listener_snapshot() if OS.get_name() == "Windows" else {}
+	return _select_peer_ports(policy, peer, previous, occupancy, ClientConfigurator.suggest_free_port)
+
+
+static func _select_peer_ports(policy: Dictionary, peer: Dictionary, previous: String, occupancy: Dictionary, suggest: Callable) -> Dictionary:
+	# A verified peer still owns the original ports even if no alternative is free.
+	var result := {
+		"policy": policy, "ports": {},
+		"project": str(peer.get("editor_project", "")), "version": previous,
+	}
+	# Leave space for both searches. Otherwise suggest_free_port can clamp
+	# both starting points to the same port near the top of the range.
+	const SPAN := 1024
+	var start := mini(maxi(policy.http_port, policy.ws_port) + 1, ClientConfigurator.MAX_PORT - 2 * SPAN + 1)
+	var http := int(suggest.call(start, SPAN, occupancy))
+	if http == 0 or http in [policy.http_port, policy.ws_port]:
+		return result
+	var ws := int(suggest.call(http + 1, SPAN, occupancy))
+	if ws == 0 or ws in [http, policy.http_port, policy.ws_port]:
+		return result
+	result.ports = {"http_port": http, "ws_port": ws}
+	return result
+
+
+func _finish_update_port_check() -> void:
+	var result: Dictionary = _update_port_thread.wait_to_finish()
+	_update_port_thread = null
+	_apply_update_port_check(result)
+
+
+func _apply_update_port_check(result: Dictionary) -> void:
+	if not result.is_empty():
+		if result.policy != ClientConfigurator.capture_endpoint_policy():
+			_activate_startup_endpoints()
+			return
+		if result.ports.is_empty():
+			_present_endpoint_setup_failure(
+				"Another editor is still running. Your AI apps kept their settings. Close an unused editor and try again."
+			)
+			return
+		ClientConfigurator.session_ports = result.ports
+		var peer := "Another editor" if str(result.project).is_empty() else str(result.project)
+		_update_port_notice = "Updated. %s is still running." % peer
+		print("MCP | Peer v%s kept port %d. This session uses port %d." % [
+			result.version, result.policy.http_port, result.ports.http_port,
+		])
+	_update_port_checked = true
+	_activate_startup_endpoints()
 
 
 func _present_endpoint_setup_failure(error: String) -> void:
@@ -875,7 +960,9 @@ func _recheck_post_update_banner() -> void:
 ## no deferred client, and the server is ready. A banner younger than the
 ## minimum is re-checked when that minimum has passed.
 func _refresh_post_update_banner(snapshot: Dictionary = {}) -> void:
-	if not _post_update_banner_active or not _post_update_deferred.is_empty():
+	if not _post_update_banner_active or _post_update_deferred.any(
+		func(entry: Dictionary) -> bool: return not bool(entry.get("preserved", false))
+	):
 		return
 	var blocked: bool = (
 		bool(snapshot.get("connection_blocked", true))
@@ -1137,6 +1224,8 @@ func _on_post_update_repin_completed(result: Dictionary) -> void:
 	for entry in result.get("deferred", []):
 		if entry is Dictionary:
 			_post_update_deferred.append((entry as Dictionary).duplicate(true))
+			if bool(entry.get("preserved", false)):
+				continue
 			push_warning(
 				"MCP | %s was not migrated automatically because %s; it was left unchanged. Use Configure in the dock."
 				% [str(entry.get("id", "")), str(entry.get("reason", ""))]
@@ -1191,7 +1280,9 @@ func _finish_post_update() -> void:
 	_post_update_stale_reprobes_left = POST_UPDATE_STALE_REPROBE_LIMIT
 	_post_update_replacements_left = POST_UPDATE_REPLACEMENT_LIMIT
 	var to_version := str(_post_update_outcome.get("to_version", ""))
-	if McpServerVersionCheck.attached_bridges_follow(_post_update_replaced_version, to_version):
+	if not _update_port_notice.is_empty():
+		print("MCP | ", _update_port_notice)
+	elif McpServerVersionCheck.attached_bridges_follow(_post_update_replaced_version, to_version):
 		print("MCP | AI clients using v%s can reconnect to v%s; relaunch clients still using older versions" % [_post_update_replaced_version, to_version])
 	else:
 		print(
@@ -1249,6 +1340,10 @@ func _present_post_update_complete(refresh := false) -> void:
 			"banner_visible": true,
 			"post_update_action": "",
 		}
+		state["deferred_count"] = _post_update_deferred.size()
+		if not _update_port_notice.is_empty():
+			state["status_text"] = _update_port_notice
+			state["preserved_clients"] = true
 		if not refresh:
 			state["install_in_flight"] = false
 			state["outcome"] = "success"
@@ -1265,6 +1360,8 @@ func _post_update_complete_label() -> String:
 		else "Refresh the Godot AI MCP connection and reload its configuration once to use v%s. If the AI app cannot reload its configuration, quit and relaunch it."
 		% to_version
 	)
+	if not _update_port_notice.is_empty():
+		text = "Your AI apps kept their settings. To switch one, open Clients & Tools and choose Use With This Editor."
 	if _post_update_deferred.is_empty():
 		return text
 	## Clients sharing a reason are named together and the reason is said once:
@@ -1286,6 +1383,8 @@ func _post_update_complete_label() -> String:
 		## "its ..." describes one client; several share the reason without it.
 		var shown := reason if names.size() == 1 else reason.trim_prefix("its ")
 		named.append("%s (%s)" % [", ".join(names), shown])
+	if not _update_port_notice.is_empty():
+		return text + " Unchanged: %s." % "; ".join(named)
 	return text + " Not migrated: %s. Use Configure to replace them." % "; ".join(named)
 
 
@@ -1347,6 +1446,9 @@ func _exit_tree() -> void:
 	if _unsupported_engine:
 		return
 	set_process(false)
+	if _update_port_thread != null:
+		_update_port_thread.wait_to_finish()
+		_update_port_thread = null
 	## Registered before the headless guard in _enter_tree, so it must be
 	## removed before the headless early-return here too.
 	if _export_plugin != null:
@@ -1437,10 +1539,12 @@ func _exit_tree() -> void:
 
 
 func _process(_delta: float) -> void:
+	if _update_port_thread != null and not _update_port_thread.is_alive():
+		_finish_update_port_check()
 	if _client_jobs != null:
 		_client_jobs.set_repair_allowed(
 			_normal_start_released and _connection != null and _connection.is_connected
-			and ClientConfigurator.auto_repair_enabled()
+			and ClientConfigurator.session_ports.is_empty() and ClientConfigurator.auto_repair_enabled()
 		)
 	if _vision_routing != null:
 		_vision_routing.poll_completed()
@@ -1807,6 +1911,8 @@ func _proven_owned_instance_id() -> String:
 ## stay put: the dock's Restart Server, with its confirmation, decides there.
 ## owner_type is self-reported, so it only ever narrows this rule.
 func _update_may_replace(snapshot: Dictionary) -> bool:
+	if not ClientConfigurator.session_ports.is_empty():
+		return false
 	var conflict_version := str(snapshot.get("conflict_version", ""))
 	if conflict_version.is_empty():
 		return false
