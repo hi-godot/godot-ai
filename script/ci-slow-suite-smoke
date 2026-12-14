@@ -2,7 +2,7 @@
 # Regression harness for test_run transport starvation
 # (docs/testing.md#long-runs-and-the-abort-ceiling).
 #
-# Copies a ~50s main-thread-blocking fixture suite into test_project/tests/,
+# Copies a ~50s main-thread-blocking fixture suite into tests/godot/tests/,
 # runs it via the test_run MCP tool, and asserts the ORIGINAL request
 # completes with correct counts. On pre-fix plugins the websockets heartbeat
 # (20s ping interval / 20s timeout) kills the editor session ~40s into the
@@ -27,7 +27,7 @@ source "$SCRIPT_DIR/_ci_env.sh"
 source "$SCRIPT_DIR/_ci_session_guard.sh"
 
 FIXTURE_SRC="$REPO_ROOT/script/fixtures/test_mcp_slow_smoke.gd"
-FIXTURE_DST="$REPO_ROOT/test_project/tests/test_mcp_slow_smoke.gd"
+FIXTURE_DST="$REPO_ROOT/tests/godot/tests/test_mcp_slow_smoke.gd"
 SUITE_NAME="mcp_slow_smoke"
 EXPECTED_TESTS=25
 
@@ -111,7 +111,7 @@ for i in $(seq 1 60); do
     <<< "$SESSIONS" 2>/dev/null || echo "0")
   if [ "$SESSION_COUNT" -gt 0 ] 2>/dev/null; then
     if ! TARGET_GODOT_SESSION=$(ci_select_godot_session \
-      "$SESSIONS" "$REPO_ROOT/test_project" "${GODOT_AI_SESSION_ID:-}"); then
+      "$SESSIONS" "$REPO_ROOT/tests/godot" "${GODOT_AI_SESSION_ID:-}"); then
       exit 1
     fi
     GODOT_SESSION_BEFORE="$TARGET_GODOT_SESSION"

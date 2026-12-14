@@ -266,9 +266,10 @@ after editing preloaded dependencies.
 - Diagnostic hints arrive on the next editor command response. A server-local
   session listing does not consume them. For game errors, check the editor
   log for script details too.
-- To read the editor backlog, call `logs_read(source="editor", since_cursor=0)`.
-  Pass `next_cursor` as `since_cursor` while `has_more` is true. The default
-  tail only returns the latest 50 lines.
+- Read the editor logger buffer with `logs_read(source="editor", since_cursor=0)`.
+  Pass `next_cursor` as `since_cursor` while `has_more` is true. Also call
+  `logs_read(source="editor", offset=0)` for the latest 50 lines including
+  visible Debugger **Errors** rows. Cursor reads miss reload errors sent only there.
 - After patching an open script, check `script_editor` for unsaved edits
   and `reloaded` or `reload_reason` for the cached script.
 
@@ -292,7 +293,11 @@ one frame. Send the sequence directly, outside `batch_execute`.
 ```
 
 Check `actions_pressed_at_end` and release any actions still held.
-Use `game_manage(op="get_node_info")` to verify the player's position.
+Check the player's position with `game_manage`. Use the path from the running scene.
+
+```json
+{"op": "get_node_info", "params": {"path": "/Main/Player"}}
+```
 
 ## C# support
 

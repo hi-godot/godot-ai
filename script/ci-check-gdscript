@@ -12,7 +12,7 @@
 set -euo pipefail
 source "$(dirname "$0")/_ci_env.sh"
 
-PROJECT_DIR="${PROJECT_DIR:-test_project}"
+PROJECT_DIR="${PROJECT_DIR:-tests/godot}"
 
 if [ "${1:-}" != "" ] && [ -f "$1" ]; then
   IMPORT_LOG="$1"

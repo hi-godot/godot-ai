@@ -67,7 +67,7 @@ fi
 echo "Verifying Godot session..."
 SESSIONS=$(mcp_call session_manage '{"op":"list"}')
 if ! TARGET_GODOT_SESSION=$(ci_select_godot_session \
-  "$SESSIONS" "$REPO_ROOT/test_project" "${GODOT_AI_SESSION_ID:-}"); then
+  "$SESSIONS" "$REPO_ROOT/tests/godot" "${GODOT_AI_SESSION_ID:-}"); then
   exit 1
 fi
 echo "Godot session selected: $TARGET_GODOT_SESSION"

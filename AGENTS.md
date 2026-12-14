@@ -52,7 +52,7 @@ Read the tree directly — `src/godot_ai/` (Python MCP server) and
 `plugin/addons/godot_ai/` (GDScript editor plugin) are the two roots, and the
 directory names say what they hold. The parts the layout does *not* tell you:
 
-- `plugin/addons/godot_ai/` is the canonical GDScript copy. `test_project/addons/godot_ai`
+- `plugin/addons/godot_ai/` is the canonical GDScript copy. `tests/godot/addons/godot_ai`
   is a locally-built symlink (Windows junction) into it, not tracked in git.
 - `src/godot_ai/tools/_meta_tool.py` holds `register_manage_tool`, the rollup factory.
 - `src/godot_ai/middleware/` registration order is load-bearing — see "Key conventions".
@@ -60,7 +60,7 @@ directory names say what they hold. The parts the layout does *not* tell you:
 
 ## Key conventions
 
-- **GDScript plugin is the canonical copy** in `plugin/`. `test_project/addons/godot_ai` is a locally-built symlink (or Windows junction) into `plugin/addons/godot_ai` — not tracked in git, created by `script/setup-dev` / `script/verify-worktree`.
+- **GDScript plugin is the canonical copy** in `plugin/`. `tests/godot/addons/godot_ai` is a locally-built symlink (or Windows junction) into `plugin/addons/godot_ai` — not tracked in git, created by `script/setup-dev` / `script/verify-worktree`.
 - **Error codes**: Defined in `protocol/errors.py` (Python) and `utils/error_codes.gd` (GDScript). Keep in sync. Use Godot's built-in `error_string(err)` to translate numeric error codes in error messages — do not write a custom lookup table.
 - **Tools return `dict`**: Handlers call `runtime.send_command(command, params)` which returns a dict or raises. Tools create a `DirectRuntime` and delegate to handlers.
 - **Plugin runs on main thread**: All GDScript executes in `_process()` with a 4ms frame budget. Never block. Use `call_deferred` for scene tree mutations.
@@ -96,7 +96,7 @@ class-cache evidence.
 ## Worktrees
 
 **Never launch Godot in another session’s worktree.** Its owner can remove it while
-you work. Use your own checkout and its `test_project/`. Share the full path
+you work. Use your own checkout and its `tests/godot/`. Share the full path
 in handoffs. Check existing changes before editing and stage only your files.
 
 Use `session_manage(op="list")` to check the project path and editor PID.
@@ -213,7 +213,7 @@ through in [docs/plugin-architecture.md](docs/plugin-architecture.md#undo-contra
 Security, protocol, ownership, and changed behavior need direct regression
 coverage at the layer that owns them. Python orchestration belongs in
 `tests/unit/` or `tests/integration/`; editor APIs and undo semantics belong in
-`test_project/tests/`. Cross-boundary behavior needs both sides or a live smoke.
+`tests/godot/tests/`. Cross-boundary behavior needs both sides or a live smoke.
 Coverage reports are diagnostic—CI does not claim or enforce a universal 100%
 line threshold.
 

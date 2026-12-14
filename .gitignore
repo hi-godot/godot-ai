@@ -51,19 +51,19 @@ Thumbs.db
 *.exe
 *.AppImage
 
-# Plugin symlink/junction into test_project/ — built locally by
+# Plugin symlink/junction into tests/godot/ — built locally by
 # script/setup-dev (bash) or script/setup-dev.ps1 (Windows). Not tracked
 # because a committed symlink checks out as a plain text file on Windows
 # without Developer Mode and fights multi-step git ops (rebase,
 # cherry-pick) on every platform. See #185.
-test_project/addons/godot_ai
+tests/godot/addons/godot_ai
 
 # Local demo scene (not tracked in repo)
-test_project/tests/space_city.tscn
-test_project/tests/space_city_assets/
+tests/godot/tests/space_city.tscn
+tests/godot/tests/space_city_assets/
 
 # Test runtime artifacts (created by GDScript tests; ephemeral)
-test_project/tests/_mcp_test_*
+tests/godot/tests/_mcp_test_*
 
 # stormtest scratch artifacts (script/stormtest.py)
 _stormtest/
@@ -73,5 +73,5 @@ _stormtest/
 /robustness-review*.html
 
 # Self-update smoke-test artifact dropped into the test project
-test_project/godot-ai-LICENSE.txt
+tests/godot/godot-ai-LICENSE.txt
 mcp-server.log

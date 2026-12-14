@@ -24,7 +24,7 @@ cd godot-ai
 .venv\Scripts\Activate.ps1
 ```
 
-> **Plugin link is built locally, not tracked in git.** `test_project/addons/godot_ai`
+> **Plugin link is built locally, not tracked in git.** `tests/godot/addons/godot_ai`
 > is a symlink (Unix) or directory junction (Windows) into `plugin/addons/godot_ai`,
 > created fresh by `setup-dev`. A clone without running `setup-dev` has no link and
 > Godot won't find the plugin. The Windows flavor uses `mklink /J`, which works
@@ -43,7 +43,7 @@ hidden editable-install paths. If Python subprocesses cannot import
 ## Worktrees
 
 Run `script/verify-worktree` if Godot cannot find the plugin. Check that
-`test_project/addons/godot_ai` resolves to **this checkout’s** `plugin/addons/godot_ai`.
+`tests/godot/addons/godot_ai` resolves to **this checkout’s** `plugin/addons/godot_ai`.
 If the plugin directory looks empty, stop and repair the link before staging.
 A broken checkout can make the entire add-on appear deleted.
 

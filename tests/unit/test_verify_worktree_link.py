@@ -1,6 +1,6 @@
 """Behavioral test for ``script/verify-worktree`` Invariant-2 link repair.
 
-The ``test_project/addons/godot_ai`` link is supposed to be a symlink into this
+The ``tests/godot/addons/godot_ai`` link is supposed to be a symlink into this
 worktree's ``plugin/addons/godot_ai`` (or, on Windows, a directory junction).
 
 Regression guarded here: on macOS/Linux a *stale real directory* at the link
@@ -41,7 +41,7 @@ def _make_sandbox(tmp_path: Path) -> Path:
     """Build a minimal repo where verify-worktree can run self-contained.
 
     The script does ``cd "$(dirname "$0")/.."`` then operates on
-    ``plugin/`` and ``test_project/addons/godot_ai`` relative to that root.
+    ``plugin/`` and ``tests/godot/addons/godot_ai`` relative to that root.
     """
     root = tmp_path / "sandbox"
     (root / "script").mkdir(parents=True)
@@ -49,7 +49,7 @@ def _make_sandbox(tmp_path: Path) -> Path:
     (root / "plugin" / "addons" / "godot_ai" / "plugin.gd").write_text(
         "# canonical plugin source\n", encoding="utf-8"
     )
-    (root / "test_project" / "addons").mkdir(parents=True)
+    (root / "tests" / "godot" / "addons").mkdir(parents=True)
 
     script_copy = root / "script" / "verify-worktree"
     shutil.copy2(VERIFY_SCRIPT, script_copy)
@@ -68,7 +68,7 @@ def _run(root: Path) -> subprocess.CompletedProcess:
 def test_stale_real_dir_is_repaired_to_symlink(tmp_path: Path) -> None:
     """A stale real directory (not a symlink) must be replaced, not accepted."""
     root = _make_sandbox(tmp_path)
-    link = root / "test_project" / "addons" / "godot_ai"
+    link = root / "tests" / "godot" / "addons" / "godot_ai"
 
     # Stale real-dir copy holding OUTDATED plugin code.
     link.mkdir()
@@ -86,8 +86,8 @@ def test_stale_real_dir_is_repaired_to_symlink(tmp_path: Path) -> None:
 def test_healthy_symlink_is_left_intact(tmp_path: Path) -> None:
     """An already-correct symlink passes without being recreated."""
     root = _make_sandbox(tmp_path)
-    link = root / "test_project" / "addons" / "godot_ai"
-    link.symlink_to(Path("../../plugin/addons/godot_ai"))
+    link = root / "tests" / "godot" / "addons" / "godot_ai"
+    link.symlink_to(Path("../../../plugin/addons/godot_ai"))
 
     result = _run(root)
 
@@ -100,7 +100,7 @@ def test_healthy_symlink_is_left_intact(tmp_path: Path) -> None:
 def test_missing_link_is_created(tmp_path: Path) -> None:
     """No link at all → create the symlink."""
     root = _make_sandbox(tmp_path)
-    link = root / "test_project" / "addons" / "godot_ai"
+    link = root / "tests" / "godot" / "addons" / "godot_ai"
 
     result = _run(root)
 
@@ -112,7 +112,7 @@ def test_missing_link_is_created(tmp_path: Path) -> None:
 def test_wrong_symlink_target_is_repaired(tmp_path: Path) -> None:
     """A symlink pointing somewhere else is repaired to the canonical target."""
     root = _make_sandbox(tmp_path)
-    link = root / "test_project" / "addons" / "godot_ai"
+    link = root / "tests" / "godot" / "addons" / "godot_ai"
     (root / "elsewhere").mkdir()
     link.symlink_to(Path("../../elsewhere"))
 

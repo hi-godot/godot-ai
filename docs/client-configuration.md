@@ -225,7 +225,7 @@ for command shapes, path precedence, scope and launch requirements.
   the client needs the console or consoleless command. Fail without writing
   when a verified launch cannot be resolved.
 
-See [client tests](../test_project/tests/test_clients.gd) for current cases and
+See [client tests](../tests/godot/tests/test_clients.gd) for current cases and
 [the earlier strategy notes](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/client-configuration.md)
 for implementation history.
 

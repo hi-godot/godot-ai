@@ -1,5 +1,6 @@
 """Decide whether the Claude web hook needs to launch this checkout's editor."""
 
+import argparse
 import asyncio
 import os
 import socket
@@ -68,4 +69,6 @@ async def status(url: str, project: Path) -> str:
 
 
 if __name__ == "__main__":
-    print(asyncio.run(status(os.environ["MCP_SERVER_URL"], Path("test_project"))))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", type=Path)
+    print(asyncio.run(status(os.environ["MCP_SERVER_URL"], parser.parse_args().project)))

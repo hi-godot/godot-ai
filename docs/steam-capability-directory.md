@@ -6,10 +6,18 @@ permissions. For client setup, see
 
 ## Bazzite / Fedora Atomic
 
-Current versions handle the standard root-owned `/home → /var/home` link.
-For `Last pending: capability_record` check path ownership and whether Godot
-and the client see the same files. Keep private credentials out of client
-settings. Never change system directory permissions to work around a refusal.
+Godot AI 4.0.3+ handles the standard root-owned `/home → /var/home` link
+automatically. If 4.0.2 or earlier stalls at `Last pending: capability_record`,
+update Godot AI. If you need to stay on that version, close Godot and your
+MCP client and run these commands as your normal user.
+
+```bash
+export GODOT_AI_CAPABILITY_DIR="$(realpath -m "${XDG_CONFIG_HOME:-$HOME/.config}/godot-ai/capabilities")"
+install -d -m 700 -- "$GODOT_AI_CAPABILITY_DIR"
+```
+
+Start both apps from that terminal so they share the same directory.
+Keep credentials out of client settings. Never change system directory permissions.
 
 ## Steam, Flatpak, and directory permissions
 

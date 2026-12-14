@@ -22,7 +22,7 @@ def test_game_logger_queue_does_not_grow_without_debugger() -> None:
             godot,
             "--headless",
             "--path",
-            str(ROOT / "test_project"),
+            str(ROOT / "tests/godot"),
             "--script",
             "res://tests/mcp_game_logger_queue_driver.gd",
         ],

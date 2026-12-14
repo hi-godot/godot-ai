@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Verify a worktree (or main checkout) is safe to edit plugin/ code in, and
-# ensure test_project/addons/godot_ai points to this worktree's plugin/.
+# ensure tests/godot/addons/godot_ai points to this worktree's plugin/.
 #
 # Invariants enforced:
 #   1. plugin/addons/godot_ai/plugin.gd exists (plugin/ is populated).
-#   2. test_project/addons/godot_ai resolves to this worktree's
+#   2. tests/godot/addons/godot_ai resolves to this worktree's
 #      plugin/addons/godot_ai via symlink or (on Windows) directory junction.
 #
 # The link is NOT tracked in git (see .gitignore) — this script builds it
@@ -35,7 +35,7 @@ if [ ! -f plugin/addons/godot_ai/plugin.gd ]; then
 fi
 
 # --- Invariant 2: link points into this worktree's plugin/ ---------------
-link="test_project/addons/godot_ai"
+link="tests/godot/addons/godot_ai"
 expected_target_abs="$repo_root/plugin/addons/godot_ai"
 
 # Are we on Windows? Junctions appear as plain directories to bash, so the
@@ -54,7 +54,7 @@ esac
 # begins with a slash.
 _junction_ps() {
     local link_win target_win
-    link_win="$(cygpath -w "$repo_root/$link" 2>/dev/null || echo "$repo_root\\test_project\\addons\\godot_ai")"
+    link_win="$(cygpath -w "$repo_root/$link" 2>/dev/null || echo "$repo_root\\tests\\godot\\addons\\godot_ai")"
     target_win="$(cygpath -w "$expected_target_abs" 2>/dev/null || echo "$expected_target_abs")"
     powershell.exe -NoProfile -ExecutionPolicy Bypass \
         -File "$(cygpath -w "$repo_root/script/_plugin_junction.ps1" 2>/dev/null || echo "$repo_root/script/_plugin_junction.ps1")" \
@@ -91,7 +91,7 @@ case "${OS:-}${OSTYPE:-}" in
     *Windows_NT*|*msys*|*cygwin*)
         # Delegate to the shared policy (#935): a wrong/dangling junction is
         # removed with rmdir (pointer only) and recreated; a REAL directory is
-        # moved to test_project/addons/godot_ai.stale.<timestamp> — never
+        # moved to tests/godot/addons/godot_ai.stale.<timestamp> — never
         # rm -rf'd — because it may hold uncommitted plugin edits. mklink /J
         # needs no admin rights or Developer Mode.
         if _junction_ps; then
@@ -99,7 +99,7 @@ case "${OS:-}${OSTYPE:-}" in
             exit 0
         else
             red "[FAIL] Could not establish the junction. Run manually from PowerShell:"
-            echo "       .\\script\\_plugin_junction.ps1 -LinkPath test_project\\addons\\godot_ai -TargetPath plugin\\addons\\godot_ai"
+            echo "       .\\script\\_plugin_junction.ps1 -LinkPath tests\\godot\\addons\\godot_ai -TargetPath plugin\\addons\\godot_ai"
             exit 2
         fi
         ;;
@@ -116,7 +116,7 @@ case "${OS:-}${OSTYPE:-}" in
         else
             rm -rf "$link" 2>/dev/null || true
         fi
-        if ln -s "../../plugin/addons/godot_ai" "$link"; then
+        if ln -s "../../../plugin/addons/godot_ai" "$link"; then
             green "[ok] Created $link as a symlink."
             exit 0
         else

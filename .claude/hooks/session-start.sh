@@ -27,7 +27,7 @@ export GODOT_AI_DISABLE_TELEMETRY=true
 
 # Keep in step with ci.yml (godot-version: "4.7.0" — the chickensoft action
 # wants 3-part semver; the Godot release tag/asset uses the 2-part form) and
-# test_project/project.godot (config/features "4.7"). See #672.
+# tests/godot/project.godot (config/features "4.7"). See #672.
 GODOT_VERSION="4.7"
 GODOT_CACHE="$HOME/.cache/godot-ai"
 # Version-keyed binary path: bumping GODOT_VERSION invalidates the cache, so
@@ -74,12 +74,13 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$CLAUDE_ENV_FILE"
 
 source script/_ci_env.sh
 # Refuse an unauthenticated listener or ambiguous target before importing files.
-status=$(.venv/bin/python -m script.web_editor_status)
+project=tests/godot
+status=$(.venv/bin/python -m script.web_editor_status "$project")
 if [ "$status" = connected ]; then
-  echo "[godot-ai session-start] test_project already connected"
+  echo "[godot-ai session-start] $project already connected"
 elif [ "$status" = launch ]; then
-  echo "[godot-ai session-start] importing test_project assets..."
-  "$GODOT_BIN" --headless --path test_project --import \
+  echo "[godot-ai session-start] importing $project assets..."
+  "$GODOT_BIN" --headless --path "$project" --import \
     > /tmp/godot-import.log 2>&1 || \
     echo "[godot-ai session-start] WARN: godot --import returned non-zero (see /tmp/godot-import.log)"
   echo "[godot-ai session-start] launching headless Godot editor..."
@@ -87,7 +88,7 @@ elif [ "$status" = launch ]; then
   # itself in --headless launches (plugin.gd::_mcp_disabled_for_headless)
   # and the promised MCP server never spawns. A web session driving MCP
   # tools is exactly the intentional-headless case AGENTS.md carves out.
-  nohup env GODOT_AI_ALLOW_HEADLESS=1 "$GODOT_BIN" --headless --path test_project --editor \
+  nohup env GODOT_AI_ALLOW_HEADLESS=1 "$GODOT_BIN" --headless --path "$project" --editor \
     > /tmp/godot-editor.log 2>&1 &
   disown
 fi
