@@ -97,7 +97,13 @@ def test_update_keeps_other_editor_and_client_on_original_ports(tmp_path):
             print("Update preserved the logo server and Codex pin", http, ws, ports)
     hud_log = second[1].read_text(encoding="utf-8", errors="replace")
     assert "This session uses port" in hud_log
-    assert "server start blocked" not in hud_log.split("PEER_TEST | HUD done")[0]
+    assert "reload preserved both ports" in hud_log
+    # Tearing down an authenticated connection logs endpoint loss. Check both
+    # startups separately, excluding the intentional disconnects during teardown.
+    update, reload_log = hud_log.split("PEER_TEST | reloading after ", 1)
+    assert "server start blocked" not in update
+    startup = reload_log.split("MCP | plugin unloaded", 1)[1].split("PEER_TEST | HUD done")[0]
+    assert "server start blocked" not in startup
     for proc, log in (first, second):
         assert proc.returncode == 0
         assert "SCRIPT ERROR" not in log.read_text(encoding="utf-8", errors="replace")

@@ -84,7 +84,16 @@ const _WINDOWS_STDIO_BOOTSTRAP := (
 
 ## A peer kept the saved ports across an update. This override belongs to
 ## the running editor only. Never publish it to shared EditorSettings.
-static var session_ports: Dictionary = {}
+const SESSION_PORTS_META := &"godot_ai_session_ports"
+static var session_ports: Dictionary:
+	get:
+		return Engine.get_meta(SESSION_PORTS_META, {})
+	set(value):
+		if value.is_empty():
+			if Engine.has_meta(SESSION_PORTS_META):
+				Engine.remove_meta(SESSION_PORTS_META)
+		else:
+			Engine.set_meta(SESSION_PORTS_META, value.duplicate())
 
 
 ## Active HTTP port: user override (if in range) or `DEFAULT_HTTP_PORT`.

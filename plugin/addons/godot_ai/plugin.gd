@@ -763,25 +763,44 @@ static func _find_update_ports(policy: Dictionary, path: String, previous: Strin
 	if peer.is_empty():
 		return {}
 	var occupancy := PortResolver.windows_listener_snapshot() if OS.get_name() == "Windows" else {}
+	return _select_peer_ports(policy, peer, previous, occupancy, ClientConfigurator.suggest_free_port)
+
+
+static func _select_peer_ports(policy: Dictionary, peer: Dictionary, previous: String, occupancy: Dictionary, suggest: Callable) -> Dictionary:
+	# A verified peer still owns the original ports even if no alternative is free.
+	var result := {
+		"policy": policy, "ports": {},
+		"project": str(peer.get("editor_project", "")), "version": previous,
+	}
 	var start := maxi(policy.http_port, policy.ws_port) + 1
 	if start > ClientConfigurator.MAX_PORT - 2048:
 		start = ClientConfigurator.DEFAULT_HTTP_PORT
-	var http := ClientConfigurator.suggest_free_port(start, 1024, occupancy)
+	var http := int(suggest.call(start, 1024, occupancy))
 	if http == 0 or http in [policy.http_port, policy.ws_port]:
-		return {}
-	var ws := ClientConfigurator.suggest_free_port(http + 1, 1024, occupancy)
+		return result
+	var ws := int(suggest.call(http + 1, 1024, occupancy))
 	if ws == 0 or ws in [http, policy.http_port, policy.ws_port]:
-		return {}
-	return {
-		"policy": policy, "ports": {"http_port": http, "ws_port": ws},
-		"project": str(peer.get("editor_project", "")), "version": previous,
-	}
+		return result
+	result.ports = {"http_port": http, "ws_port": ws}
+	return result
 
 
 func _finish_update_port_check() -> void:
 	var result: Dictionary = _update_port_thread.wait_to_finish()
 	_update_port_thread = null
-	if not result.is_empty() and result.policy == ClientConfigurator.capture_endpoint_policy():
+	_apply_update_port_check(result)
+
+
+func _apply_update_port_check(result: Dictionary) -> void:
+	if not result.is_empty():
+		if result.policy != ClientConfigurator.capture_endpoint_policy():
+			_activate_startup_endpoints()
+			return
+		if result.ports.is_empty():
+			_present_endpoint_setup_failure(
+				"Another editor is still running. Your AI apps kept their settings. Close an unused editor and try again."
+			)
+			return
 		ClientConfigurator.session_ports = result.ports
 		var peer := "Another editor" if str(result.project).is_empty() else str(result.project)
 		_update_port_notice = "Updated. %s is still running." % peer
@@ -1514,7 +1533,6 @@ func _exit_tree() -> void:
 	## Teardown follows the immutable launch plan: keep-on-exit or an active
 	## lease detaches; otherwise the exact owned-process grant is stopped.
 	_lifecycle.teardown_for_editor_exit()
-	ClientConfigurator.session_ports = {}
 	_lifecycle = null
 	print("MCP | plugin unloaded")
 
@@ -1525,7 +1543,7 @@ func _process(_delta: float) -> void:
 	if _client_jobs != null:
 		_client_jobs.set_repair_allowed(
 			_normal_start_released and _connection != null and _connection.is_connected
-			and _update_port_notice.is_empty() and ClientConfigurator.auto_repair_enabled()
+			and ClientConfigurator.session_ports.is_empty() and ClientConfigurator.auto_repair_enabled()
 		)
 	if _vision_routing != null:
 		_vision_routing.poll_completed()
@@ -1892,7 +1910,7 @@ func _proven_owned_instance_id() -> String:
 ## stay put: the dock's Restart Server, with its confirmation, decides there.
 ## owner_type is self-reported, so it only ever narrows this rule.
 func _update_may_replace(snapshot: Dictionary) -> bool:
-	if not _update_port_notice.is_empty():
+	if not ClientConfigurator.session_ports.is_empty():
 		return false
 	var conflict_version := str(snapshot.get("conflict_version", ""))
 	if conflict_version.is_empty():

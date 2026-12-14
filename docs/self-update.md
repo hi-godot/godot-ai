@@ -158,7 +158,11 @@ When two editors share a server, updating one can leave the other running
 the previous version. If the updated editor verifies that a different
 plugin instance serves the old version on both saved ports, it starts on a
 free pair for this session. This leaves the saved ports and client settings
-alone. Choose **Clients & Tools → Use With This Editor** to switch an AI app.
+alone. Temporary ports survive plugin reloads until you change ports or
+close the editor. If no pair is free, setup pauses before any client settings
+change. Close an unused editor and retry setup.
+
+Choose **Clients & Tools → Use With This Editor** to switch an AI app.
 The client list shows manual setup instructions for apps such as Zed.
 
 A verified pre-v4 to v4 crossing selects a distinct free loopback HTTP/WS pair

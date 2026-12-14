@@ -337,6 +337,7 @@ jobs:
             tests/integration/test_qualification_https.py \
             tests/integration/test_plugin_reload_persistence.py \
             tests/integration/test_two_editor_client_ports.py \
+            tests/integration/test_peer_update.py \
             tests/integration/test_runtime_qualification_driver.py
 
       - name: Start MCP server

@@ -1139,6 +1139,32 @@ func test_major_endpoint_activation_publishes_one_pair_before_repin() -> void:
 	_restore_endpoint_test_settings()
 
 
+func test_no_free_ports_after_update_blocks_before_repin() -> void:
+	var policy := McpClientConfigurator.capture_endpoint_policy()
+	for first in [0, 28117]:
+		var plugin := EndpointActivationPlugin.new()
+		var jobs := FakeClientJobs.new()
+		var dock := EndpointDock.new()
+		plugin._client_jobs = jobs
+		plugin._dock = dock
+		plugin._post_update_outcome = {"outcome": "success", "from_version": "4.5.3", "to_version": "4.6.1"}
+		var choices := [first, 0]
+		var suggest := func(_start, _span, _occupancy): return choices.pop_front()
+		var result := Plugin._select_peer_ports(policy, {}, "4.5.3", {}, suggest)
+		plugin._apply_update_port_check(result)
+		assert_eq(plugin._post_update_action, "retry_endpoints")
+		assert_false(plugin._update_port_checked, "retry must probe again")
+		assert_true(jobs.repin_versions.is_empty())
+		assert_true(plugin.configured_policies.is_empty())
+		assert_eq(plugin.normal_starts, 0)
+		assert_eq(McpClientConfigurator.capture_endpoint_policy(), policy)
+		plugin._dock = null
+		plugin._client_jobs = null
+		jobs.free()
+		plugin._lifecycle = null
+		plugin.free()
+
+
 func test_invalid_endpoint_pair_blocks_before_effects_and_retry_precedes_repin() -> void:
 	var settings := EditorInterface.get_editor_settings()
 	settings.set_setting(McpClientConfigurator.SETTING_V4_ENDPOINT_PORTS, {})
