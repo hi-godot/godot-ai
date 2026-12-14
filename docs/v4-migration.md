@@ -8,13 +8,10 @@ Godot AI v4 is a breaking release and requires Godot 4.7 or newer within the
 3. Open the project in Godot 4.7+, then click **Update** once in the Godot AI
    dock.
 
-Leave Godot open while the migration finishes; Godot will restart itself once
-to discard v3's loaded script classes and open the authenticated v4 tree in a
-clean process. For supported clients, you do not need to download release files,
-run a verifier, stop the server, edit client configuration, press a second
-confirmation button, or restart Godot yourself. Godot AI prepares and authenticates v4, replaces the
-complete add-on tree, updates owned client entries, and restarts the matching
-managed server automatically.
+Leave Godot open. The final signed v3 updater loads the migration capsule,
+which activates v4 in the same editor. Godot AI verifies the add-on, updates
+the client entries it owns and starts the matching server. If one client
+stays disconnected, reopen that client.
 
 If an AI client runs on another machine or in a container and reached v3 at
 a bare URL such as `http://<host>:8000/mcp`, set up the SSH-launched bridge described in
@@ -33,38 +30,12 @@ install an unpublished candidate into a real project.
 
 ## What the Update click does
 
-The stable release has six exact assets:
-
-- the canonical v4 archive, manifest, and manifest signature; and
-- a legacy-named migration capsule, checksum, and checksum signature consumed
-  by the v3 updater.
-
-The capsule is not a second v4 distribution and is never the final
-installation. It is a small, temporary bridge plugin with the three canonical
-v4 assets embedded. v3's own signed updater authenticates the capsule and
-extracts it over the add-on, as it would any v3 release. The bridge then runs
-the v4 installer that ships inside it, entirely within the editor
-([self-update.md](self-update.md)):
-
-1. verifies the embedded manifest signature, release identity, archive hash,
-   and every file in the inventory;
-2. stages the verified tree under `addons/.godot_ai_update/stage/` and
-   re-hashes it;
-3. removes v3's `game_helper` autoload, renames the complete pre-update
-   add-on — bridge included — to `addons/.godot_ai_update/backup/<old version>/`,
-   and renames the staged v4 tree into place: two renames, never a
-   file-by-file overlay;
-4. persists the v4 plugin in `editor_plugins/enabled` without loading it in
-   the old process, and restarts Godot.
-
-On that first v4 start the plugin hashes the live tree against the signed
-inventory before anything else runs. When it matches, it records `success` in
-the marker, repins the owned client entries (the crossing marker carries
-`replace_owned_mismatches`, so v3-shaped owned entries are replaced outright;
-an ordinary v4 update keeps the pin-only repin and reports other drift for
-the drift banner's **Reconfigure** button in the dock), and
-starts the matching managed server. No separate process or package download
-is part of the update itself; `uvx` runs the server.
+The final v3 updater verifies a signed migration capsule. Its embedded
+[installer](self-update.md) checks the signed inventory, stages the complete
+add-on and removes the v3 game helper autoload. It keeps the previous tree
+under `addons/.godot_ai_update/backup/`, swaps in the verified files and
+checks them again before activating the plugin. The migration replaces
+owned v3 entries. An ordinary v4 update only repins matching entries.
 
 A client set up for another running editor (on a different port that a
 program is listening on) is left out of the drift banner. You should leave this client alone unless you mean to move it.

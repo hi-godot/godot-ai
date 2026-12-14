@@ -1,0 +1,32 @@
+name: Documentation
+
+# Regular CI skips changes confined to Markdown and docs/.
+on:
+  pull_request:
+    paths:
+      - "**.md"
+      - "docs/**"
+      - ".github/workflows/documentation.yml"
+      - "tests/unit/test_documentation.py"
+
+permissions:
+  contents: read
+
+jobs:
+  guides:
+    runs-on: ubuntu-latest
+    env:
+      GODOT_AI_DISABLE_TELEMETRY: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      - run: >-
+          pytest -q tests/unit/test_documentation.py tests/unit/test_docs_screenshot_sources.py
+          tests/unit/test_tool_domains.py tests/unit/test_server_instructions.py

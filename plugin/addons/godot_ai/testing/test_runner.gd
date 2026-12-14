@@ -34,7 +34,7 @@ func run_suite(suite: McpTestSuite, test_filter: String = "", exclude_test_filte
 ## serviced driver. Returns "" when the loop completed, or a terminal
 ## outcome ("timeout" / "transport_lost" / "paused") when a checkpoint
 ## aborted it. Checkpoints run BETWEEN tests — an atomic test body is
-## never preempted (see docs/test-run-transport-starvation-plan.md).
+## never preempted (see docs/testing.md#long-runs-and-the-abort-ceiling).
 func _run_suite_tests(
 	suite: McpTestSuite,
 	test_filter: String,

@@ -31,11 +31,11 @@ from tests.conftest import create_test_server as create_server
 _FROZEN_NO_EXCLUSION_TEXT = (
     "Production-grade Godot MCP server with persistent editor integration.\n\n"
     "Tool surface — 19 named verbs + per-domain `<domain>_manage` rollups:\n\n"
-    "Core named verbs (always loaded — common reads + high-traffic writes):\n"
+    "Named tools (first four loaded up front, others marked for deferred loading):\n"
     "  editor_state                      — readiness, version, current scene\n"
     "  scene_get_hierarchy               — paginated scene tree walk\n"
     "  node_get_properties               — full property snapshot\n"
-    "  session_activate                  — pin commands to one editor\n"
+    "  session_activate                  — change the shared default editor\n"
     "  node_create / node_set_property / node_find\n"
     "  scene_open / scene_save\n"
     "  script_create / script_attach / script_patch\n"
@@ -66,7 +66,8 @@ _FROZEN_NO_EXCLUSION_TEXT = (
     "                   visual_shader_edit, inspect_surfaces\n"
     "  audio_manage     player_create, player_set_stream, player_set_playback,\n"
     "                   play, stop, list, bus_list/add/remove/set,\n"
-    "                   bus_effect_add/set/remove, bus_layout_save\n"
+    "                   bus_effect_add/set/remove, bus_layout_save,\n"
+    "                   interactive_create, interactive_get, interactive_switch\n"
     "  particle_manage  create, set_main, set_process, set_draw_pass, restart,\n"
     "                   get, apply_preset\n"
     "  camera_manage    create, configure, set_limits_2d, set_damping_2d,\n"
@@ -76,13 +77,15 @@ _FROZEN_NO_EXCLUSION_TEXT = (
     "                   bind_event, ensure_binding\n"
     "  game_manage      get_scene_tree, get_node_info, get_ui_elements,\n"
     "                   input_key, type_text, input_mouse, input_gamepad,\n"
-    "                   input_action, input_state\n"
+    "                   input_action, input_state, input_sequence, debug_status,\n"
+    "                   next_frame, suspend, resume\n"
     "  autoload_manage  list, add, remove\n"
     "  filesystem_manage read_text, write_text, import_get, import_set,\n"
     "                    reimport, scan, search, move, rename, remove\n"
     "  theme_manage     create, set_color, set_constant, set_font_size,\n"
-    "                   set_stylebox_flat, apply\n"
-    "  ui_manage        set_anchor_preset, set_text, build_layout, draw_recipe\n"
+    "                   set_stylebox_flat, set_stylebox_texture, stylebox_override,\n"
+    "                   set_font, set_icon, apply\n"
+    "  ui_manage        set_anchor_preset, set_text, set_richtext, build_layout, draw_recipe\n"
     "  resource_manage  search, load, inspect, assign, get_info, create, set_properties,\n"
     "                   mesh_surface_formats, sprite_frames_create, multimesh_set_instances,\n"
     "                   curve_set_points, environment_create,\n"
@@ -114,8 +117,9 @@ _FROZEN_NO_EXCLUSION_TEXT = (
     "readResource('godot-ai', 'godot://scene/current'). Never prefix the "
     "second argument with 'godot-ai/' and do not invent legacy names such as "
     "get_editor_state or get_current_scene.\n\n"
-    "Always connect to an editor session first (session_activate or "
-    'session_manage(op="list")). Write operations require session readiness; '
+    "List editors first with "
+    'session_manage(op="list"). Pass session_id at the top level of each tool call '
+    "to target a specific editor. Write operations require session readiness; "
     "check editor_state if a call is rejected as 'not writable'. After driving a "
     "running game, check logs_read(source='editor' or 'game', include_details=true) "
     "before declaring a feature verified."
@@ -250,13 +254,45 @@ def test_advertised_surface_matches_live_registration(exclude: tuple[str, ...]):
     """
     exclude_set = set(exclude)
     server = create_server(exclude_domains=exclude_set)
-    tools = {t.name for t in asyncio.run(server.list_tools())}
+    registered = {t.name: t for t in asyncio.run(server.list_tools())}
+    tools = set(registered)
     named = {t for t in tools if not t.endswith("_manage")}
     text = server.instructions
 
     header = re.search(r"Tool surface — (\d+) named verbs", text)
     assert header, "named-verb count header missing from instructions"
     assert int(header.group(1)) == len(named)
+
+    # Compare the actual introductory map, including single-operation schemas.
+    # Individual tool descriptions and the snapshot above can both pass while
+    # the introductory list silently omits operations.
+    intro, groups = text.split("Domain rollups (", 1)
+    always_loaded = {
+        name for name, t in registered.items() if not (t.meta or {}).get("defer_loading")
+    }
+    first_four = re.findall(r"^  (\w+)\s+—", intro, re.MULTILINE)
+    assert len(first_four) == 4
+    assert set(first_four) == always_loaded
+
+    groups = groups.split("Resources (", 1)[0].split("\n", 1)[1]
+    blocks = re.split(r"(?m)^  (?=\w+_manage\b)", groups.strip("\n"))
+    advertised = {}
+    for block in filter(str.strip, blocks):
+        name, listing = block.split(None, 1)
+        assert name not in advertised
+        operations = []
+        for group in listing.split(","):
+            # "bus_effect_add/set/remove" shares the first operation's prefix.
+            first, *aliases = group.strip().split("/")
+            operations.append(first)
+            prefix, sep, _ = first.rpartition("_")
+            operations.extend(prefix + sep + alias for alias in aliases)
+        advertised[name] = sorted(operations)
+
+    assert advertised.keys() == tools - named
+    for name, operations in advertised.items():
+        op = registered[name].parameters["properties"]["op"]
+        assert operations == sorted(op["enum"] if "enum" in op else [op["const"]]), name
 
     ## Every registered tool (named verb or rollup) is advertised.
     for tool in tools:

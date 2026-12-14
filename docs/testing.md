@@ -13,7 +13,7 @@ Sources of truth:
 [`test_handler.gd`](../plugin/addons/godot_ai/handlers/test_handler.gd)
 (discovery), [`tools/testing.py`](../src/godot_ai/tools/testing.py) (MCP
 surface). CI policy and test-layer strategy live in
-[testing-strategy.md](testing-strategy.md); test-hygiene rules for
+[verification](verification.md); test-hygiene rules for
 contributors are in [AGENTS.md](../AGENTS.md).
 
 ## Skeleton

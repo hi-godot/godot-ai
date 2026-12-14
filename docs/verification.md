@@ -1,48 +1,52 @@
-# Verifying a change before you commit
+# Verify a change
 
-Part of the Godot AI agent guide — see [AGENTS.md](../AGENTS.md) for the always-loaded rules.
+Run these checks from your own [development checkout](CONTRIBUTING.md).
+Use a clean disposable test project. Never point a runner at a user’s game.
 
+## Before every commit
 
-Normal CI runs the full handler suite once per OS, followed by a single
-`script/ci-reload-test` reload with session, scene-continuity, and log probes.
-Nightly diagnostics use `script/ci-reload-test --stress`: ten reloads followed
-by another handler-suite run, preserving the cumulative crash regression.
+1. Activate the development environment. Run the same lint and Python checks as CI.
 
-The full pre-commit gauntlet. Run this before every commit — Python mocks do not
-catch GDScript bugs, editor API regressions, or undo/redo issues.
+   ```bash
+   export GODOT_AI_DISABLE_TELEMETRY=true
+   ruff check src/ tests/ script/ \
+     script/ci-game-capture-smoke script/ci-stale-server-smoke \
+     script/ci-unsupported-godot-smoke script/generate-star-history \
+     script/local-game-capture-diag script/local-self-update-smoke script/v4-release
+   pytest -m "not editor"
+   ```
 
-## First: check whether an editor is already running
+2. [Choose the editor](#choose-the-editor) and run `script/ci-godot-tests`.
+   This runs `test_run` against real Godot. Require zero failures. Restart after
+   changing [preloaded dependencies](tool-surface.md#test-run-freshness-after-dependency-edits).
+3. Exercise changed behavior in the editor. Check readiness, responses, logs,
+   visible changes and undo. Inspect the diff for [accidental saves](../AGENTS.md#live-smoke-scene-hygiene).
+4. Run the additional checks below when applicable. Commit only after they pass.
 
-**Do not assume you need a GUI, or that a headless environment can't run these
-tests.** Claude Code on the web bootstraps a headless Godot and a live MCP
-server via `.claude/hooks/session-start.sh`, so steps 3–5 below are usually
-already done for you. Check before concluding anything is unavailable:
+| Change | Additional verification |
+| --- | --- |
+| Lifecycle, updates, signing layout, migration, plugin enablement, attach or client configuration | Set `GODOT_BIN` to a supported engine and run the full `pytest -v`, including [upgrade paths](../tests/integration/test_self_update_upgrade_paths.py). Exercise the visible editor as described below. |
+| Dispatcher, transport, readiness, routing or reload | [Storm tests](#storm-tests) on a disposable project |
+| Release | [Release gates](releasing.md) on every supported desktop OS |
+
+[CI](../.github/workflows/ci.yml) defines the exact interpreter and OS combinations.
+It runs all supported Python versions on Linux, both endpoints on Windows and
+the newest on macOS. Read the workflow for the conflict and reload steps.
+[Documentation checks](../tests/unit/test_documentation.py) also run on Markdown-only pull requests.
+
+## Choose the editor
+
+The Claude web hook checks this checkout over authenticated MCP before launching.
+Check `session_manage(op="list")` and match the absolute project path and editor
+PID. If needed, start the editor in another terminal from this checkout.
 
 ```bash
-command -v godot                          # engine on PATH?
-ls -d /Applications/Godot*.app 2>/dev/null # ...or a macOS app bundle (not on PATH)
-pgrep -af 'godot.*--editor'               # editor already running, and against which --path?
-source script/_ci_env.sh
-ci_load_http_auth                         # reads the private record for the target port
-curl -sf -o /dev/null "$MCP_SERVER_URL" -X POST \
-  "${HTTP_AUTH_HEADERS[@]}" \
-  -H 'Content-Type: application/json' \
-  -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"check","version":"1"}}}'
+GODOT_AI_ALLOW_HEADLESS=1 GODOT_AI_DISABLE_TELEMETRY=true \
+  godot --headless --path test_project --editor
 ```
 
-If the editor is up, run the whole GDScript suite non-interactively — no GUI, no
-MCP client, no human:
-
-```bash
-script/ci-godot-tests    # waits for the plugin, opens main.tscn, runs test_run,
-                         # prints {suite}.{test}: {message} for each failure
-```
-
-The probe above and every `script/ci-*` runner assume the server is on
-`:8642`, the plugin's default. If the connected editor's `godot_ai/http_port`
-is something else — the editor log names it in its
-`MCP | started server ... --port N` line — point them at it:
+The runner loads the private credential for its endpoint. Check the port in
+the editor log. New installations default to 8642. Override it when necessary.
 
 ```bash
 MCP_SERVER_URL=http://127.0.0.1:8123/mcp script/ci-godot-tests
@@ -60,156 +64,21 @@ Once selected, the runner pins every subsequent non-session-management tool
 call to that session so a later connection cannot change the target.
 
 **With several editors connected, pin the one you mean.** Multiple editors
-sharing one port is a supported setup (see [worktrees](worktrees.md)), so the
+sharing one port is a supported setup (see [worktrees](CONTRIBUTING.md#worktrees)), so the
 runners refuse to guess and list the connected sessions. Pick one with
 
 ```bash
 GODOT_AI_SESSION_ID='<project-slug>@<16hex>' script/ci-godot-tests
 ```
 
-which intentionally bypasses the checkout-path match for cross-worktree smoke
+This intentionally bypasses the checkout-path match for cross-worktree smoke
 runs and is passed as a per-call `session_id`, so it does not disturb the active
 session other clients are using. A pinned session that isn't connected fails
 loudly rather than falling back to the active one.
 
-That satisfies steps 3–5. Use the interactive path below when you need a live
-editor to *look at* — the step 6 smoke test — or when nothing is running yet.
-
-## Pre-commit smoke test
-
-**Always do this before every commit.** Python mocks don't catch GDScript bugs, editor API regressions, or undo/redo issues.
-
-On Windows, make Git for Windows' Bash and OpenSSL available to the test
-process. An installed Git can be on PATH while those companion tools are not.
-For the default installation, set this in the current PowerShell session:
-
-```powershell
-$env:PATH = "$env:ProgramFiles\Git\bin;$env:ProgramFiles\Git\usr\bin;$env:PATH"
-Get-Command bash, openssl
-```
-
-Use the actual Git installation directory for a non-default installation.
-`bash` must resolve to Git's executable, not the Windows WSL launcher. These
-tools create disposable signing/TLS fixtures and exercise the CI shell helpers.
-
-Prepare and launch Windows fixtures under the same user context. Files created
-by a separate sandbox account can deny the editor's child Python process access
-to its launcher. If startup exits before publishing proof, inspect captured
-stderr and fixture ACLs before attributing the failure to the plugin.
-
-On Linux, process identity and TCP listener ownership are read from `/proc`
-in the editor's PID/network namespace. Minimal Steam/Flatpak environments do
-not need `ps`, `lsof`, or `ss`. Listener discovery retains `lsof`/`ss` as a
-fallback when procfs listener evidence is unavailable; unreadable ownership
-never grants permission to stop a process. Run
-`tests/integration/test_linux_listener_tools.py` on Linux to exercise an empty
-PATH and real listening sockets, and `test_unix_startup.py` for malformed
-procfs data and directory-permission diagnostics.
-
-For a Steam reproduction, use Valve's actual `SteamLinuxRuntime_soldier`
-launcher, not just its SDK image. Soldier `2.0.20260805.254767` with
-pressure-vessel `0.20260805.0` was exercised under x86-64 Linux: real Godot 4.7
-process/listener checks work without PATH tools, and the lifecycle proof suite
-passes with a protected fixture directory. Root-owned host bind mounts appear
-as UID 65534 inside any bubblewrap user namespace, Flatpak's included; the
-credential ownership checks accept that owner only above the home directory
-([plugin architecture](plugin-architecture.md#security-model)). Do not
-interpret those fixture results as proof of default home-directory startup on
-every Steam installation. In particular, an `XDG_RUNTIME_DIR` environment
-variable does not prove that its directory is shared with host clients.
-
-For a Flatpak reproduction, use the real Flathub build; its sandbox is what
-hides `/home`'s owner and redirects `XDG_CONFIG_HOME`. A privileged Fedora
-container is enough (`docker run --privileged fedora:42`): install `flatpak`,
-start `dbus-daemon --system` (the app install checks parental controls on the
-system bus), then as an unprivileged user with `XDG_RUNTIME_DIR` set run
-`flatpak --user install flathub org.godotengine.Godot`. For the ostree layout
-move `/home` to `/var/home` and link `/home -> var/home`. Keep the checkout,
-its `.venv`, and pytest's `--basetemp` under the home directory: the sandbox
-has its own `/tmp`, and `.venv/bin/python3` must point at `/usr/bin/python3`
-so the same environment resolves inside and outside. Then:
-
-- `flatpak run --user --env=GODOT_AI_ALLOW_HEADLESS=1 org.godotengine.Godot
-  --headless --editor --path <checkout>/test_project` starts the backend
-  inside the sandbox; `script/ci-godot-tests` and `python -m godot_ai attach`
-  run from outside it and must find the record without
-  `GODOT_AI_CAPABILITY_DIR`.
-- For the updater rows, set `GODOT_BIN` to a wrapper that runs
-  `flatpak run --user --env=HOME="$HOME" org.godotengine.Godot "$@"` with the
-  real home restored for `flatpak` itself. The editor's PID is namespaced, so
-  `run_godot_editor`'s `require_same_editor` comparison with the launcher PID
-  cannot hold there; compare the two editor receipts instead.
-- For client configuration, call `client_manage` through the bridge from
-  outside the sandbox and check where each file landed: the host's `~/.config`,
-  never `~/.var/app/org.godotengine.Godot/config`. Use a real Flatpak client
-  for the other half (`flatpak --user install flathub com.visualstudio.code`).
-  `dbus-run-session -- flatpak run --user com.visualstudio.code --add-mcp
-  '{"name":"probe","command":"true"}'` shows where it keeps `mcp.json` without
-  a display, and the editor sees that directory only after
-  `flatpak override --user --filesystem="$HOME/.var/app/com.visualstudio.code"
-  org.godotengine.Godot` and a restart. A bridge started by a probe starts a
-  backend of its own when none is running; stop it before launching the next
-  editor, which would otherwise adopt it.
-- For a sandbox that does not share the home, add `--nofilesystem=host
-  --filesystem=<checkout>` to the `flatpak run` above. The record is then in
-  `~/.var/app/org.godotengine.Godot/config/godot-ai/capabilities`, so give the
-  driver outside that path as `GODOT_AI_CAPABILITY_DIR`. Configure and Remove
-  must return the refusal and leave both the host's files and the per-app
-  `config` directory untouched. Then grant one client's directory
-  (`--filesystem=~/.cursor`, `--filesystem=xdg-config/Code`): Configure must
-  now refuse for the credentials and name `xdg-config/godot-ai:create`. Add
-  that grant, after which the driver outside needs no
-  `GODOT_AI_CAPABILITY_DIR`, the entry must land in the host's file, and
-  launching that entry from outside must reach the editor. Flatpak does not
-  list `--nofilesystem` rules in `/.flatpak-info` and skips a granted
-  directory that does not exist at launch, so cover both: each must refuse
-  with its own message. Run the suite once in this sandbox too.
-
-1. Run the same Ruff scope as CI — production, tests, the `script/` Python
-   package, and the executable Python release/smoke scripts:
-   ```bash
-   ruff check src/ tests/ script/ \
-     script/ci-game-capture-smoke script/ci-stale-server-smoke \
-     script/ci-unsupported-godot-smoke script/generate-star-history \
-     script/local-game-capture-diag script/v4-release
-   ```
-   Lint must pass.
-2. `pytest -v` — all environment-independent Python tests pass. While
-   iterating, `pytest -m "not editor"` leaves out the rows that launch a
-   real editor (they take minutes each and skip anyway without
-   `GODOT_BIN`); the pre-commit run is the full `pytest -v`. Then run the
-   Godot-backed updater row explicitly; those tests otherwise skip:
-   ```bash
-   GODOT_BIN=/absolute/path/to/Godot pytest -v \
-     tests/integration/test_self_update_upgrade_paths.py
-   ```
-3. Open `test_project/` in Godot. Skip if one is already running (see above). Both forms occupy the shell, so background them or use a second terminal — you need this one for steps 4–5:
-   ```bash
-   # macOS GUI
-   /Applications/Godot_mono.app/Contents/MacOS/Godot --editor --path test_project/ &
-   # headless (CI, containers, no display)
-   GODOT_AI_ALLOW_HEADLESS=1 GODOT_AI_DISABLE_TELEMETRY=true \
-     godot --headless --path test_project --editor >/tmp/godot-editor.log 2>&1 &
-   ```
-   The headless form needs `GODOT_AI_ALLOW_HEADLESS=1`: without it the plugin
-   logs `MCP | plugin disabled in headless mode`, starts no server, and nothing
-   ever connects (see [server lifecycle](server-lifecycle.md)).
-   `GODOT_AI_DISABLE_TELEMETRY=true` keeps a local headless run out of
-   production telemetry, as `script/_ci_env.sh` does for the CI runners.
-   Note the job's PID; `kill` it when you're done, and check `/tmp/godot-editor.log` if the plugin never connects.
-4. `session_activate` the test_project session if multiple editors are connected
-5. `test_run` via MCP — all GDScript tests pass (0 failures). `script/ci-godot-tests` does 3–5 in one command.
-6. **Live smoke test** new/changed features against the real editor:
-   - Call each new tool and verify the response makes sense
-   - For write tools: verify the change is visible in the editor, and verify undo works (Ctrl+Z in Godot)
-   - For read tools: compare response against what you see in the editor
-   - Check `editor_state` to confirm readiness field is present
-7. If the change touches self-update, the migration bridge, or plugin
-   disable/enable, the updater row in step 2 and
-   `test_project/tests/test_update_installer.gd` in step 5 are the required
-   automated coverage ([self-update.md](self-update.md)). Also complete the
-   visible-editor checks below for lifecycle and update changes.
-8. Only commit when all of the above are green
+For interactive calls, pass `session_id` next to `op` and `params`. Changing the
+shared default with `session_activate` affects other clients. Stop only the
+editor you started.
 
 ## Verify lifecycle and updates throughout implementation
 
@@ -260,9 +129,9 @@ both arms of a performance comparison.
 
 Use isolated projects owned by the current session. Keep client configuration
 and capability directories separate from the user's normal environment. Follow
-the [worktree and scene safety rules](worktrees.md).
+the [worktree and scene safety rules](../AGENTS.md#worktrees).
 
-1. Start from each published release, **3.2.5 and 4.0.4**. Verify the release
+1. Test the actual published predecessor. Also use **3.2.5 and 4.0.4** as fixed compatibility fixtures. Verify the release
    signatures and record the untouched add-on's file hashes. Record the actual
    backend and attach-bridge package versions as well as the plugin version.
 2. Connect a real client through that release's bridge. Open a scene and call
@@ -272,7 +141,7 @@ the [worktree and scene safety rules](worktrees.md).
    responses after each action. A socket loss must not kill a healthy backend.
 4. Click **Update** in the actual dock. Observe its confirmation, progress,
    activation, and completion. Verify the installed tree, client configuration,
-   and authenticated tool calls after activation, including after any restart.
+   and authenticated tool calls after activation, and compare editor PIDs. Current updates and the final v3 capsule retain the editor. The untouched 4.0.4 updater restarts on its first crossing.
 5. Record editor and server PIDs, versions, logs, scene continuity, and every
    manual recovery action. Agree on the allowed editor and client restarts
    before evaluating whether the update is seamless. A harness that expects a
@@ -298,17 +167,197 @@ trust key or bypass signature verification and report the result as exact
 release evidence. A pristine published-to-published run is useful baseline
 evidence, but does not verify an unpublished candidate.
 
-## Testing against Godot
+## Storm tests
 
-1. Open `test_project/` in Godot, enable plugin in Project Settings > Plugins
-2. Open a scene (e.g. `main.tscn`)
-3. Plugin starts the server automatically; logs should show `Session connected`
-4. In the dock, use **Configure** for your MCP client, then restart that client
-   so it launches the authenticated `godot-ai attach` stdio bridge. Do not add
-   the backend's bare `/mcp` URL directly.
+**Every example can write files. Use a disposable project.** Turning off reloads
+keeps the write operations enabled. Exploratory input-map changes can persist
+in `project.godot` outside the scratch folder.
 
-**Worktree gotcha**: each working tree (main checkout or git worktree) has its own
-`test_project/addons/godot_ai` symlink pointing to *that tree's* `plugin/`. If you
-edit a worktree's plugin but Godot is running on the main repo's `test_project/`,
-your changes won't appear there. Use `script/open-godot-here` to launch Godot on the
-current working tree's `test_project/`.
+Run [stormtest.py](../script/stormtest.py) to exercise concurrent MCP clients,
+measure latency and check reload survival. Use the deterministic suites to
+check individual operations. The [full harness notes](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/STRESS_TESTING.md#locked-and-replayable-runs)
+record the original profile design.
+
+### Storm safety
+
+- Exploratory workers follow the active session unless you pass
+  `--target NAME=URL,SESSION_ID`. Use an isolated editor or pin explicitly.
+  Each worker writes under its own scene node. Workers share a scratch
+  scene and can change settings outside it.
+- Locked profiles require a saved original scene, no existing
+  `res://_stormtest/` and a regular `.godot-ai-stormtest-disposable` file at
+  the disposable project root containing exactly `godot-ai-stormtest-disposable-v1`.
+  They limit input-map operations to reads, verify editor identity, restore
+  the original scene and compare the final project tree against the original.
+- After an interruption, close only the disposable editor, inspect the scratch
+  tree and restore the project before another run. A retained Godot tab can
+  save stale data back over a file. A locked run refuses leftover scratch files.
+
+### Running a storm
+
+The target editor's MCP server must be reachable (default `:8642`). The harness
+authenticates every HTTP connection from the private capability record for the
+target loopback port; a tokenless endpoint is not supported. For a true test of
+a branch's code, point the editor at that branch's worktree and serve that
+worktree's `src/` (see
+[development server precautions](CONTRIBUTING.md#development-server)), so both the
+GDScript plugin and the Python server are the code under test.
+
+The examples use Bash syntax. Set the equivalent environment variables in PowerShell. `stormtest.py`
+re-execs itself into the project `.venv` on launch, so you don't need to
+activate the venv or name `.venv/bin/python` vs `.venv\Scripts\python.exe`
+first — any `python` on PATH works (opt out with `SS_NO_REEXEC=1`). Host-side
+paths are already platform-agnostic.
+
+```bash
+# default ≈ 1000 calls, with reload churn, against localhost:8642
+python script/stormtest.py
+
+# brutal ≈ 9000 calls
+SS_WORKERS=12 SS_WAVES=30 python script/stormtest.py
+
+# Skip reloads. Still writes to the disposable project.
+SS_RELOAD=0 SS_WORKERS=4 SS_WAVES=3 python script/stormtest.py
+
+# target a loopback server on another port
+SS_URL=http://127.0.0.1:8010/mcp python script/stormtest.py
+
+# isolated reload survival (single-threaded; the Windows-friendly mode)
+SS_RELOAD_MODE=isolated python script/stormtest.py
+```
+
+For a single-threaded reload check, use `SS_RELOAD_MODE=isolated`. On a pinned
+run, each reload must produce exactly one new session with the original
+project path and editor PID. A different editor or stale session fails the run.
+
+### Locked and replayable runs
+
+For reproducible diagnostics use a checked-in profile, approved seed, explicit
+target route and exact disposable-project binding. Create the marker file in the
+disposable project root with the single token documented in [Storm safety](#storm-safety):
+
+```bash
+python script/stormtest.py \
+  --profile steady \
+  --seed 41001 \
+  --target editor-a=http://127.0.0.1:8642/mcp \
+  --qualification-project editor-a=/absolute/path/to/disposable-project \
+  --trace-out /tmp/steady-41001.json
+```
+
+`steady` and `reload-churn` use the canonical target name `editor-a`.
+`multi-editor` requires two repeated `--target` arguments named exactly
+`editor-a` and `editor-b` (in that order) with explicit session IDs, plus one
+distinct `--qualification-project NAME=/absolute/path` binding for each name.
+Target IDs are part of the worker RNG seed, so locking them is necessary for a
+profile + seed to identify one canonical operation trace. The single-editor
+profiles require their endpoint to expose exactly one session; `multi-editor`
+proves each explicit route against its separate project root.
+`--replay-trace` runs the exact retained schedule and rejects tampering through
+its embedded SHA-256.
+
+Locked profiles reject `--thresholds` and `SS_THRESHOLDS`; their effective
+thresholds come only from `docs/verification/storm-profiles-v1.json` and are hashed
+into the report. Exploratory non-locked runs may use a threshold file. Changing
+a locked threshold requires a reviewed change to the checked-in manifest, not
+a per-run override. A locked run also refuses before contacting an editor while
+that manifest declares any unresolved baseline gate or lacks positive finite
+overall and per-operation p95/p99 ceilings.
+
+To measure the exact canonical schedule before those ceilings are reviewed,
+add `--measure-baseline` to the locked command above. This explicit mode keeps
+the fixed profile, seed, trace, target identity, error, coverage, original-scene
+and exact-tree cleanup checks. It permits unresolved numeric baselines but
+always records `baseline_measurement: true`, adds the contract failure
+`baseline measurement is not qualification`, and exits nonzero. It cannot pass
+qualification even after numeric ceilings are supplied. Threshold overrides
+and noncanonical configurations remain forbidden.
+
+A completed baseline observation must have exactly that one contract failure,
+the exact scheduled-operation count, and successful cleanup; preserve and
+investigate every additional failure. Do not interpret any nonzero exit as a
+successful measurement. Baseline reports are developmental inputs to reviewed
+ceilings, not promotion evidence. After review, rerun without the flag for a threshold comparison.
+See [releasing](releasing.md) for the actual publication gates.
+
+### Resource measurement companion
+
+Use `python -m script.qualification_resources --help` to sample memory,
+threads and OS resources. Supply verified editor and backend PIDs and a new
+output path outside the project. Re-establish identity after any restart.
+Require a complete JSONL stream and a zero exit status. Measurements alone
+cannot qualify a release. See the [measurement procedure](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/STRESS_TESTING.md#resource-measurement-companion).
+
+### Knobs (env)
+
+| Var | Default | Meaning |
+|---|---|---|
+| `SS_WORKERS` | 8 | parallel client connections |
+| `SS_WAVES` | 5 | waves per worker |
+| `SS_CALLS` | 25 | calls per worker per wave |
+| `SS_RELOAD` | 1 | include `editor_reload_plugin` churn (`0` to skip) |
+| `SS_RELOAD_EVERY` | 2 | chaos worker reloads every N waves (concurrent mode) |
+| `SS_RELOAD_MODE` | `concurrent` | `concurrent` churn, or `isolated` single-threaded reload survival loop |
+| `SS_ISOLATED_ITERS` | 10 | reload iterations in `isolated` mode |
+| `SS_RECONNECT_TIMEOUT` | 30 | seconds to wait for the server to return after a reload |
+| `SS_CLOSE_TIMEOUT` | 5 | hard cap (s) on client teardown so a dead-server socket can't wedge the loop |
+| `SS_NO_REEXEC` | _(unset)_ | set to skip the auto re-exec into the project `.venv` (run under the current interpreter as-is) |
+| `SS_CALL_TIMEOUT` | 20 | per-call hard cap (s) — shapes every latency number in the report |
+| `SS_URL` | `http://127.0.0.1:8642/mcp` | target MCP endpoint; loopback capability is discovered from its private port record |
+| `SS_REPORT` | `<platform temp dir>/stormtest_report.json` | where to write the JSON snapshot (temp dir via `tempfile.gettempdir()`; `%TEMP%` on Windows) |
+
+Total calls ≈ `WORKERS × WAVES × CALLS` minus the chaos worker's reload waves.
+
+### Reading the result
+
+Check `stormtest_report.json` for editor survival, reload recovery time,
+latency and per-operation errors. On locked runs also verify every replacement
+session, scene restoration, tree hashes and cleanup. Investigate missing or
+partial reports and any nonzero exit even if the editor survived.
+
+### Error contract
+
+Locked profiles permit only `CONNECTION` and `EDITOR_NOT_READY`, only for the
+affected target while an explicit reload window is open. The window opens only
+after that target's worker calls drain in `multi-editor`; `reload-churn` opens
+it immediately before reload so it retains load-through-reload semantics. Both
+close after exactly one distinct authenticated replacement with the original
+editor PID + canonical project path is pinned and the scratch scene is
+recovered. A call that started inside a reload window or crossed a recorded
+reload epoch remains attributed to that reload even if its timeout is observed
+after recovery. These errors are counted separately as reload transients.
+
+Every other error, and every error outside that window, is unexpected and fails
+the locked contract. `SESSION` is never tolerated; it indicates stale or
+misrouted work and aborts a locked run. `NODE_NOT_FOUND` indicates harness state
+drift rather than healthy concurrency noise: workers own disjoint namespaces,
+so the harness must keep rename/delete bookkeeping correct. Exploratory runs
+still print the complete histogram and per-operation table for diagnosis.
+
+For Python auto-reload, follow the [launcher precautions](CONTRIBUTING.md#development-server).
+
+## Platform fixtures
+
+On Windows, make Git for Windows' Bash and OpenSSL available to the test
+process. An installed Git can be on PATH while those companion tools are not.
+For the default installation, set this in the current PowerShell session:
+
+```powershell
+$env:PATH = "$env:ProgramFiles\Git\bin;$env:ProgramFiles\Git\usr\bin;$env:PATH"
+Get-Command bash, openssl
+```
+
+Use the actual Git installation directory for a non-default installation.
+`bash` must resolve to Git's executable, not the Windows WSL launcher. These
+tools create disposable signing/TLS fixtures and exercise the CI shell helpers.
+
+Prepare and launch Windows fixtures under the same user context. Files created
+by a separate sandbox account can deny the editor's child Python process access
+to its launcher. If startup exits before publishing proof, inspect captured
+stderr and fixture ACLs before attributing the failure to the plugin.
+
+On Linux, use the [sandbox guide](steam-capability-directory.md). Test the real
+Steam or Flatpak runtime, including host clients, private credential access,
+config path resolution and refusals when grants are missing. The
+[Linux reproduction notes](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/verification.md#L99-L166)
+record the exact sandbox setup and limits of those observations.

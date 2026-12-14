@@ -5,7 +5,8 @@ the material ops. Every write parses the staged bytes through Godot's shader
 compiler — the engine's parse/type pass for the declared shader type — **before**
 the destination file is touched, so invalid code never reaches disk and a failed
 validation preserves an existing file. All shader file writes report
-`undoable: false`; delete the file to revert.
+`undoable: false`. Save the original before editing. Restore its contents to
+revert a patch or overwrite. Only delete a file if the call created it.
 
 ## Ops
 

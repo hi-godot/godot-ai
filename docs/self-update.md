@@ -38,7 +38,7 @@ installation.
 ## Trust and delivery
 
 - Trust root: the RSA-4096 public key embedded in `update_manager.gd`
-  (`RELEASE_SIGNING_PUBLIC_KEY_PEM`), fingerprint published in the README. The
+  (`RELEASE_SIGNING_PUBLIC_KEY_PEM`), fingerprint in the [release guide](releasing.md#package-trust-boundaries). The
   private key exists only in the `release-signing` GitHub environment.
 - Delivery: GitHub Releases over TLS. The release API is trusted only to list
   assets and their sizes; every byte it delivers is verified before use.
@@ -47,7 +47,7 @@ installation.
   v3-compatible capsule triple (`godot-ai-plugin.zip`, `.sha256`, `.sha256.sig`).
   The manifest is canonical JSON binding repository, channel, tag, version,
   source commit, archive size and SHA-256, and every path, size and SHA-256 in
-  the expanded tree. See [packaging-distribution.md](packaging-distribution.md).
+  the expanded tree. See [package trust boundaries](releasing.md#package-trust-boundaries).
 
 ## The update path (`utils/update_installer.gd`)
 
@@ -264,7 +264,7 @@ still repins owned client entries to the installed version before serving.
   of them. With the
   capsule coordinator's activation handoff in
   `tests/integration/test_migration_bridge_failures.py`, they run on Linux on
-  every pull request (private HTTPS delivery) and on all three desktop OSes
+  applicable CI runs (private HTTPS delivery) and on all three desktop OSes
   nightly (also local-file delivery on Linux/macOS), and the release
   pipeline's A-to-B row runs the signed update on the exact signed candidate
   on every OS before publication.

@@ -1,18 +1,6 @@
-# Godot AI — Plugin Architecture
+# Plugin architecture
 
-*Updated 2026-08-31 for the v4 ownership, authenticated transport, and
-transactional-update architecture.*
-
-This document is the architecture reference for the Godot-side plugin and the server-to-plugin interaction model.
-
-Use the related docs for adjacent concerns:
-
-- [implementation-plan.md](implementation-plan.md) for the active roadmap
-- [tool-taxonomy.md](tool-taxonomy.md) for the detailed tool surface
-- [testing-strategy.md](testing-strategy.md) for verification and CI
-- [packaging-distribution.md](packaging-distribution.md) for release/install mechanics
-
----
+[Tools](tool-surface.md) · [Clients](client-configuration.md) · [Server lifecycle](server-lifecycle.md) · [Updates](self-update.md) · [Verification](verification.md)
 
 ## Architecture Overview
 
@@ -53,8 +41,9 @@ The Python server owns orchestration, not editor mutation.
 
 That includes:
 
-- MCP transport (FastMCP v3 over streamable-http, SSE, or stdio) and tool/resource registration
-- the rolled-up tool surface — 46 tools comprising 19 named tools and 27 per-domain `<domain>_manage` rollups wired by `tools/_meta_tool.py::register_manage_tool`, which builds a dynamic `Literal[...]` op enum so schema-aware clients see every op
+- FastMCP transport and registration. See [pinned dependencies](../pyproject.toml)
+  and the [public tool inventory](TOOLS.md). Grouped tools expose the allowed
+  operations in their input schemas.
 - read-only `godot://...` MCP resources (sessions, editor state, scenes, nodes, scripts, project, materials, performance, test results) that mirror the cheap reads and don't count against tool-cap budgets
 - per-call session routing — every Godot-talking tool accepts an optional `session_id`, bound at the `DirectRuntime` boundary so `require_writable` and downstream handlers see the pinned session, not the active one
 - middleware that smooths over client quirks and shapes error responses: `PreserveGodotCommandErrorData` (outermost), `StripClientWrapperKwargs`, `ParseStringifiedParams`, `FoldFlatManageParams`, and `HintOpTypoOnManage`, followed by observational `TrackMcpSessions`. The first five positions are load-bearing; the tracker never reshapes requests or responses. The full inventory is locked by `tests/unit/test_server_middleware_order.py`, with rationale above registration in `server.py`.
@@ -64,87 +53,9 @@ That includes:
 - the `--exclude-domains` CLI flag and dock UI knob, so tool-capped clients (Antigravity, etc.) can drop entire domains at server start while keeping the four core tools alive
 - CLI entry points for diagnostics and packaging (`python -m godot_ai`, the dev `--reload` runner via `src/godot_ai/asgi.py`)
 
-The plugin keeps editor-local ownership explicit: lifecycle, client mutation,
-and disable/enable coordination remain in Godot, while signed filesystem
-transactions and network-serving behavior live in Python. Policy boundaries
-should be described honestly rather than calling a large owner a thin facade.
-
----
-
-## Plugin File Structure
-
-```text
-plugin/addons/godot_ai/
-├── plugin.cfg
-├── plugin.gd                    ## EditorPlugin lifecycle, handler registration
-├── connection.gd                ## WebSocket client + send_deferred_response
-├── dispatcher.gd                ## command routing, frame budget, DEFERRED_RESPONSE sentinel
-├── mcp_dock.gd                  ## editor dock: status, clients, logs, self-update banner, Tools tab
-├── client_configurator.gd       ## client policy, mutation dispatch, verification, launch discovery
-├── tool_catalog.gd              ## mirrors src/godot_ai/tools/domains.py; CI-enforced
-├── handlers/                    ## one file per domain; ~30 handlers
-│   ├── editor_handler.gd        ## screenshot, logs, monitors, reload_plugin, quit_editor
-│   ├── scene_handler.gd, node_handler.gd, script_handler.gd
-│   ├── project_handler.gd, resource_handler.gd, filesystem_handler.gd
-│   ├── animation_handler.gd, material_handler.gd, particle_handler.gd
-│   ├── camera_handler.gd, audio_handler.gd, theme_handler.gd, ui_handler.gd
-│   ├── signal_handler.gd, autoload_handler.gd, input_handler.gd
-│   ├── batch_handler.gd, test_handler.gd, client_handler.gd
-│   ├── environment_handler.gd, texture_handler.gd, curve_handler.gd
-│   ├── physics_shape_handler.gd, control_draw_recipe_handler.gd
-│   ├── *_values.gd / *_presets.gd  ## per-domain enum coercion + preset libraries
-│   └── _param_validators.gd, _property_errors.gd  ## shared utilities (Mcp* class_name)
-├── clients/                     ## descriptor + strategy system for 23 IDE configs
-│   ├── _base.gd, _registry.gd
-│   ├── _json_strategy.gd, _toml_strategy.gd, _cli_strategy.gd
-│   ├── _atomic_write.gd, _cli_finder.gd, _cli_exec.gd
-│   ├── _path_template.gd, _manual_command.gd
-│   └── claude_code.gd, claude_desktop.gd, cursor.gd, …  ## one per client
-├── debugger/
-│   └── mcp_debugger_plugin.gd   ## editor-side debugger-channel bridge
-├── runtime/
-│   ├── game_helper.gd           ## autoload that runs inside the game subprocess
-│   ├── editor_logger.gd         ## Logger-backed editor diagnostics capture
-│   ├── game_logger.gd           ## Logger-backed game log bridge
-│   ├── validation_logger.gd     ## short-lived Logger for script-write diagnostics
-│   └── draw_recipe.gd           ## reusable runtime for control_draw_recipe
-├── testing/
-│   ├── test_runner.gd, test_suite.gd, stub_backtrace.gd
-└── utils/
-    ├── scene_path.gd            ## McpScenePath for clean /Main/Camera3D paths
-    ├── error_codes.gd           ## McpErrorCodes
-    ├── log_buffer.gd, editor_log_buffer.gd, game_log_buffer.gd, structured_log_ring.gd
-    ├── log_backtrace.gd
-    ├── resource_io.gd           ## shared resource load/save logic
-    ├── client_job_owner.gd      ## plugin-lifetime client worker owner
-    ├── server_lifecycle.gd      ## one serialized lifecycle episode
-    ├── server_authority.gd      ## transport/process/replacement grants
-    ├── transport_capability.gd  ## private record validation and status auth
-    ├── update_manager.gd        ## signed v4 discovery/download owner; embeds the release public key
-    ├── release_verifier.gd      ## McpReleaseVerifier: pure manifest/signature/archive/inventory checks
-    ├── update_installer.gd      ## stage, lock, two-rename swap, restart, post-restart verify
-    ├── client_mutation_lock.gd  ## durable account-wide mutation authority
-    ├── uv_resolution_policy.gd  ## one production uvx resolver policy
-    ├── port_resolver.gd         ## process identity and port helpers
-    ├── windows_port_reservation.gd  ## avoids Windows-reserved ephemeral ports
-    └── uv_cache_cleanup.gd      ## prunes stale uvx cache before self-update
-```
-
-The server-side counterparts live in:
-
-- `src/godot_ai/server.py` — FastMCP entry point, lifespan, tool/resource registration, `--exclude-domains`
-- `src/godot_ai/asgi.py` — uvicorn factory for `--reload`; ships `StaleMcpSessionDiagnosticMiddleware`
-- `src/godot_ai/transport/websocket.py` — WebSocket server adopting/owning the :9500 socket
-- `src/godot_ai/transport/security.py` and `transport/capability.py` — bounded authenticated HTTP and private bootstrap records
-- `src/godot_ai/sessions/registry.py` — one authoritative editor/peer/pending-request table with immutable public snapshots
-- `src/godot_ai/release_verify.py` — standalone signed-release verification behind `script/v4-release` (development dependency; the server imports nothing from it at runtime)
-- `src/godot_ai/godot_client/client.py` — typed async client; raises `GodotCommandError`
-- `src/godot_ai/runtime/direct.py` — `DirectRuntime`, the in-process runtime adapter that handlers depend on
-- `src/godot_ai/handlers/` — shared sync handlers; `_readiness.py` gates writes; `_target.py` resolves nodes
-- `src/godot_ai/tools/` — MCP tool wrappers per domain + `_meta_tool.py::register_manage_tool` rollup factory + `domains.py` (CI-paired with `tool_catalog.gd`)
-- `src/godot_ai/resources/` — read-only `godot://...` URI handlers
-- `src/godot_ai/middleware/` — `PreserveGodotCommandErrorData`, `StripClientWrapperKwargs`, `ParseStringifiedParams`, `FoldFlatManageParams`, `HintOpTypoOnManage`, and observational `TrackMcpSessions` (see the registration rationale and complete-inventory lock)
-- `src/godot_ai/protocol/` — envelope types and error codes (kept in sync with `utils/error_codes.gd`)
+Godot owns the editor lifecycle, client configuration and in-editor update
+transaction. Python runs the MCP server and provides the closed-editor
+release verifier. Both update paths check the signed inventory.
 
 ---
 
@@ -195,7 +106,7 @@ _process(delta)
 - attach the replaceable Dock as a view over copied owner snapshots
 - on `repair_required`, keep that composition inert and show the exact paths;
   otherwise activate client work, lifecycle, transport, telemetry, and update
-  discovery only after the complete composition exists, the post-restart tree
+  discovery only after the complete composition exists, the installed tree
   verification has finished, and the pin-only client repin has run
 
 ### `_process(delta)`
@@ -236,34 +147,10 @@ HTTP capability as the rest of the server.
 
 ### Self-update
 
-The updater is one in-editor path, specified in
-[self-update.md](self-update.md). `utils/update_manager.gd` discovers a newer
-`4.x` release exposing the exact six-name asset set and downloads only the
-canonical triple. `utils/release_verifier.gd` (`McpReleaseVerifier`, pure and
-unit-testable) checks the manifest signature against the embedded
-`RELEASE_SIGNING_PUBLIC_KEY_PEM`, the release identity, the archive hash, and
-every inventory entry. `utils/update_installer.gd` stages the verified tree
-under `res://addons/.godot_ai_update/stage/`, waits for the dispatcher to
-drain and runs `prepare_for_update_reload()`, takes `lock.json`, renames the
-live tree to `backup/<old version>/` and the stage into place, writes
-`pending.json`, persists the enabled entry without loading the new tree in the
-old process, and restarts the editor. The new process hashes the live tree
-against the marker before normal composition and records `success`,
-`rolled_back` (the live tree goes to `quarantine/`, the backup is restored) or
-`repair_required` (no backup to restore; the plugin stays inactive). The final
-v3 line crosses once through a signed capsule whose bridge runs the same
-installer; see [v4-migration.md](v4-migration.md).
-
-No separate process, `uvx` invocation, journal, or lease is involved; `uvx`
-runs the server, not the plugin. The live tree is only ever the old exact tree
-or the new exact tree — the two renames are the whole swap — and nothing under
-`addons/.godot_ai_update/` is deleted on a failure path.
-
-Within v4, published `class_name` APIs remain explicit compatibility surface.
-Do not keep private v3 shims or legacy wire/update branches merely to make the
-new updater accept an old architecture.
-
----
+The [update flow](self-update.md) verifies and activates a complete add-on
+tree in the current editor. Keep the update runner independent of scripts it
+replaces. A [v3 capsule](v4-migration.md) bridges the last signed v3 release.
+Recovery can reopen an interrupted installation.
 
 ## Session And Readiness Model
 
@@ -284,9 +171,9 @@ can drift out of sync.
 - project path
 - editor PID
 - current scene, play state, readiness state
-- last_seen heartbeat, used by `session_list` and stale-session diagnostics
+- last_seen heartbeat, used by `session_manage(op="list")` and stale-session diagnostics
 - server launch tier (`dev_venv`, `uvx`, `system`, or `unknown`) reported via
-  `session_list`; managed/adopted ownership is a separate lifecycle fact
+  `session_manage(op="list")`; managed/adopted ownership is a separate lifecycle fact
 
 ### Readiness States
 
@@ -592,102 +479,6 @@ application's data folder without any link. `user://` paths are only checked
 lexically for traversal. Reads that return file contents from `user://` (JSON
 loaded by `resource_manage`) refuse links below `user://`, and are refused
 outright while a custom user dir is set.
-
----
-
-## WebSocket Protocol Summary
-
-### Handshake
-
-Plugin to server (metadata-free hello):
-
-```json
-{
-  "type": "auth_hello",
-  "protocol_version": 2,
-  "client_nonce": "<64 lowercase hex characters>"
-}
-```
-
-Server to plugin (challenge):
-
-```json
-{
-  "type": "auth_challenge",
-  "protocol_version": 2,
-  "client_nonce": "<same client nonce>",
-  "server_nonce": "<64 lowercase hex characters>",
-  "server_version": "4.0.0",
-  "server_proof": "<transcript HMAC>"
-}
-```
-
-Only after verifying `server_proof`, the plugin returns `auth_response` with
-both nonces, `client_proof`, and the bounded metadata fields:
-
-```json
-{
-  "type": "auth_response",
-  "protocol_version": 2,
-  "client_nonce": "<same client nonce>",
-  "server_nonce": "<same server nonce>",
-  "client_proof": "<metadata-bound transcript HMAC>",
-  "session_id": "godot-ai@7f9c3a10d8e426b1",
-  "godot_version": "4.7.stable.official",
-  "project_path": "/path/to/project",
-  "plugin_version": "4.0.0",
-  "readiness": "ready",
-  "editor_pid": 12345,
-  "server_launch_mode": "managed"
-}
-```
-
-The server replies with `handshake_ack` containing protocol and server version.
-It derives `name` from the project path rather than accepting a peer-supplied
-display name.
-
-Subsequent runtime state (current scene, play state, readiness transitions) flows as separate `{"type": "event", "event": <name>, "data": …}` messages — `scene_changed`, `readiness_changed`, etc. — not as part of the initial handshake.
-
-### Command
-
-Server to plugin:
-
-```json
-{
-  "request_id": "uuid",
-  "command": "get_scene_tree",
-  "params": {"depth": 10}
-}
-```
-
-### Response
-
-Plugin to server:
-
-```json
-{
-  "request_id": "uuid",
-  "status": "ok",
-  "data": {},
-  "readiness": "ready"
-}
-```
-
-### Error Response
-
-Plugin to server:
-
-```json
-{
-  "request_id": "uuid",
-  "status": "error",
-  "readiness": "ready",
-  "error": {
-    "code": "NODE_NOT_FOUND",
-    "message": "Node at path '/root/Main/Player' not found"
-  }
-}
-```
 
 ---
 

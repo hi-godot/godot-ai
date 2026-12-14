@@ -13,7 +13,7 @@ tree against the marker and records the outcome
 plugin inactive. Otherwise the root may construct owners and UI but keeps
 `_normal_start_released == false`: lifecycle start/restart/recover and all
 other normal client, update, transport, and telemetry effects remain barred
-until that post-restart tree verification and the pin-only client repin have
+until that live-tree verification and the required client migration have
 finished. Stop remains available so shutdown cannot be trapped behind the
 release gate.
 
@@ -271,7 +271,7 @@ MSIX-packaged client's redirected copy exists under
 so, names the package and sets the wording-only `packaged_client_record`
 hint. That check lists directories only and follows no link. It never opens
 the file, and it grants no transport or replacement authority
-([port-conflicts.md](port-conflicts.md#windows-a-packaged-ai-client-hides-the-record)).
+([packaged Windows clients](port-conflicts.md#windows-a-packaged-ai-client-hides-the-record)).
 
 The Python server owns the private record and a per-port launch claim. A
 launch that cannot take the claim waits ten seconds for the incumbent, then
@@ -343,16 +343,8 @@ keep-alive policy, PID-file path, and command argv are captured on the main
 thread. Worker effects consume those copied values and do not read mutable
 EditorSettings or environment state.
 
-For Python auto-reload during development, start one explicit external server
-from the intended worktree:
-
-```bash
-script/serve-this-worktree
-```
-
-The script prepends that worktree's `src/` and starts Uvicorn with `--reload`;
-the editor adopts it through the same authenticated capability boundary. The
-Dock does not own or kill this external reload supervisor.
+For auto-reload, read the [development server precautions](CONTRIBUTING.md#development-server)
+before launching. The terminal helper can stop unrelated listeners.
 
 ## Headless and unsupported editors
 

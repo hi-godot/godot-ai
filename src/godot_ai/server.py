@@ -223,7 +223,7 @@ _CORE_VERB_LINES: tuple[str, ...] = (
     "  editor_state                      — readiness, version, current scene\n",
     "  scene_get_hierarchy               — paginated scene tree walk\n",
     "  node_get_properties               — full property snapshot\n",
-    "  session_activate                  — pin commands to one editor\n",
+    "  session_activate                  — change the shared default editor\n",
 )
 
 ## Non-core named verbs, grouped into display lines: (separator, ((verb,
@@ -304,7 +304,8 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
         "audio",
         "  audio_manage     player_create, player_set_stream, player_set_playback,\n"
         "                   play, stop, list, bus_list/add/remove/set,\n"
-        "                   bus_effect_add/set/remove, bus_layout_save\n",
+        "                   bus_effect_add/set/remove, bus_layout_save,\n"
+        "                   interactive_create, interactive_get, interactive_switch\n",
     ),
     (
         "particle",
@@ -326,7 +327,8 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
         "game",
         "  game_manage      get_scene_tree, get_node_info, get_ui_elements,\n"
         "                   input_key, type_text, input_mouse, input_gamepad,\n"
-        "                   input_action, input_state\n",
+        "                   input_action, input_state, input_sequence, debug_status,\n"
+        "                   next_frame, suspend, resume\n",
     ),
     ("autoload", "  autoload_manage  list, add, remove\n"),
     (
@@ -337,9 +339,13 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
     (
         "theme",
         "  theme_manage     create, set_color, set_constant, set_font_size,\n"
-        "                   set_stylebox_flat, apply\n",
+        "                   set_stylebox_flat, set_stylebox_texture, stylebox_override,\n"
+        "                   set_font, set_icon, apply\n",
     ),
-    ("ui", "  ui_manage        set_anchor_preset, set_text, build_layout, draw_recipe\n"),
+    (
+        "ui",
+        "  ui_manage        set_anchor_preset, set_text, set_richtext, build_layout, draw_recipe\n",
+    ),
     (
         "resource",
         "  resource_manage  search, load, inspect, assign, get_info, create, set_properties,\n"
@@ -393,8 +399,9 @@ _INSTRUCTIONS_FOOTER = (
     "readResource('godot-ai', 'godot://scene/current'). Never prefix the "
     "second argument with 'godot-ai/' and do not invent legacy names such as "
     "get_editor_state or get_current_scene.\n\n"
-    "Always connect to an editor session first (session_activate or "
-    'session_manage(op="list")). Write operations require session readiness; '
+    "List editors first with "
+    'session_manage(op="list"). Pass session_id at the top level of each tool call '
+    "to target a specific editor. Write operations require session readiness; "
     "check editor_state if a call is rejected as 'not writable'. After driving a "
     "running game, check logs_read(source='editor' or 'game', include_details=true) "
     "before declaring a feature verified."
@@ -426,7 +433,7 @@ def build_instructions(exclude: set[str]) -> str:
     parts = [
         _INSTRUCTIONS_PREAMBLE,
         f"Tool surface — {verb_count} named verbs + per-domain `<domain>_manage` rollups:\n\n",
-        "Core named verbs (always loaded — common reads + high-traffic writes):\n",
+        "Named tools (first four loaded up front, others marked for deferred loading):\n",
         *verb_lines,
         "\n",
         "Domain rollups (one tool per domain; pass `op=` + a `params` dict):\n",

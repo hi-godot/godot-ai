@@ -223,8 +223,8 @@ func _register_recipes() -> void:
 @tool
 extends RefCounted
 
-## Recipe handlers: build the keyframes here, commit them through the public
-## animation handler (tracks + coercion + undo stay in core).
+## This recipe uses an internal animation handler. Check compatibility
+## after updates. Core supplies tracks, coercion and undo.
 
 const AnimationHandler := preload("res://addons/godot_ai/handlers/animation_handler.gd")
 const Plugin := preload("res://addons/animation_recipes/plugin.gd")

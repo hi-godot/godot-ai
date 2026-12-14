@@ -20,15 +20,8 @@ account holder gets notified when one does, so the model is a required
 per-provider field you enter next to the key. Switching providers switches to
 that provider's entered model - the software never guesses a model name.
 
-Suggestions that were verified working **as of 2026-08** (always check your
-provider console for current ids; a provider's model *listing* API still
-advertises retired ids - only a real call proves serviceability):
-
-| Provider | Dialect | Suggested model | Free tier |
-| --- | --- | --- | --- |
-| Groq | OpenAI chat-completions | `qwen/qwen3.6-27b` | Yes |
-| Google Gemini | generateContent (REST) | `gemini-flash-latest` (or `gemini-3-flash-preview`) | Yes (AI Studio key) |
-| xAI Grok | OpenAI chat-completions | `grok-4.5` | No (paid) |
+Choose a current image-capable model in your provider console. Check the
+provider’s pricing and data-handling terms before sending screenshots.
 
 Each provider has its own encrypted key slot, its own model-id slot and its
 own environment-variable override for the key: `GROQ_API_KEY`,

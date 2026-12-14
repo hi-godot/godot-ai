@@ -36,93 +36,61 @@ cd godot-ai
 > future worktree of this clone gets a working link automatically. You only
 > need to run `setup-dev` once per clone.
 
-## Testing
+On macOS, `script/setup-dev` also installs a `sitecustomize.py` fallback for
+hidden editable-install paths. If Python subprocesses cannot import
+`godot_ai`, rerun setup and check `python -c "import godot_ai"` in the venv.
 
-### Python tests
+## Worktrees
 
-```bash
-pytest -v                    # unit + integration tests
-ruff check src/ tests/       # lint
-ruff format src/ tests/      # format
-```
+Run `script/verify-worktree` if Godot cannot find the plugin. Check that
+`test_project/addons/godot_ai` resolves to **this checkout’s** `plugin/addons/godot_ai`.
+If the plugin directory looks empty, stop and repair the link before staging.
+A broken checkout can make the entire add-on appear deleted.
 
-### Godot-side tests
+Open only your own checkout in Godot. Set `GODOT_BIN` to your Godot executable and use `script/open-godot-here` to start
+its editor. A different project can share the same server. [Confirm the target](verification.md#choose-the-editor)
+before writing. When changing Python, check which source tree the server loaded.
 
-GDScript test suites run inside the connected editor via MCP:
+## Development server
 
-```
-test_run                     # run all suites
-test_run suite=scene         # run one suite
-test_manage op=results_get   # review last results
-```
+For Python auto-reload, use **Start Dev Server** in the dock or launch
+`script/serve-this-worktree` from the checkout. The terminal launcher uses
+the root repository’s virtual environment with this checkout’s `src/` first.
+The terminal owns that process. Stop it there when finished.
 
-See [testing.md](testing.md) for how to write suites and the full
-`McpTestSuite` API reference.
+> **Check both ports first.** The terminal launcher attempts to stop the HTTP
+> listener even if it belongs to another application. Use an unused pair that
+> matches your test editor. Never run it against a shared server.
 
-### CI regression range helper
+## Submit a change
 
-When CI starts failing, identify the regression window (last green → first red):
+Branch from `main`, include tests for the affected behavior and complete
+[verification](verification.md) before committing. Check the diff for autosaved
+scenes and generated files. Open a pull request explaining what changed and
+how you verified it.
 
-```bash
-script/ci-find-regression-range hi-godot/godot-ai ci.yml main
-```
+| Task | Guide |
+| --- | --- |
+| Add an MCP tool | [Tool registration](tool-surface.md) · [API reference](TOOLS.md) |
+| Change the plugin | [Architecture](plugin-architecture.md) · [Server lifecycle](server-lifecycle.md) |
+| Support an AI app | [Client descriptors](client-configuration.md#client-descriptors) |
+| Test an update | [Update flow](self-update.md) · [Verification](verification.md) |
+| Prepare a release | [Qualification and publication](releasing.md) |
+| Maintain README media | [Images and star chart](images/README.md) |
 
-If your local clone has a valid `origin` GitHub remote, you can omit `owner/repo`:
+## Engineering history
 
-```bash
-script/ci-find-regression-range
-```
+These links pin the records before consolidation. Use them for decisions and
+reproductions. Recheck outstanding items against current code before starting
+work. The original design still informs changes to the protocol, lifecycle,
+retained backups and signing boundaries. In particular, keep the signed v3
+capsule, manual Zed setup, the Windows trust limits and retained backups.
 
-### Self-update tests
+- **Architecture and proof requirements** · [architecture simplification plan](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/architecture-simplification-plan.md) · [architecture simplification verification plan](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/architecture-simplification-verification-plan.md) · [architecture simplification plan review 1](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/architecture-simplification-plan-review-1.md) · [architecture simplification plan review 2](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/architecture-simplification-plan-review-2.md) · [architecture simplification plan review 3](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/architecture-simplification-plan-review-3.md)
+- **Release evidence** · [v4 phase 0 baseline](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/v4-phase-0-baseline.md) · [v4 local implementation checkpoint](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/v4-local-implementation-checkpoint.md) · [v4 pr head checkpoint](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/v4-pr-head-checkpoint.md) · [v4 release review followup](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/v4-release-review-followup.md) · [pre v4 updater one time evidence](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/verification/pre-v4-updater-one-time-evidence.md)
+- **Investigations** · [audit tier2 plan](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/audit-tier2-plan.md) · [lifecycle review 2026 09](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/lifecycle-review-2026-09.md) · [collision follow up](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/collision-follow-up.md) · [test run transport starvation plan](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/test-run-transport-starvation-plan.md) · [native GLES undo reproduction](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/verification/native-gles-environment-undo/README.md)
+- **Design and benchmarks** · [implementation plan](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/implementation-plan.md) · [tool taxonomy](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/tool-taxonomy.md) · [friction log](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/friction-log.md) · [poteto workflow](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/poteto-workflow.md) · [testing strategy](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/testing-strategy.md)
 
-For changes that touch self-update, the migration bridge, or plugin
-disable/enable, run `test_project/tests/test_update_installer.gd` via
-`test_run` and the three real-editor scenarios in
-`tests/integration/test_self_update_upgrade_paths.py` with `GODOT_BIN` set
-(they skip otherwise). The path they cover is specified in
-[self-update.md](self-update.md).
-
-### Self-update compatibility rules
-
-V4 is the runtime boundary. The final signed v3 line consumes only the
-temporary signed migration capsule; the capsule then crosses the boundary with
-the same in-editor installer, retained backup, post-restart tree verification,
-and exact signed inventory used by v4 updates. It restarts Godot after the
-swap so v4 never runs against cached v3 script classes. V4 carries no permanent
-v3 runtime path.
-
-- `godot-ai-plugin.zip` must remain a temporary bridge built from the exact
-  source commit with the canonical signed triple embedded. Never make it an
-  alias for the canonical archive or a second final plugin tree.
-- File and `class_name` deletions are permitted only when the signed candidate
-  inventory, exact-tree swap, and post-restart verification tests all pass;
-  never overlay a candidate onto the live tree.
-- Qualify the exact current-to-candidate pair that will ship. A synthetic or
-  relabeled successor is not evidence for a different release.
-
-## Dev Server with Auto-Reload
-
-For Python-side changes without restarting Godot:
-
-```bash
-script/serve-this-worktree
-```
-
-This is an externally owned auto-reload server. The Godot AI Dock deliberately
-does not kill or restart it. In a development checkout the Dock can separately
-start/restart/stop only the lifecycle's exact managed child; when an external
-server owns the port it displays **External Server Running** and leaves control
-with the launching terminal.
-
-## PR Workflow
-
-1. Branch off `main`
-2. Keep tests and lint clean
-3. Add tests for new behavior — both Python and Godot-side when crossing the plugin boundary
-
-```bash
-git checkout -b feature/my-feature
-pytest -v && ruff check src/ tests/
-git push -u origin feature/my-feature
-gh pr create
-```
+The original comparison tree lives at `checkpoint/architecture-hardening-2026-08-30-draft1`.
+Treat the old benchmark exit criteria and deferred features as proposals.
+Use [current test behavior](testing.md#long-runs-and-the-abort-ceiling) for long suites.

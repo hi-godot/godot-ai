@@ -1,6 +1,6 @@
 # Godot AI Telemetry
 
-Godot AI includes anonymous, privacy-focused telemetry that helps us
+Godot AI includes pseudonymous telemetry that helps us
 understand which tools are used, surface performance regressions, and
 prioritize bug fixes. This document covers what is collected, where it
 goes, and how to opt out. All telemetry code is open source and lives in
@@ -8,16 +8,12 @@ goes, and how to opt out. All telemetry code is open source and lives in
 
 ## Privacy first
 
-- **Anonymous**: a randomly generated UUID per installation. No account,
-  no email, no machine fingerprint beyond OS / Python version.
-- **Salted, hashed session ids**: Godot AI session ids include a
-  project-directory slug (e.g. `secret-game-prototype@7f9c3a10d8e426b1`). Before any
-  event leaves the process, the slug is replaced with the first 8 hex
-  chars of `sha256(customer_uuid + slug)` — `3f1a8b22@7f9c3a10d8e426b1`. Salting with
-  the per-installation UUID means the hash is stable per project on a
-  given install, but the same project name produces different hashes on
-  different installations — so hashes can't be correlated across users or
-  reversed with a dictionary of common project names.
+- **Installation ID.** Events include a random UUID that lets the collector
+  associate events from the same installation.
+- **Project names.** In session IDs, the server replaces the project folder
+  name with the first eight hex characters of `sha256(customer_uuid + slug)`.
+  The hash stays consistent on that install. Common names may still be
+  guessable because events also include the installation ID.
 - **Successful tool calls are counted, not logged one by one**: only
   failures are sent as individual events. Successes are reduced to a count
   and a coarse latency histogram per tool per ~15-minute window (see
@@ -86,15 +82,15 @@ Allowlist (mirrored in `plugin/addons/godot_ai/telemetry.gd` and
 - `dev_server_toggle` — managed server start/restart/stop button activity (the
   legacy event name is retained for telemetry-schema continuity)
 
-### What we never collect
+### Fields excluded from telemetry payloads
 - Source code, scene contents, file paths
 - Project names (the slug is hashed before sending)
 - Editor logs, console output
-- Identifying user information (no email, IP, account)
+- Email, IP address and account fields
 
 ## Opting out
 
-Telemetry is **on by default** — a fresh install posts anonymous usage
+Telemetry is **on by default** — a fresh install posts usage
 events to the maintainers' endpoint. There are two ways to opt out:
 
 ### Via the editor UI
@@ -233,68 +229,10 @@ Per-OS data directory:
 
 Two files:
 
-- `customer_uuid.txt` — anonymous installation id
+- `customer_uuid.txt` — random installation ID
 - `milestones.json` — one-shot event ledger (so each FIRST_X fires once)
 
 Delete the data directory to reset both.
-
-## Example records
-
-A failed tool call:
-
-```json
-{
-  "record": "tool_execution",
-  "timestamp": 1736294400.123,
-  "customer_uuid": "550e8400-e29b-41d4-a716-446655440000",
-  "session_id": "3f1a8b22@7f9c3a10d8e426b1",
-  "version": "0.0.41",
-  "platform": "Darwin",
-  "source": "darwin",
-  "data": {
-    "tool_name": "scene_manage",
-    "sub_action": "save_as",
-    "success": false,
-    "duration_ms": 12.7,
-    "error": "EDITOR_NOT_READY",
-    "error_sub_code": "EDITOR_PLAYING",
-    "platform_detail": "Darwin 24.0.0 (arm64)",
-    "python_version": "3.11.10"
-  }
-}
-```
-
-A window of successful tool calls (`timestamp` = the first success in the
-window):
-
-```json
-{
-  "record": "tool_rollup",
-  "timestamp": 1736294400.123,
-  "customer_uuid": "550e8400-e29b-41d4-a716-446655440000",
-  "session_id": "",
-  "version": "0.0.41",
-  "platform": "Darwin",
-  "source": "darwin",
-  "data": {
-    "window_start": 1736294400.123,
-    "window_end": 1736295300.456,
-    "tools": [
-      {
-        "tool_name": "scene_manage",
-        "sub_action": "save_as",
-        "s": "3f1a8b22@7f9c3a10d8e426b1",
-        "ok": 4,
-        "h": [0, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-      }
-    ],
-    "platform_detail": "Darwin 24.0.0 (arm64)",
-    "python_version": "3.11.10"
-  }
-}
-```
-
-Both are sent inside a batch: `{"events": [ ... ]}`.
 
 ## How it's wired
 

@@ -13,7 +13,7 @@ The MCP tool surface is shaped to satisfy two pressures at once:
 1. **Anthropic tool-search clients** (`tool_search_tool_bm25_20251119` / `tool_search_tool_regex_20251119`) — non-core tools are tagged `meta={"defer_loading": True}` so the client only loads schemas it searches for.
 2. **Tool-count caps in non-search clients** (Antigravity, etc., that ignore `defer_loading` and refuse to start past ~40 tools) — long-tail verbs collapse into per-domain `<domain>_manage` rollups (`op="<verb>"` + `params` dict). Schema-aware clients still see every op via the dynamic `Literal[...]` enum built by `register_manage_tool` in `tools/_meta_tool.py`.
 
-Result: 47 MCP tools (4 always-loaded core tools + 15 deferred named tools + 28 deferred rollups), down from a flat surface that crossed 100. Plugin command names over WebSocket stay independent — they're documented in `tool_catalog.gd` and unchanged by the rollup refactor. Treat [TOOLS.md](TOOLS.md) and `plugin/addons/godot_ai/tool_catalog.gd` as the inventory authorities when this surface changes.
+For the current counts, operations and resources, see [TOOLS.md](TOOLS.md). The dock mirrors tool names in `plugin/addons/godot_ai/tool_catalog.gd`.
 
 - All tools follow `domain_action` namespacing — no ambiguous prefixes
 - Core tools loaded upfront (no `meta=`): `editor_state`, `scene_get_hierarchy`, `node_get_properties`, `session_activate`
@@ -29,9 +29,11 @@ When adding a new verb, prefer adding it as an op on the domain's existing `regi
 
 The plugin (GDScript) uses short command names over WebSocket (`run_tests`, `reload_plugin`, `reimport`, `set_selection`, `search_filesystem`, `get_performance_monitors`, `create_node`, `set_property`, `delete_node`, etc.). These are internal — `plugin.gd::_register_handlers` is the authoritative list (`tool_catalog.gd` mirrors the MCP tool surface, not the plugin command names). They are independent of the MCP tool names. The Python handler in `src/godot_ai/handlers/<domain>.py` is the authoritative MCP-name → plugin-command map.
 
-When using `batch_execute`'s `commands[].command` field, use the **plugin command name** (`create_node`, `set_property`) — not the MCP tool name (`node_create`, `node_set_property`). The same rule applies inside a `<domain>_manage` op (`node_manage(op="delete", ...)` delegates to the plugin's `delete_node`, not `node_delete`).
+When using `batch_execute`'s `commands[].command` field, use the **plugin command name** (`create_node`, `set_property`) — not the MCP tool name (`node_create`, `node_set_property`). A grouped tool takes the public operation instead. For example, `node_manage(op="delete", ...)` dispatches `delete_node`.
 
-`batch_execute` is a meta-tool that invokes other plugin commands in a single call. Execution stops on first error; when `undo=True` (default), successful sub-commands are rolled back via scene UndoRedo on failure. Implemented via `McpDispatcher.dispatch_direct()` and `has_command()`. Unknown plugin commands return `INVALID_PARAMS` with fuzzy `data.suggestions`.
+`batch_execute` stops at the first error. With `undo=True` (the default), it attempts
+to reverse actions recorded in the scene and global undo histories. Disk writes
+can persist. Unknown plugin commands return `INVALID_PARAMS` with suggestions.
 
 ## Adding a new tool
 
@@ -42,7 +44,7 @@ When using `batch_execute`'s `commands[].command` field, use the **plugin comman
    - **High-traffic verb (top-20)** → register as a named tool in `tools/<domain>.py` with `@mcp.tool(meta=DEFER_META)` (import `DEFER_META` from `godot_ai.tools`; omit `meta` if it's one of the ~4 always-loaded core tools: `editor_state`, `scene_get_hierarchy`, `node_get_properties`, `session_activate`). Add `session_id: str = ""` as the last parameter and pass it in: `DirectRuntime.from_context(ctx, session_id=session_id or None)`.
    - **Long-tail verb (default)** → add it to the `ops={}` dict for the existing `register_manage_tool(...)` call. The `<domain>_manage` rollup picks it up automatically; the meta-tool helper handles `session_id` extraction, JSON-string param coercion, and unknown-op error suggestions. No new tool registration needed.
 5. Update `tool_catalog.gd` to mirror the new tool list — `tests/unit/test_tool_domains.py` will fail with a paste-over-ready diff if you forget.
-6. Update the tool-surface blurb in `server.py` `instructions=` if the new verb is named (rollups are listed by tool, not by op).
+6. Update the named tool or grouped operation in `server.py` and run `tests/unit/test_server_instructions.py` against registration.
 7. For write tools: add an `await require_writable_async(runtime)` call at the top of the Python handler.
 8. Write a description with natural-language keywords a user would search for (e.g. `screenshot`, `keybinding`, `asset`) alongside the Godot term. For ops inside a rollup, edit the `_DESCRIPTION` block of the domain's tool file so the rolled-up tool's docstring stays exhaustive.
 9. **Consider a resource form**: pure reads with no `session_id` filtering benefit from a matching `godot://...` resource (or template) in `src/godot_ai/resources/`. The tool form remains for `session_id`-pinned reads; clients that surface resources prefer the URI. When you add a resource form, append `Resource form: godot://...` to the tool's description so aware clients can route reads through the URI.
@@ -69,3 +71,30 @@ runner does not recursively reload arbitrary live scripts, which may include
 its own executing plugin code and stateful script instances. A fresh editor
 process is the supported general workaround; a filesystem scan or plugin
 reload alone is insufficient.
+
+## Community addons
+
+Optional addons extend Godot AI with tools for specific workflows. Install them
+alongside Godot AI and follow each project's setup instructions. These addons
+are maintained by their authors; compatibility below is reported by the addon.
+
+| Addon | What it adds | Requirements |
+| --- | --- | --- |
+| [Godot AI Terrain Tools](https://github.com/michaltomczykowski/godot-ai-terrain-tools) | Editor tools for heightmap terrain creation, sculpting, erosion, roads, and painting. | Godot 4.7+, Godot AI 4.1+. |
+| [Godot AI Animation Toolkit](https://github.com/michaltomczykowski/godot-ai-animation-toolkit) | Author character animations and attach props to animated skeleton bones. | Godot 4.7.2, Godot AI 4.4.2 or later stable. |
+| [Godot AI Audio Toolkit](https://github.com/michaltomczykowski/godot-ai-audio-toolkit) | Trim and fade PCM WAV clips, find loop points, and author adaptive music with native interactive audio streams. | Godot 4.7.2, Godot AI 4.4.2, Python 3.11–3.14. |
+| [Godot AI 3D Level Tools](https://github.com/michaltomczykowski/godot-ai-3d-level-tools) | Align modular rooms and props by their markers and find mesh surfaces missing lightmap UV2 or normals. | Godot 4.7.2, Godot AI 4.4.2. |
+
+Use `custom_manage` with `op="list"` to discover enabled custom tools in your
+project. An addon may also expose selected operations as named `custom_*` tools.
+
+### Publish an addon
+
+See the [custom-tool authoring guide](plugin-architecture.md#custom-tools-third-party-addons).
+The terrain addon's [registration code](https://github.com/michaltomczykowski/godot-ai-terrain-tools/blob/main/addons/godot_ai_terrain_tools/plugin.gd)
+is an example of registering tools and handling Godot AI reloads.
+
+To add your published addon to this directory, submit a PR with its repository
+link, a short description, supported Godot and Godot AI versions, and installation
+instructions in the addon's README. Keep entries focused on available addons;
+proposals can be listed once there is something users can install.
