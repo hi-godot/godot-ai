@@ -13,7 +13,7 @@ The MCP tool surface is shaped to satisfy two pressures at once:
 1. **Anthropic tool-search clients** (`tool_search_tool_bm25_20251119` / `tool_search_tool_regex_20251119`) — non-core tools are tagged `meta={"defer_loading": True}` so the client only loads schemas it searches for.
 2. **Tool-count caps in non-search clients** (Antigravity, etc., that ignore `defer_loading` and refuse to start past ~40 tools) — long-tail verbs collapse into per-domain `<domain>_manage` rollups (`op="<verb>"` + `params` dict). Schema-aware clients still see every op via the dynamic `Literal[...]` enum built by `register_manage_tool` in `tools/_meta_tool.py`.
 
-Result: 47 MCP tools (4 always-loaded core tools + 15 deferred named tools + 28 deferred rollups), down from a flat surface that crossed 100. Plugin command names over WebSocket stay independent — they're documented in `tool_catalog.gd` and unchanged by the rollup refactor. Treat [TOOLS.md](TOOLS.md) and `plugin/addons/godot_ai/tool_catalog.gd` as the inventory authorities when this surface changes.
+For the current counts, operations and resources, see [TOOLS.md](TOOLS.md). The dock mirrors tool names in `plugin/addons/godot_ai/tool_catalog.gd`.
 
 - All tools follow `domain_action` namespacing — no ambiguous prefixes
 - Core tools loaded upfront (no `meta=`): `editor_state`, `scene_get_hierarchy`, `node_get_properties`, `session_activate`
@@ -31,7 +31,9 @@ The plugin (GDScript) uses short command names over WebSocket (`run_tests`, `rel
 
 When using `batch_execute`'s `commands[].command` field, use the **plugin command name** (`create_node`, `set_property`) — not the MCP tool name (`node_create`, `node_set_property`). The same rule applies inside a `<domain>_manage` op (`node_manage(op="delete", ...)` delegates to the plugin's `delete_node`, not `node_delete`).
 
-`batch_execute` is a meta-tool that invokes other plugin commands in a single call. Execution stops on first error; when `undo=True` (default), successful sub-commands are rolled back via scene UndoRedo on failure. Implemented via `McpDispatcher.dispatch_direct()` and `has_command()`. Unknown plugin commands return `INVALID_PARAMS` with fuzzy `data.suggestions`.
+`batch_execute` stops at the first error. With `undo=True` (the default), it attempts
+to reverse actions recorded in the scene and global undo histories. Disk writes
+can persist. Unknown plugin commands return `INVALID_PARAMS` with suggestions.
 
 ## Adding a new tool
 
@@ -46,7 +48,8 @@ When using `batch_execute`'s `commands[].command` field, use the **plugin comman
 7. For write tools: add an `await require_writable_async(runtime)` call at the top of the Python handler.
 8. Write a description with natural-language keywords a user would search for (e.g. `screenshot`, `keybinding`, `asset`) alongside the Godot term. For ops inside a rollup, edit the `_DESCRIPTION` block of the domain's tool file so the rolled-up tool's docstring stays exhaustive.
 9. **Consider a resource form**: pure reads with no `session_id` filtering benefit from a matching `godot://...` resource (or template) in `src/godot_ai/resources/`. The tool form remains for `session_id`-pinned reads; clients that surface resources prefer the URI. When you add a resource form, append `Resource form: godot://...` to the tool's description so aware clients can route reads through the URI.
-10. Add tests: handler unit test, Python integration test, AND GDScript test in `test_project/tests/`. Migrate any integration tests for an existing verb when you move it under a rollup — the form changes from `client.call_tool("domain_verb", {...})` to `client.call_tool("domain_manage", {"op": "verb", "params": {...}, "session_id": ...})`.
+10. Update the tables and counts in [TOOLS.md](TOOLS.md). Run `pytest -q tests/unit/test_tool_reference.py` to compare them with the server.
+11. Add tests: handler unit test, Python integration test, AND GDScript test in `test_project/tests/`. Migrate any integration tests for an existing verb when you move it under a rollup — the form changes from `client.call_tool("domain_verb", {...})` to `client.call_tool("domain_manage", {"op": "verb", "params": {...}, "session_id": ...})`.
 
 ## Test-run freshness after dependency edits
 
@@ -58,11 +61,11 @@ nested dependencies. A passing rerun can otherwise validate old code.
 
 `CACHE_MODE_IGNORE_DEEP` and `CACHE_MODE_REPLACE` do not invalidate the
 GDScript compile-time preload cache. #944 makes `script_patch` and
-`script_create(overwrite=true)` refresh the specific cached script they write
+`script_create` on an existing file refresh the specific cached script they write
 using `source_code` and `reload(true)`; inspect `reloaded` / `reload_reason`.
 Those writes and `write_text` of a script also refresh the file's open Script
 Editor tab unless it has unsaved edits; inspect `script_editor` (#1272, see
-[TOOLS.md](TOOLS.md)).
+[Open script tabs](game-testing.md#open-script-tabs)).
 That targeted refresh is not a general dependency-graph freshness guarantee
 for filesystem writes, external edits, or already-compiled consumers. The
 runner does not recursively reload arbitrary live scripts, which may include
