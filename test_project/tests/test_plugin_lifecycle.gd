@@ -1139,6 +1139,15 @@ func test_major_endpoint_activation_publishes_one_pair_before_repin() -> void:
 	_restore_endpoint_test_settings()
 
 
+func test_high_update_ports_leave_room_for_two_searches() -> void:
+	var policy := {"http_port": 64667, "ws_port": 64668}
+	# Simulate a search that only succeeds on the last port of each span.
+	var last_free := func(start: int, span: int, _occupancy: Dictionary) -> int:
+		return mini(start + span - 1, McpClientConfigurator.MAX_PORT)
+	var result := Plugin._select_peer_ports(policy, {}, "4.3.1", {}, last_free)
+	assert_eq(result.ports, {"http_port": 64511, "ws_port": 65535})
+
+
 func test_no_free_ports_after_update_blocks_before_repin() -> void:
 	var policy := McpClientConfigurator.capture_endpoint_policy()
 	for first in [0, 28117]:

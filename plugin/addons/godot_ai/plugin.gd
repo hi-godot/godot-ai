@@ -772,13 +772,14 @@ static func _select_peer_ports(policy: Dictionary, peer: Dictionary, previous: S
 		"policy": policy, "ports": {},
 		"project": str(peer.get("editor_project", "")), "version": previous,
 	}
-	var start := maxi(policy.http_port, policy.ws_port) + 1
-	if start > ClientConfigurator.MAX_PORT - 2048:
-		start = ClientConfigurator.DEFAULT_HTTP_PORT
-	var http := int(suggest.call(start, 1024, occupancy))
+	# Leave space for both searches. Otherwise suggest_free_port can clamp
+	# both starting points to the same port near the top of the range.
+	const SPAN := 1024
+	var start := mini(maxi(policy.http_port, policy.ws_port) + 1, ClientConfigurator.MAX_PORT - 2 * SPAN + 1)
+	var http := int(suggest.call(start, SPAN, occupancy))
 	if http == 0 or http in [policy.http_port, policy.ws_port]:
 		return result
-	var ws := int(suggest.call(http + 1, 1024, occupancy))
+	var ws := int(suggest.call(http + 1, SPAN, occupancy))
 	if ws == 0 or ws in [http, policy.http_port, policy.ws_port]:
 		return result
 	result.ports = {"http_port": http, "ws_port": ws}
