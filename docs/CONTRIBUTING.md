@@ -71,8 +71,8 @@ how you verified it.
 
 | Task | Guide |
 | --- | --- |
-| Add an MCP tool | [Tool registration](tool-surface.md) · [API reference](TOOLS.md) |
-| Change the plugin | [Architecture](plugin-architecture.md) · [Server lifecycle](server-lifecycle.md) |
+| Add an MCP tool | [Tool registration](#adding-a-tool) · [API reference](TOOLS.md) |
+| Change the plugin | [Architecture](plugin-architecture.md) · [Server lifecycle](plugin-architecture.md#server-lifecycle) |
 | Support an AI app | [Client descriptors](client-configuration.md#client-descriptors) |
 | Test an update | [Update flow](self-update.md) · [Verification](verification.md) |
 | Prepare a release | [Qualification and publication](releasing.md) |
@@ -94,3 +94,46 @@ capsule, manual Zed setup, the Windows trust limits and retained backups.
 The original comparison tree lives at `checkpoint/architecture-hardening-2026-08-30-draft1`.
 Treat the old benchmark exit criteria and deferred features as proposals.
 Use [current test behavior](testing.md#long-runs-and-the-abort-ceiling) for long suites.
+
+## Adding a tool
+
+1. Register the GDScript handler with `_dispatcher.register_lazy` in `plugin.gd`.
+   For a new handler file add `register_lazy_handler` too.
+2. In `src/godot_ai/handlers/` map the public operation to the plugin command.
+   Gate writes with `await require_writable_async(runtime)`.
+3. Prefer an operation on the domain's `register_manage_tool` to fit client tool
+   limits. Update its description. For a new named tool use `DEFER_META`, accept
+   `session_id` and pass it to `DirectRuntime.from_context`. Consider a
+   `godot://` resource for common reads using the active session.
+4. Update `tool_catalog.gd` and the instructions in `server.py`. Run
+   `python -m script.generate_tool_reference` from the development checkout.
+   Review the generated tables in [TOOLS.md](TOOLS.md) and edit examples outside
+   the markers. CI compares the tables with the live registration code.
+5. Add handler, integration and GDScript tests. Run [verification](verification.md).
+
+## Community addons
+
+Optional addons extend Godot AI with tools for specific workflows. Install them
+alongside Godot AI and follow each project's setup instructions. These addons
+are maintained by their authors; compatibility below is reported by the addon.
+
+| Addon | What it adds | Requirements |
+| --- | --- | --- |
+| [Godot AI Terrain Tools](https://github.com/michaltomczykowski/godot-ai-terrain-tools) | Editor tools for heightmap terrain creation, sculpting, erosion, roads, and painting. | Godot 4.7+, Godot AI 4.1+. |
+| [Godot AI Animation Toolkit](https://github.com/michaltomczykowski/godot-ai-animation-toolkit) | Author character animations and attach props to animated skeleton bones. | Godot 4.7.2, Godot AI 4.4.2 or later stable. |
+| [Godot AI Audio Toolkit](https://github.com/michaltomczykowski/godot-ai-audio-toolkit) | Trim and fade PCM WAV clips, find loop points, and author adaptive music with native interactive audio streams. | Godot 4.7.2, Godot AI 4.4.2, Python 3.11–3.14. |
+| [Godot AI 3D Level Tools](https://github.com/michaltomczykowski/godot-ai-3d-level-tools) | Align modular rooms and props by their markers and find mesh surfaces missing lightmap UV2 or normals. | Godot 4.7.2, Godot AI 4.4.2. |
+
+Use `custom_manage` with `op="list"` to discover enabled custom tools in your
+project. An addon may also expose selected operations as named `custom_*` tools.
+
+### Publish an addon
+
+See the [custom-tool authoring guide](plugin-architecture.md#custom-tools-third-party-addons).
+The terrain addon's [registration code](https://github.com/michaltomczykowski/godot-ai-terrain-tools/blob/main/addons/godot_ai_terrain_tools/plugin.gd)
+is an example of registering tools and handling Godot AI reloads.
+
+To add your published addon to this directory, submit a PR with its repository
+link, a short description, supported Godot and Godot AI versions, and installation
+instructions in the addon's README. Keep entries focused on available addons;
+proposals can be listed once there is something users can install.

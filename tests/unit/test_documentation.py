@@ -11,6 +11,7 @@ from urllib.parse import unquote, urlsplit
 from markdown_it import MarkdownIt
 
 from godot_ai.tools._meta_tool import MANAGE_TOOL_HANDLERS
+from script.generate_tool_reference import REFERENCE, render_reference
 from tests.conftest import create_test_server
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -118,10 +119,18 @@ def test_link_checker_handles_fragments_and_embeds(tmp_path):
     assert not _broken(readme, "docs/self-update.md?raw=true#known-limits")
 
 
+async def test_documented_tool_inventory():
+    current = REFERENCE.read_text(encoding="utf-8")
+    assert await render_reference(current) == current, (
+        "Refresh docs/TOOLS.md with python -m script.generate_tool_reference"
+    )
+
+
 def test_documented_test_suite_api():
     suite = ROOT / "plugin/addons/godot_ai/testing/test_suite.gd"
     methods = re.findall(r"^(?:static )?func ([a-z]\w*)\(", suite.read_text(encoding="utf-8"), re.M)
     guide = (ROOT / "docs/testing.md").read_text(encoding="utf-8")
+    guide = guide.split("## API reference — `McpTestSuite`", 1)[1].split("\n## ", 1)[0]
     documented = re.findall(r"^\| `(\w+)\(", guide, re.M)
     assert sorted(documented) == sorted(methods)
 

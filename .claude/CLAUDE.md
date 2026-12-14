@@ -10,9 +10,9 @@ from the relevant `AGENTS.md` section — load it when the task calls for it:
 
 | Task | Read |
 |---|---|
-| Adding or changing an MCP tool | [docs/tool-surface.md](../docs/tool-surface.md) |
+| Adding or changing an MCP tool | [Adding a tool](../docs/CONTRIBUTING.md#adding-a-tool) |
 | Verifying a change before commit | [docs/verification.md](../docs/verification.md) |
-| Server start/adopt/teardown, reload | [docs/server-lifecycle.md](../docs/server-lifecycle.md) |
+| Server start/adopt/teardown, reload | [Server lifecycle](../docs/plugin-architecture.md#server-lifecycle) |
 | Cutting a release | [docs/releasing.md](../docs/releasing.md) |
 | Self-update, migration capsule, or release verification changes | [docs/self-update.md](../docs/self-update.md) |
 | Undo patterns, readiness, WS security | [docs/plugin-architecture.md](../docs/plugin-architecture.md) |

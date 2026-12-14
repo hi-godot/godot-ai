@@ -63,55 +63,15 @@ under `~/.local/bin` can work across the boundary. Flatpak’s `/usr` belongs
 to the sandbox. The first launch outside the sandbox may take time because
 that client uses its own cache.
 
-**The client is a Flatpak.** A Flatpak IDE reads only its own
-`~/.var/app/<ide-id>/config`. VS Code (`com.visualstudio.code`, with Cline,
-Kilo Code, Roo Code and Zoo Code inside it) and Zed (`dev.zed.Zed`) declare
-that location as a second Linux entry in `config_path_candidates`, after
-`path_template`. VS Code's was confirmed with `code --add-mcp`, which writes
-`~/.var/app/com.visualstudio.code/config/Code/User/mcp.json`; Zed's follows
-from its source, where the Flatpak build restarts on the host with
-`FLATPAK_XDG_CONFIG_HOME` and reads `$FLATPAK_XDG_CONFIG_HOME/zed`. An editor
-outside Flatpak sees both locations and applies the candidate rules above: an
-existing file, then the location whose directories exist, then `~/.config`.
-With both builds installed, the one outside Flatpak is configured and the
-other needs the manual entry. A stray `~/.config/Code/User/mcp.json` left by an
-earlier Configure counts as an existing file; delete it if VS Code is
-installed only as a Flatpak.
-
-A Flatpak editor cannot see another Flatpak app's directory. Flatpak mounts a
-tmpfs over `~/.var/app` and binds only the running app's own directory into
-it, whatever `host` or `home` grant the app holds, so a file created under
-another app's path stays inside the sandbox. Such a candidate is therefore
-neither evidence nor a create target. When nothing shows the client outside
-Flatpak either, Configure writes nothing and returns the grant that makes the
-directory visible:
-
-```sh
-flatpak override --user \
-  --filesystem="$HOME/.var/app/com.visualstudio.code" org.godotengine.Godot
-```
-
-After Godot restarts, Configure writes into that directory. The resolution
-carries this as `create_error`, not `error`: status keeps reading the ordinary
-location and reports `not_configured`, so a client that is simply not
-installed does not turn its row into an error, and the manual instructions
-name both files. The write check above comes first: while the ordinary
-location is one the sandbox cannot write, Configure reports that instead. A
-granted app directory has to appear in `/.flatpak-info` like any other grant,
-since `home` and `host` do not bring it.
-
-The entry works inside the IDE's sandbox when that sandbox shares the home
-directory, because the bridge finds the capability record by the same
-config-home rule; launching the written entry inside VS Code's sandbox
-returned `editor_state` from the sandboxed editor.
-
-No Flatpak location is declared for VS Code Insiders, whose Flathub beta
-package no longer installs, or for Trae and Claude Desktop, which have no
-Flathub build.
+For a Flatpak client, check its own `~/.var/app/<ide-id>/config`.
+VS Code and Zed have alternate Linux paths. If both native and Flatpak
+versions are installed, check the path selected by **Configure** and use the
+manual entry for the other copy. A sandboxed editor may lack access to
+another app's configuration. See [Linux troubleshooting](steam-capability-directory.md).
 
 ### Agents on another machine or in a container
 
-Every v4 HTTP request carries a bearer capability. The server generates it at
+The v4 MCP endpoint requires a bearer capability. The server generates it at
 each start and publishes it only in the private record on the editor machine
 (`~/.config/godot-ai/capabilities/http-<port>.json` on Linux,
 `~/Library/Application Support/godot-ai/capabilities/` on macOS,
@@ -134,12 +94,14 @@ header works only until the next server start.
    an administrator account belong in
    `C:\ProgramData\ssh\administrators_authorized_keys`, not in the user's
    `.ssh\authorized_keys`.
-2. **In the dock:** open the client row's **Run this manually** entry and copy
-   the complete command, including version, dependency cutoff, Python
-   selection and any configured port, domain or telemetry options.
-3. **On the client's machine:** configure the MCP server as a stdio command
-   that runs SSH with the copied command as the remote command. For a JSON
-   `mcpServers` map:
+2. Open **Run this manually**. Extract the bridge executable (`command`) and
+   ordered `args` from the generated server entry. For CLI registration,
+   keep only the bridge launch portion. Omit registration commands, JSON
+   wrappers and panel instructions. Quote each argument for the remote
+   shell and preserve the version, dependency cutoff, Python selection,
+   ports, domain exclusions and telemetry options.
+3. On the client machine, put that launch command in the last SSH argument
+   as one JSON string. Escape any quotes and backslashes for JSON.
 
    ```json
    {"godot-ai": {
@@ -147,7 +109,7 @@ header works only until the next server start.
      "args": [
        "-T", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR",
        "you@host.docker.internal",
-       "<paste the entire Run this manually command here>"
+       "<shell-quoted bridge executable and arguments>"
      ]
    }}
    ```
@@ -158,7 +120,7 @@ header works only until the next server start.
    persisting the entry, connect once by hand from the client machine
    (`ssh -T you@<host> true`), check the host key fingerprint, and accept it so
    `known_hosts` carries it; do not turn off host-key checking to skip that
-   step. Use the dock's command verbatim in place of the example; the version
+   step. The version
    pin must share the installed plugin's major version (4.x with a 4.x
    plugin) or the bridge refuses the server. Within a major version a running
    bridge keeps serving across plugin updates.
@@ -227,53 +189,12 @@ turn a relative path into a root-level write.
 
 Use `client_manage` with `op="configure"`, `op="remove"` or `op="status"`.
 
-Client entries launch `godot-ai attach` over stdio. Capture settings on the
-main thread, then resolve the development environment, pinned uvx command or
-matching system install on a worker. Include the selected ports, exclusions
-and telemetry preference. Repin only when readback matches the expected old
-launch. If migration blocks startup, retry from the dock after fixing the
-reported problem. Never silently downgrade to a bare command.
-
-The uvx tier is isolated/no-config/no-build and names official PyPI explicitly.
-It also carries the release's fixed `dependency_cutoff` from `plugin.cfg` as
-`--exclude-newer`, with only `godot-ai` exempted so the release itself can be
-uploaded after preparation. Server startup, client attach and package prewarm
-share this policy. After a successful update, the plugin can migrate an exact
-previous launch, including its old cutoff or legacy absence of one. It reads
-only `addons/.godot_ai_update/backup/<from_version>/plugin.cfg` when the outcome
-names that same retained backup and the metadata version matches. This binds
-metadata to the update path/version; it does not independently authenticate the
-previous tree. Missing or malformed backup metadata cannot authorize a cutoff
-change. Other command, index, port, telemetry or domain drift still requires
-Configure. All actual launches use the current cutoff; the previous policy is
-constructed only as a readback expectation. If uv rejects the cutoff options, upgrade uv; the plugin
-does not retry with unbounded dependency resolution.
-Godot-owned server/prewarm spawns also clear inherited uv resolution controls;
-client-owned bridges carry the same resolver policy in their persisted argv.
-Only the process-local qualification switch documented in the release plan may
-omit the public-index options, and it never persists its private endpoint or
-credentials. This removes ambient alternate-index authority; it does not bind
-the bytes later returned by public PyPI. PyPI/TLS, the selected uv executable
-and cache, and same-user machine integrity remain runtime trust roots.
-
-Configure warms the uvx environment when possible. Failure to warm the
-cache leaves the verified entry intact. The MCP configure operation skips
-this step.
-
 ### Global mutation lock and recovery
 
-Every automatic Configure or Remove operation—JSON, TOML, YAML, CLI, DSH, and
-post-update client repinning—acquires one account-wide
-durable lock at the exact path reported by
-`McpClientMutationLock.recovery_message()`. It lives below the OS config
-directory rather than `user://`, because global client configuration is shared
-by every Godot project for the account. The claim stays held through post-write
-status verification. Status probes and manual instructions remain lock-free.
-A Flatpak editor that shares the host's config directory (through the home
-directory, or a grant for the whole of `xdg-config`) takes the lock there, so
-it contends with editors outside the sandbox for the files they both write.
-Its own OS config directory is the per-app `~/.var/app/<id>/config`; only a
-sandbox that shares neither still roots the lock there.
+Configure, Remove and post-update repinning take an account-wide lock through
+readback. Status and manual instructions remain available. The lock covers
+one mutation at a time. Another editor can write between a status check
+and a later migration.
 
 An existing or malformed lock fails closed. If a timed-out CLI mutation cannot
 prove that its process tree terminated, the lock deliberately survives plugin
@@ -281,14 +202,6 @@ reload, editor restart, and crashes. Stop the relevant client processes—or
 reboot—then explicitly remove the **entire exact lock directory printed in the
 error** before retrying. Restarting Godot alone is not proof that a descendant
 stopped, and deleting only `owner.json` leaves the deny marker in place.
-
-The lock serializes each mutation and its readback; it does not make a
-multi-client post-update repin batch or the earlier lock-free status/drift
-probes atomic. The
-migration fails closed on observed non-version drift, but another project can
-complete a serialized write between that observation and a later per-client
-claim. Treat that probe-to-write interval as an explicit P2 last-writer
-limitation rather than claiming batch-wide compare-and-mutate semantics.
 
 ### Client strategy checklist
 

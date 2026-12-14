@@ -8,6 +8,7 @@ on:
       - "docs/**"
       - ".github/workflows/documentation.yml"
       - "tests/unit/test_documentation.py"
+      - "script/generate_tool_reference.py"
 
 permissions:
   contents: read

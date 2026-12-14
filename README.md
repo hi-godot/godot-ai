@@ -178,7 +178,7 @@ use a short hash in place of the project folder name. [Opt out](docs/TELEMETRY.m
 
 - [Tools, operations, and resources](docs/TOOLS.md) ·
   [Write and run tests for your game](docs/testing.md) ·
-  [Community addons and custom tools](docs/tool-surface.md#community-addons)
+  [Community addons and custom tools](docs/CONTRIBUTING.md#community-addons)
 - [Linux troubleshooting](docs/steam-capability-directory.md) (Bazzite, Steam, Flatpak) ·
   [Changelog](CHANGELOG.md)
 - [Contributing](docs/CONTRIBUTING.md) ·

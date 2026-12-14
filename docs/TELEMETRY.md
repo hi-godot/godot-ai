@@ -112,40 +112,14 @@ with the current preference.
 
 ### Reaching a server the plugin did not spawn
 
-Spawn-time environment injection only covers servers the plugin started. A
-server it *adopted* — a hand-started dev server, a CI backend, an attach-owned
-process — never saw the env var, and the editor cannot write another process's
-environment. Switching it off therefore also sends a `telemetry_opt_out`
-event over the WebSocket the plugin is already authenticated on (issue #913).
-The receiving server stops sending immediately.
+The editor reasserts opt-out on every authenticated WebSocket connection.
+It applies to all editors sharing that server until the process exits.
+Re-enabling telemetry takes effect on a new server. Check `telemetry_enabled`
+on `/godot-ai/status` when supported.
 
-One timing caveat: the opt-out frame can only be sent after the WebSocket handshake, but the server records its `connected` telemetry event as part of publishing that connection. On an opted-out editor's *first* connect to a fresh adopted server, that single `connected` record (versions, hashed session id, session count) can therefore be enqueued before the opt-out is latched; every later record on that process is suppressed. Carrying the opt-out inside the authenticated handshake would close this window and is a planned follow-up.
-
-Four properties of that channel, since it is a privacy contract:
-
-- **Authenticated and instance-bound.** It rides the mutually authenticated
-  per-backend WebSocket, after a completed handshake, and only from a session
-  the server has registered. The loopback `/godot-ai/status` and lease routes
-  stay strictly read-only — no opt-out is accepted there.
-- **Opt-out only.** The event is field-free. There is no "enable" message on
-  the wire and no un-latch on the server, so on a backend shared by several
-  editors the most restrictive preference wins: one editor can never turn
-  telemetry back on for another.
-- **Latching, not persistent.** The opt-out holds for the rest of that
-  process's life and is written nowhere. Re-checking the box takes effect when
-  the server is replaced; a replacement reads the env var / EditorSetting at
-  spawn as it always has.
-- **Re-asserted on every connect,** so a reconnect after a plugin reload — or a
-  fresh editor attaching to an already-running server — re-delivers it.
-
-`/godot-ai/status` publishes `telemetry_enabled` from a live read of the env
-vars *and* the runtime latch, so the dock reports what the running server will
-actually send. A server too old to publish the field omits it, and the dock
-shows nothing rather than guessing.
-
-Record/send paths in an already-running Python process also re-read
-`GODOT_AI_DISABLE_TELEMETRY` / `DISABLE_TELEMETRY` on each event, so a later
-in-process env change takes effect without reconstructing the collector.
+On first connection to an independently started server, a `connected` event
+can be queued before the editor delivers its preference. Set the environment
+variable on that server before launch to prevent this.
 
 ### Via environment variable
 
@@ -232,22 +206,7 @@ Two files:
 - `customer_uuid.txt` — random installation ID
 - `milestones.json` — one-shot event ledger (so each FIRST_X fires once)
 
-Delete the data directory to reset both.
-
-## How it's wired
-
-- `src/godot_ai/telemetry.py` — collector, decorators, FastMCP wrap helper.
-- `src/godot_ai/server.py` — calls `install_fastmcp_wraps(mcp)` once,
-  before any tool registration; emits `STARTUP` on lifespan enter.
-- `src/godot_ai/sessions/registry.py` — emits `GODOT_CONNECTION` on
-  `register` / `unregister`.
-- `src/godot_ai/transport/websocket.py` — routes `plugin_event` envelopes
-  through the allowlist.
-- `plugin/addons/godot_ai/telemetry.gd` — plugin-side helper.
-
-Adding telemetry to a new tool or resource needs **no work**: the
-FastMCP wrap installed in `server.py` instruments every subsequent
-`@mcp.tool` / `@mcp.resource` automatically.
+To reset these records, close the server and remove only those two files.
 
 ## Adding a new plugin event
 

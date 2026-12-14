@@ -6,113 +6,26 @@ permissions. For client setup, see
 
 ## Bazzite / Fedora Atomic
 
-On Bazzite and other Fedora Atomic desktops, `/home` is normally a symbolic
-link to `/var/home` (the ostree layout). Godot AI 4.0.2 and earlier refuse
-every capability-directory path that passes through a link, so on such a
-system the server exits with `Last pending: capability_record`
-([#993](https://github.com/hi-godot/godot-ai/issues/993)). In Godot AI 4.0.3 and later,
-the server follows a link when it is root-owned and sits in a root-owned directory that
-other accounts cannot write, which is exactly that layout; no configuration is
-needed there.
-
-On 4.0.2 or earlier, close Godot and your MCP client, then run this in a
-terminal as your normal user:
-
-```bash
-export GODOT_AI_CAPABILITY_DIR="$(
-  realpath -m "${XDG_CONFIG_HOME:-$HOME/.config}/godot-ai/capabilities"
-)"
-install -d -m 700 "$GODOT_AI_CAPABILITY_DIR"
-printf 'Using: %s\n' "$GODOT_AI_CAPABILITY_DIR"
-```
-
-Launch **both Godot and your MCP client from that terminal** so the backend and
-`godot-ai attach` inherit the same directory. A desktop launcher does not
-automatically inherit a terminal's `export`; for persistent use, set the same
-canonical path in the launch environment of both applications. Keep the
-directory private to your user; do not copy capability tokens into client
-configuration. This workaround is for Linux; `GODOT_AI_CAPABILITY_DIR` is not
-supported on Windows.
-
+Current versions handle the standard root-owned `/home → /var/home` link.
+For `Last pending: capability_record` check path ownership and whether Godot
+and the client see the same files. Keep private credentials out of client
+settings. Never change system directory permissions to work around a refusal.
 
 ## Steam, Flatpak, and directory permissions
 
-Godot AI 4.2.2 and later read process identity and listening-socket ownership
-from `/proc`, so Steam and Flatpak runtimes do not need to provide `ps`, `lsof`,
-or `ss`. These checks stay inside the editor's sandbox; host PIDs are not used
-to authorize stopping a sandbox process. The backend launcher still needs to
-be installed and executable within that environment.
+With a shared home directory, try the default setup first. Check that the
+backend launcher is available inside the sandbox. Process ownership checks
+use `/proc` in the editor's namespace. On versions after 4.2.3 a sandbox
+can accept unmapped owners above the home directory only under restricted
+conditions. In versions 4.0.3 through 4.2.3 an unmapped owner can still
+block startup. Try the [per-app directory](#flatpak-the-per-app-runtime-directory)
+or [verify a shared path](#choose-and-verify-a-shared-location).
 
-Steam pressure-vessel can expose `/home -> /var/home` as a user-owned link.
-Godot AI 4.2.2 and later accept root- or current-user-owned links beneath
-protected parents and validates every target ancestor. Other-user ownership,
-writable parents, and symlink loops remain rejected.
-
-Flatpak and Steam's runtime run in a user namespace that maps only your own
-user. The host's root-owned `/home` (`/var/home` on Fedora Atomic, Bazzite, and
-other ostree systems) then reads back as an owner the sandbox cannot name,
-usually UID 65534, and Godot AI 4.2.3 and earlier refuse to start there. Later
-versions do not test the owner of a directory above your home directory when
-they run inside such a namespace, which is where OpenSSH's `StrictModes` stops
-too. That directory must still be closed to group and other writes. Your home
-directory and everything below it must still belong to you or root. Nothing is
-relaxed outside a user namespace, or inside one where UID 65534 is a real
-account, as in a rootless container that maps a subordinate ID range.
-
-A Flatpak editor that shares your home directory, as the Flathub Godot build
-does by default, publishes its credentials under the host's `~/.config/godot-ai`
-(or the host's `XDG_CONFIG_HOME`) instead of Flatpak's per-app config
-directory, so an AI client outside the sandbox finds them without configuration.
-
-**Configure** from that editor writes client settings to the same host
-directories. Install `uv` with its standalone installer, so that `uvx` is in
-`~/.local/bin`: the sandbox cannot see a system package in `/usr/bin`. An IDE
-that is itself a Flatpak (VS Code, Zed) keeps its settings under its own
-`~/.var/app/<id>`, which a Flatpak Godot cannot see. Configure then stops and
-prints the `flatpak override` command that grants access; run it and restart
-Godot. Details:
-[client configuration](client-configuration.md#linux-flatpak-editors-and-flatpak-clients).
-
-If you took that home access away from Godot (Flatseal, or
-`flatpak override --nofilesystem=host`), its sandbox cannot reach the files
-your AI clients read. Configure and Remove then stop and name the
-`flatpak override` that restores access, instead of writing a file only the
-sandbox can see.
-
-Use the [explicit shared-directory guide](#shared-capability-directories)
-on 4.2.3 and earlier, for a Flatpak editor that does not share your home
-directory, and whenever the startup error still names an untrusted ancestor
-owner. Do not chmod or chown system directories to work around it.
-
-If the selected credential path has group- or world-writable ancestors (for
-example `775` or `777`), startup remains blocked. The plugin lists the existing
-directories with problematic permissions before launching the server.
-Review their ownership and intended sharing; if you own them and
-shared write access is not intentional, `chmod go-w /exact/directory` removes
-group/other write access from that directory. Do not use recursive chmod.
-Godot AI does not change your home or config directory permissions itself.
-
-
-## Shared capability directories
-
-Godot AI versions after 4.2.3 start without configuration when Godot runs in
-Flatpak or Steam's runtime and shares your home directory with the host. Use
-this guide for:
-
-- Godot AI 4.2.3 and earlier in any Flatpak or Steam sandbox;
-- a Flatpak editor that does not share your home directory, including the
-  message **Configure** returns there;
-- a startup error that still names a capability-path ancestor owned by a UID
-  other than root or your current user.
-
-A sandbox's user namespace does not include the host's root account, so host
-directories it owns read back as an unmapped UID, usually 65534. Versions after 4.2.3
-accept that owner only on directories above your home directory, and only when
-they are closed to group and other writes. Anywhere else Godot AI refuses the
-path because it cannot verify who owns the directory. The checks remain
-enabled. Do not change system folder ownership or permissions, or copy
-capability tokens into client settings. The ordinary `/home -> /var/home`
-symlink fix does not solve an untrusted ancestor of the resolved path.
+If `listener_tools_missing` appears, restore `/proc` access inside the editor
+environment or install `lsof` or `iproute2` there and retry. Group or other
+write access normally disqualifies an ancestor. Root-owned sticky system
+temporary directories (`/tmp`, `/private/tmp` and `/var/tmp`) are exceptions.
+Keep the capability directory itself private with mode `0700`.
 
 ## Flatpak: the per-app runtime directory
 
@@ -135,22 +48,9 @@ set.
 
 ## Client configuration from a restricted Flatpak sandbox
 
-The Flathub Godot build shares your home directory. If you removed that
-access (Flatseal, or `flatpak override --nofilesystem=host`), the sandbox's
-home directory is private, and nothing Godot writes there reaches your AI
-clients. **Configure** and **Remove** then stop with a message instead of
-writing a file only the sandbox can see. There are three ways forward.
-
-Share the home directory again. This is what the message suggests, and
-nothing else is needed afterwards:
-
-```sh
-flatpak override --user --filesystem=home org.godotengine.Godot
-```
-
-Share only what Godot AI needs: the directory each client keeps its settings
-in, and the directory Godot AI publishes its credentials in. For Cursor and VS
-Code:
+If the editor has a private home, **Configure** and **Remove** refuse to
+write settings invisible to host clients. Grant access to the client
+directories and the credential directory. For Cursor and VS Code use
 
 ```sh
 flatpak override --user org.godotengine.Godot \
@@ -179,14 +79,6 @@ launcher, and
 shows the command otherwise. Put it in the client's own settings file, then
 give Godot and the client the per-app runtime directory above, so the
 client's bridge finds Godot's credentials.
-
-Without the credentials directory a client entry would be correct but could
-not connect: the bridge the client starts looks in `~/.config/godot-ai`, and
-a sandbox that shares neither your home nor `xdg-config` publishes inside
-`~/.var/app/org.godotengine.Godot`. Configure stops there as well and names
-the `xdg-config/godot-ai:create` grant, unless Godot was started with
-`GODOT_AI_CAPABILITY_DIR`, which is your own arrangement to complete on the
-client's side.
 
 ## Choose and verify a shared location
 
@@ -260,44 +152,5 @@ does not establish that connection. Do not print or share the capability JSON.
 
 `GODOT_AI_CAPABILITY_DIR` is a POSIX override and is unsupported on Windows.
 
-## Verification and limits
-
-Startup without configuration was verified with the Flathub Godot 4.7.2 build
-under Flatpak 1.16.6, on a regular `/home` layout and on an ostree-style
-`/home -> var/home` layout. The editor started its backend, the handler suite
-ran through a driver outside the sandbox, `godot-ai attach` connected from the
-host and from a second Flatpak sandbox, and exact 3.2.1 and 3.2.5 installs
-updated into it. The same checks fail on 4.2.3. The per-app runtime directory
-above was verified with an unmodified 4.2.3 editor and client.
-
-Client configuration from a restricted sandbox was verified with the same
-build on the ostree-style layout. With `--nofilesystem=host`, Configure and
-Remove refused for Cursor, Trae, VS Code, Claude Code, OpenCode and Codex and
-wrote nothing, where the previous code reported each as configured. With
-`~/.cursor`, `xdg-config/Code` and `xdg-config/Trae:create` granted, the
-entries landed in the host's files. A grant for a directory that did not
-exist, a `--nofilesystem` rule under `home`, a grant for `~/.claude.json`
-alone, and `home:ro` were each refused with their own message, and status
-under `home:ro` still reported the clients configured on the host. With the
-whole of `xdg-config` granted, the credentials were published in the host's
-`~/.config/godot-ai` and a driver outside the sandbox connected without
-`GODOT_AI_CAPABILITY_DIR`. With `~/.cursor` granted alone, Configure refused
-and named the credentials grant, where an earlier build wrote an entry whose
-bridge found no record. With `xdg-config/godot-ai:create` added, the entry it
-wrote connected when launched from outside. With a stand-in for the `claude`
-CLI visible in a sandbox without the home, the previous code ran it there and
-reported Claude Code configured from a `~/.claude.json` the host never had;
-Configure and Remove now refuse before running it.
-
-The ownership rule was also exercised in a bubblewrap namespace laid out like
-Steam's pressure-vessel. It has not been run against the Steam client itself.
-The earlier nested-owner refusal was reproduced using Valve's actual Soldier
-runtime in a controlled Linux container with a Bazzite-style
-`/home -> var/home` layout; a protected explicitly shared directory supported
-authenticated access from an outside client and real editor node creation,
-property readback, and deletion.
-
-Native Bazzite and the original reporters' exact environments remain unverified.
-See [#1113](https://github.com/hi-godot/godot-ai/issues/1113) for the concrete
-namespace boundary and [#1059](https://github.com/hi-godot/godot-ai/issues/1059)
-for the original Steam report.
+See the [earlier Linux test matrix](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/steam-capability-directory.md#verification-and-limits)
+for sandbox coverage and limits.

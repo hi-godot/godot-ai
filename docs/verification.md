@@ -18,7 +18,7 @@ Use a clean disposable test project. Never point a runner at a user’s game.
 
 2. [Choose the editor](#choose-the-editor) and run `script/ci-godot-tests`.
    This runs `test_run` against real Godot. Require zero failures. Restart after
-   changing [preloaded dependencies](tool-surface.md#test-run-freshness-after-dependency-edits).
+   changing [preloaded dependencies](testing.md#test-run-freshness-after-dependency-edits).
 3. Exercise changed behavior in the editor. Check readiness, responses, logs,
    visible changes and undo. Inspect the diff for [accidental saves](../AGENTS.md#live-smoke-scene-hygiene).
 4. Run the additional checks below when applicable. Commit only after they pass.
@@ -36,7 +36,9 @@ the newest on macOS. Read the workflow for the conflict and reload steps.
 
 ## Choose the editor
 
-The Claude web hook checks this checkout over authenticated MCP before launching.
+The Claude web hook verifies the backend at `http://127.0.0.1:PORT/mcp` before
+sending credentials. With multiple editors, set `GODOT_AI_SESSION_ID` for this
+checkout. The hook checks the project path even with an explicit pin.
 Check `session_manage(op="list")` and match the absolute project path and editor
 PID. If needed, start the editor in another terminal from this checkout.
 
@@ -71,7 +73,7 @@ runners refuse to guess and list the connected sessions. Pick one with
 GODOT_AI_SESSION_ID='<project-slug>@<16hex>' script/ci-godot-tests
 ```
 
-This intentionally bypasses the checkout-path match for cross-worktree smoke
+For shell CI runners, a pin bypasses the checkout-path match for cross-worktree smoke
 runs and is passed as a per-call `session_id`, so it does not disturb the active
 session other clients are using. A pinned session that isn't connected fails
 loudly rather than falling back to the active one.
@@ -82,54 +84,23 @@ editor you started.
 
 ## Verify lifecycle and updates throughout implementation
 
-Close each disposable editor when its test is finished. Preserve logs and
-receipts, inspect the final screenshot, then request a normal exit and verify
-that the exact process has stopped. Match both its project path and process
-creation identity before closing it. Discard only known smoke-test mutations;
-leave user editors and unsaved user work alone. Release test-owned client
-connections normally, and keep only editors needed for active checks running.
-After exit, remove disposable generated caches from the verified fixture paths.
-Keep source snapshots, logs, receipts, and the small evidence needed to explain
-failures; do not retain entire thumbnail/import caches as test evidence. Never
-clean a live fixture or a user's settings/cache directories.
+Use only isolated projects and separate settings, client configs and capability
+directories. Keep caches outside the project. Follow the [worktree rules](../AGENTS.md#worktrees).
+Inspect a clean visible editor before and after each meaningful change. Load
+real handlers first. Keep deliberate failure tests in a separate editor.
 
-Full handler suites include deliberate error cases. Label their editor clearly
-and attribute console diagnostics to specific tests; passing assertions do not
-excuse errors from valid-input cases. Use a separate clean editor for the
-user-facing startup and update checks.
+Watch startup, reload and update, including errors before connection. For
+unchanged benchmarks inspect the first and last runs, use the same schedule
+in both arms and exclude foreground capture from timed intervals. Set a
+slow-start threshold up front. Monitor every run for errors, stalls, crashes
+and lost connections. Stop on anomalies and preserve the window and logs.
+Use `-o tmp_path_retention_policy=all` for interactive pytest runs.
 
-For interactive pytest runs, pass `-o tmp_path_retention_policy=all` and copy
-the compact evidence before releasing the visual-review gate. The default
-retains only failed tests; passing assertions can otherwise delete the editor
-log even when visual review found a transient error worth investigating.
-
-Keep isolated settings and caches outside the Godot project, or create a
-`.gdignore` in their directory before the first editor launch. Otherwise Godot
-can import its own thumbnail cache and produce misleading scan/load timings.
-
-Run a visible Godot editor before and after each meaningful lifecycle or update
-change. Load real scenes and exercise handlers before testing recovery or an
-update. A clean startup with no handlers loaded does not cover retained script
-state. Repeat these checks during implementation, not only before the commit.
-
-Watch the editor during startup, reload, and update, including failure states.
-Do not wait for a successful connection before inspecting the dock. For
-automated interactive runs, inspect startup after each relevant change, and
-inspect every plugin reload and upgrade. For unchanged benchmark repetitions,
-review the first and last runs; intermediate runs may advance automatically.
-Monitor every run for errors, crashes, connection loss and unexpectedly slow
-startup. On an anomaly, stop the series, capture the exact editor window when
-available, and preserve its logs for inspection. Choose and record the slow-start
-threshold before running. Keep foreground capture out of routine measured
-startup intervals; use an excluded warmup for startup visual observation.
-Continue monitoring for connection loss while awaiting visual review. A saved screenshot
-without visual inspection is not a completed UI check. Check the editor's actual
-exit code as well as the harness result. Use the same observation schedule in
-both arms of a performance comparison.
-
-Use isolated projects owned by the current session. Keep client configuration
-and capability directories separate from the user's normal environment. Follow
-the [worktree and scene safety rules](../AGENTS.md#worktrees).
+Inspect screenshots before releasing the review gate. Save logs, receipts
+and failure evidence. Release test clients and close disposable editors
+normally after verifying the project and process creation identity. Check the
+exit code and confirm exit before removing fixture caches. Never close user
+editors, discard user changes or clean user directories.
 
 1. Test the actual published predecessor. Also use **3.2.5 and 4.0.4** as fixed compatibility fixtures. Verify the release
    signatures and record the untouched add-on's file hashes. Record the actual
@@ -193,43 +164,6 @@ record the original profile design.
   tree and restore the project before another run. A retained Godot tab can
   save stale data back over a file. A locked run refuses leftover scratch files.
 
-### Running a storm
-
-The target editor's MCP server must be reachable (default `:8642`). The harness
-authenticates every HTTP connection from the private capability record for the
-target loopback port; a tokenless endpoint is not supported. For a true test of
-a branch's code, point the editor at that branch's worktree and serve that
-worktree's `src/` (see
-[development server precautions](CONTRIBUTING.md#development-server)), so both the
-GDScript plugin and the Python server are the code under test.
-
-The examples use Bash syntax. Set the equivalent environment variables in PowerShell. `stormtest.py`
-re-execs itself into the project `.venv` on launch, so you don't need to
-activate the venv or name `.venv/bin/python` vs `.venv\Scripts\python.exe`
-first — any `python` on PATH works (opt out with `SS_NO_REEXEC=1`). Host-side
-paths are already platform-agnostic.
-
-```bash
-# default ≈ 1000 calls, with reload churn, against localhost:8642
-python script/stormtest.py
-
-# brutal ≈ 9000 calls
-SS_WORKERS=12 SS_WAVES=30 python script/stormtest.py
-
-# Skip reloads. Still writes to the disposable project.
-SS_RELOAD=0 SS_WORKERS=4 SS_WAVES=3 python script/stormtest.py
-
-# target a loopback server on another port
-SS_URL=http://127.0.0.1:8010/mcp python script/stormtest.py
-
-# isolated reload survival (single-threaded; the Windows-friendly mode)
-SS_RELOAD_MODE=isolated python script/stormtest.py
-```
-
-For a single-threaded reload check, use `SS_RELOAD_MODE=isolated`. On a pinned
-run, each reload must produce exactly one new session with the original
-project path and editor PID. A different editor or stale session fails the run.
-
 ### Locked and replayable runs
 
 For reproducible diagnostics use a checked-in profile, approved seed, explicit
@@ -287,26 +221,6 @@ threads and OS resources. Supply verified editor and backend PIDs and a new
 output path outside the project. Re-establish identity after any restart.
 Require a complete JSONL stream and a zero exit status. Measurements alone
 cannot qualify a release. See the [measurement procedure](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/STRESS_TESTING.md#resource-measurement-companion).
-
-### Knobs (env)
-
-| Var | Default | Meaning |
-|---|---|---|
-| `SS_WORKERS` | 8 | parallel client connections |
-| `SS_WAVES` | 5 | waves per worker |
-| `SS_CALLS` | 25 | calls per worker per wave |
-| `SS_RELOAD` | 1 | include `editor_reload_plugin` churn (`0` to skip) |
-| `SS_RELOAD_EVERY` | 2 | chaos worker reloads every N waves (concurrent mode) |
-| `SS_RELOAD_MODE` | `concurrent` | `concurrent` churn, or `isolated` single-threaded reload survival loop |
-| `SS_ISOLATED_ITERS` | 10 | reload iterations in `isolated` mode |
-| `SS_RECONNECT_TIMEOUT` | 30 | seconds to wait for the server to return after a reload |
-| `SS_CLOSE_TIMEOUT` | 5 | hard cap (s) on client teardown so a dead-server socket can't wedge the loop |
-| `SS_NO_REEXEC` | _(unset)_ | set to skip the auto re-exec into the project `.venv` (run under the current interpreter as-is) |
-| `SS_CALL_TIMEOUT` | 20 | per-call hard cap (s) — shapes every latency number in the report |
-| `SS_URL` | `http://127.0.0.1:8642/mcp` | target MCP endpoint; loopback capability is discovered from its private port record |
-| `SS_REPORT` | `<platform temp dir>/stormtest_report.json` | where to write the JSON snapshot (temp dir via `tempfile.gettempdir()`; `%TEMP%` on Windows) |
-
-Total calls ≈ `WORKERS × WAVES × CALLS` minus the chaos worker's reload waves.
 
 ### Reading the result
 

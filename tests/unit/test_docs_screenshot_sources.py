@@ -1,6 +1,6 @@
 """Contract test: screenshot docs must only use real editor_screenshot sources.
 
-docs/screenshot-testing.md once described ``source="viewport"`` as the editor's
+The former screenshot guide once described ``source="viewport"`` as the editor's
 2D view — it is the 3D viewport; the 2D view is ``source="viewport_2d"``
 (issue #773). This guard keeps the doc's source tokens aligned with the
 handler's accepted set so the two can't silently diverge again.
@@ -21,7 +21,7 @@ from tests.unit._gdscript_text import get_func_block
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 EDITOR_HANDLER_GD = _REPO_ROOT / "plugin" / "addons" / "godot_ai" / "handlers" / "editor_handler.gd"
-SCREENSHOT_DOC = _REPO_ROOT / "docs" / "screenshot-testing.md"
+SCREENSHOT_DOC = _REPO_ROOT / "docs" / "testing.md"
 
 ## Matches take_screenshot's rejection message (scoped to that function —
 ## logs_read has its own "Invalid source" line with a different vocabulary):
@@ -64,7 +64,7 @@ def test_error_message_stays_in_sync_with_dispatch_arms() -> None:
     assert _dispatch_arm_sources() == _handler_sources(), (
         f"_take_screenshot_impl's match arms {sorted(_dispatch_arm_sources())} and its "
         f"invalid-source error message {sorted(_handler_sources())} disagree; "
-        "update the error message, then re-align docs/screenshot-testing.md."
+        "update the error message, then re-align docs/testing.md."
     )
 
 

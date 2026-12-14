@@ -68,7 +68,7 @@ directory names say what they hold. The parts the layout does *not* tell you:
 - **Scene paths are clean**: `/Main/Camera3D` format, not raw Godot internal paths. Use `McpScenePath.from_node(node, scene_root)` in GDScript.
 - **Class naming**: classes that need a project-wide `class_name` (i.e. used as a type annotation across multiple files or exposed to third-party addons) carry the `Mcp*` prefix to avoid colliding with user-project classes. Internals only used inside the plugin (handlers, presets/values, test stubs) skip `class_name` and load by path. Handlers are registered lazily so `plugin.gd` does not preload their compile closure. V4 is a clean break from pre-v4 updater and wire compatibility, not a silent revocation of published addon APIs: any previously shipped `class_name` needs an explicit API decision before removal and may remain as a tiny path/UID-stable shim.
 - **MCP logging**: Plugin prints `MCP | [recv] command(params)` / `MCP | [send] command -> ok` to Godot console. Controlled by the dock's "Log" toggle, persisted via EditorSetting `godot_ai/mcp_logging` (routes to the dispatcher `mcp_logging` var and `McpLogBuffer.enabled` console echo). High-frequency `[event] readiness -> ...` lines record to the ring buffer only (`log(msg, echo=false)`) and never echo to the console (#626).
-- **Tool registration**: each domain exposes one rolled-up tool taking `op="<verb>"` + a `params` dict, alongside high-traffic verbs as named tools, so clients that ignore `defer_loading` stay under their tool-count caps. Only `editor_state`, `scene_get_hierarchy`, `node_get_properties` and `session_activate` omit the deferred-loading hint. When adding a verb, prefer an op on the existing `register_manage_tool(...)` call over a new top-level tool. Rationale and the full checklist: [docs/tool-surface.md](docs/tool-surface.md); op map: `docs/TOOLS.md`.
+- **Tool registration**: each domain exposes one rolled-up tool taking `op="<verb>"` + a `params` dict, alongside high-traffic verbs as named tools, so clients that ignore `defer_loading` stay under their tool-count caps. Only `editor_state`, `scene_get_hierarchy`, `node_get_properties` and `session_activate` omit the deferred-loading hint. When adding a verb, prefer an op on the existing `register_manage_tool(...)` call over a new top-level tool. Rationale and the full checklist: [Adding a tool](docs/CONTRIBUTING.md#adding-a-tool); op map: `docs/TOOLS.md`.
 - **Tool resources alongside tools**: Read-only `godot://...` URIs mirror the most-used reads (`godot://node/{path}/properties`, `godot://script/{path}`, `godot://materials`, …). Resources don't count against tool caps; tool forms are the fallback for clients that don't surface resources, and the only path that supports per-call `session_id` pinning. When a tool has a resource counterpart, its description appends `Resource form: godot://...` so aware clients can route the cheap reads through the URI.
 - **Batch and grouped calls** use different names. In `batch_execute`, set `commands[].command` to a plugin command such as `delete_node`. In `node_manage`, use `op="delete"` and pass the arguments in `params`. Check the mapping in `src/godot_ai/handlers/`.
 - **Session IDs**: format is `<project-slug>@<16hex>` (for example, `godot-ai@7f9c3a10d8e426b1`). The slug is recognizable; the 64-bit cryptographic suffix safely disambiguates same-project editors. Server treats the ID as an opaque key.
@@ -114,7 +114,7 @@ remove only your own smoke artifacts, including generated UIDs.
 ## Dev workflow
 
 - [Setup and development server](docs/CONTRIBUTING.md). Check `script/` for existing helpers before manual repairs.
-- [Server ownership and reload](docs/server-lifecycle.md) and [updates](docs/self-update.md).
+- [Server ownership and reload](docs/plugin-architecture.md#server-lifecycle) and [updates](docs/self-update.md).
 - [Releases](docs/releasing.md). Include the changelog entry in the candidate commit.
 - [Writing Godot tests](docs/testing.md). Run [storm tests](docs/verification.md#storm-tests) on disposable projects after dispatcher, transport, readiness, routing or reload changes.
 
@@ -168,7 +168,7 @@ Do not maintain a full tool inventory in this guide. The active inventory has ca
 Use those sources when you need the current inventory. Keep this guide focused on the rules for changing the tool surface so it does not become another stale hand-maintained list.
 
 Why the surface is shaped this way, how plugin command names differ from MCP tool names,
-and the checklist for adding a tool: [docs/tool-surface.md](docs/tool-surface.md).
+and the checklist for adding a tool: [Adding a tool](docs/CONTRIBUTING.md#adding-a-tool).
 
 ## Python conventions
 

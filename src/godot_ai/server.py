@@ -485,7 +485,7 @@ ACCEPT_FAILED_MESSAGE = "Accept failed on a socket"
 
 ## Consecutive failed polls required before the listener probe requests a
 ## shutdown; one slow poll under load must not kill a healthy server.
-PROBE_FAILURE_THRESHOLD = 3  # threshold rationale: docs/server-lifecycle.md listener probe
+PROBE_FAILURE_THRESHOLD = 3  # See docs/plugin-architecture.md#server-lifecycle
 
 
 def _uvicorn_shutting_down() -> Callable[[], bool]:
