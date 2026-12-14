@@ -6,7 +6,7 @@ never registered, a liveness probe that went unanswered. Telemetry saw them
 all as one code. Each reply now carries ``error.data.sub_code`` from a fixed
 vocabulary. These source checks keep that true: a new reply that sets the
 top-level code without a sub-code, or a sub-code added on one side only,
-fails here. Behavior is covered by test_project/tests in a real editor.
+fails here. Behavior is covered by tests/godot/tests in a real editor.
 """
 
 from __future__ import annotations

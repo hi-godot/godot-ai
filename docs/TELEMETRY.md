@@ -348,4 +348,4 @@ FastMCP wrap installed in `server.py` instruments every subsequent
 2. Mirror it in `src/godot_ai/transport/websocket.py`
    (`_PLUGIN_EVENT_NAMES`).
 3. Document the field shape here.
-4. Add a test in `test_project/tests/test_plugin_telemetry.gd`.
+4. Add a test in `tests/godot/tests/test_plugin_telemetry.gd`.

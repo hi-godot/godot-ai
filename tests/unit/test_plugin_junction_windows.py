@@ -1,4 +1,4 @@
-"""Windows regression tests for the test_project plugin junction policy (#935).
+"""Windows regression tests for the tests/godot plugin junction policy (#935).
 
 ``script/_plugin_junction.ps1`` is the single Windows implementation behind
 ``script/setup-dev.ps1`` and the Windows branch of ``script/verify-worktree``.
@@ -36,14 +36,14 @@ def _make_sandbox(tmp_path: Path) -> Path:
     plugin = root / "plugin" / "addons" / "godot_ai"
     plugin.mkdir(parents=True)
     (plugin / "plugin.gd").write_text(CANONICAL, encoding="utf-8")
-    (root / "test_project" / "addons").mkdir(parents=True)
+    (root / "tests" / "godot" / "addons").mkdir(parents=True)
     shutil.copy2(JUNCTION_SCRIPT, root / "script" / "_plugin_junction.ps1")
     shutil.copy2(VERIFY_SCRIPT, root / "script" / "verify-worktree")
     return root
 
 
 def _link(root: Path) -> Path:
-    return root / "test_project" / "addons" / "godot_ai"
+    return root / "tests" / "godot" / "addons" / "godot_ai"
 
 
 def _target(root: Path) -> Path:
@@ -109,7 +109,7 @@ def _run_verify(root: Path) -> subprocess.CompletedProcess:
 
 
 def _stale_dirs(root: Path) -> list[Path]:
-    return sorted((root / "test_project" / "addons").glob("godot_ai.stale.*"))
+    return sorted((root / "tests" / "godot" / "addons").glob("godot_ai.stale.*"))
 
 
 def _assert_healthy(root: Path) -> None:

@@ -54,7 +54,7 @@ different server the whole time.
 
 Every shell `script/ci-*` runner verifies the editor before its first tool
 mutation. With no explicit pin, exactly one session must be connected and its
-normalized `project_path` must match this checkout's `test_project/`. This also
+normalized `project_path` must match this checkout's `tests/godot/`. This also
 catches a wrong `MCP_SERVER_URL` that happens to lead to one unrelated editor.
 Once selected, the runner pins every subsequent non-session-management tool
 call to that session so a later connection cannot change the target.
@@ -130,7 +130,7 @@ has its own `/tmp`, and `.venv/bin/python3` must point at `/usr/bin/python3`
 so the same environment resolves inside and outside. Then:
 
 - `flatpak run --user --env=GODOT_AI_ALLOW_HEADLESS=1 org.godotengine.Godot
-  --headless --editor --path <checkout>/test_project` starts the backend
+  --headless --editor --path <checkout>/tests/godot` starts the backend
   inside the sandbox; `script/ci-godot-tests` and `python -m godot_ai attach`
   run from outside it and must find the record without
   `GODOT_AI_CAPABILITY_DIR`.
@@ -183,13 +183,13 @@ so the same environment resolves inside and outside. Then:
    GODOT_BIN=/absolute/path/to/Godot pytest -v \
      tests/integration/test_self_update_upgrade_paths.py
    ```
-3. Open `test_project/` in Godot. Skip if one is already running (see above). Both forms occupy the shell, so background them or use a second terminal — you need this one for steps 4–5:
+3. Open `tests/godot/` in Godot. Skip if one is already running (see above). Both forms occupy the shell, so background them or use a second terminal — you need this one for steps 4–5:
    ```bash
    # macOS GUI
-   /Applications/Godot_mono.app/Contents/MacOS/Godot --editor --path test_project/ &
+   /Applications/Godot_mono.app/Contents/MacOS/Godot --editor --path tests/godot/ &
    # headless (CI, containers, no display)
    GODOT_AI_ALLOW_HEADLESS=1 GODOT_AI_DISABLE_TELEMETRY=true \
-     godot --headless --path test_project --editor >/tmp/godot-editor.log 2>&1 &
+     godot --headless --path tests/godot --editor >/tmp/godot-editor.log 2>&1 &
    ```
    The headless form needs `GODOT_AI_ALLOW_HEADLESS=1`: without it the plugin
    logs `MCP | plugin disabled in headless mode`, starts no server, and nothing
@@ -197,7 +197,7 @@ so the same environment resolves inside and outside. Then:
    `GODOT_AI_DISABLE_TELEMETRY=true` keeps a local headless run out of
    production telemetry, as `script/_ci_env.sh` does for the CI runners.
    Note the job's PID; `kill` it when you're done, and check `/tmp/godot-editor.log` if the plugin never connects.
-4. `session_activate` the test_project session if multiple editors are connected
+4. `session_activate` the `godot` (tests/godot) session if multiple editors are connected
 5. `test_run` via MCP — all GDScript tests pass (0 failures). `script/ci-godot-tests` does 3–5 in one command.
 6. **Live smoke test** new/changed features against the real editor:
    - Call each new tool and verify the response makes sense
@@ -206,7 +206,7 @@ so the same environment resolves inside and outside. Then:
    - Check `editor_state` to confirm readiness field is present
 7. If the change touches self-update, the migration bridge, or plugin
    disable/enable, the updater row in step 2 and
-   `test_project/tests/test_update_installer.gd` in step 5 are the required
+   `tests/godot/tests/test_update_installer.gd` in step 5 are the required
    automated coverage ([self-update.md](self-update.md)). Also complete the
    visible-editor checks below for lifecycle and update changes.
 8. Only commit when all of the above are green
@@ -300,7 +300,7 @@ evidence, but does not verify an unpublished candidate.
 
 ## Testing against Godot
 
-1. Open `test_project/` in Godot, enable plugin in Project Settings > Plugins
+1. Open `tests/godot/` in Godot, enable plugin in Project Settings > Plugins
 2. Open a scene (e.g. `main.tscn`)
 3. Plugin starts the server automatically; logs should show `Session connected`
 4. In the dock, use **Configure** for your MCP client, then restart that client
@@ -308,7 +308,7 @@ evidence, but does not verify an unpublished candidate.
    the backend's bare `/mcp` URL directly.
 
 **Worktree gotcha**: each working tree (main checkout or git worktree) has its own
-`test_project/addons/godot_ai` symlink pointing to *that tree's* `plugin/`. If you
-edit a worktree's plugin but Godot is running on the main repo's `test_project/`,
+`tests/godot/addons/godot_ai` symlink pointing to *that tree's* `plugin/`. If you
+edit a worktree's plugin but Godot is running on the main repo's `tests/godot/`,
 your changes won't appear there. Use `script/open-godot-here` to launch Godot on the
-current working tree's `test_project/`.
+current working tree's `tests/godot/`.

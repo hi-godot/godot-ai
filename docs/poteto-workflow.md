@@ -61,7 +61,7 @@ startup, connection, updating, and recovery easier to understand and verify.
   continuity, connection, and recovery scenarios.
 - `tests/integration/test_migration_bridge_failures.py`: activation ordering,
   successive script generations, and failure-path regressions.
-- `test_project/tests/test_update_activation.gd` and `test_dock.gd`: live
+- `tests/godot/tests/test_update_activation.gd` and `test_dock.gd`: live
   activation and dock behavior checks.
 - `script/stormtest.py`: concurrent tool calls and reload churn; see
   [stress testing](STRESS_TESTING.md).

@@ -296,7 +296,7 @@ guidance actionable.
 
 **Starvation regression harness** — `script/ci-slow-suite-smoke`:
 - Fixture suite (`test_mcp_slow_smoke.gd`, ~25 × 2 s busy-wait ≈ 50 s,
-  unique suite name) copied into `test_project/tests/`; removal via shell
+  unique suite name) copied into `tests/godot/tests/`; removal via shell
   `trap` on EXIT.
 - Runs `test_run suite=mcp_slow_smoke` (filter excludes the corpus).
 - Asserts: the JSON-RPC response arrives **with the original request id and
@@ -321,7 +321,7 @@ guidance actionable.
    closes (1013), the run aborts with preserved partials retrievable via
    `results_get` after reconnect.
 
-**GDScript unit** (`test_project/tests/`):
+**GDScript unit** (`tests/godot/tests/`):
 - `_classify_message`: ack / valid command / malformed classification.
 - Service-reject reply shape (code, sub_code, retryable, readiness +
   watermark stamped).

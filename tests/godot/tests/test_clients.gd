@@ -147,7 +147,7 @@ func test_resolve_addons_realpath_non_empty() -> void:
 	## Always returns a usable absolute path for res://addons/godot_ai
 	## (logical path, or junction/symlink target when linked).
 	var path := McpClientConfigurator.resolve_addons_realpath()
-	assert_false(path.is_empty(), "resolve_addons_realpath must not be empty in test_project")
+	assert_false(path.is_empty(), "resolve_addons_realpath must not be empty in tests/godot")
 	assert_true(
 		path.contains("godot_ai"),
 		"resolved path should name the godot_ai addons dir, got: %s" % path
@@ -843,7 +843,7 @@ func test_get_server_command_forced_user_skips_dev_venv() -> void:
 
 
 func test_addons_dir_is_symlink_detects_canonical_layout() -> void:
-	## `test_project/addons/godot_ai` is committed as a symlink
+	## `tests/godot/addons/godot_ai` is committed as a symlink
 	## (git mode 120000) pointing at `plugin/addons/godot_ai`, so the
 	## data-safety check must resolve that layout to `true`. If this
 	## fails, either the symlink didn't survive the checkout (git not
@@ -5998,7 +5998,7 @@ func test_atomic_write_refuses_a_non_absolute_destination() -> void:
 	## so the staging file is created inside the Godot project and left there
 	## when the rename to the mangled destination fails. The empty path is the
 	## live repro: `_write_transaction`'s own failure test passes `""`, and each
-	## run of it used to drop an mkstemp-named file into `test_project/`.
+	## run of it used to drop an mkstemp-named file into `tests/godot/`.
 	var project_root := ProjectSettings.globalize_path("res://")
 	var before := _project_root_entries(project_root)
 

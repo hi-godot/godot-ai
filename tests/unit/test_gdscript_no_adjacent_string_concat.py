@@ -10,7 +10,7 @@ anyone with Python muscle memory, but lands as a parse error in GDScript:
 The CI `--import` log scan in `script/ci-check-gdscript` does catch this — but
 only after a push round-trip, and only if the failed file actually loads. This
 test runs at `pytest` time and walks every `.gd` file under `plugin/` and
-`test_project/tests/`, so the regression is caught locally before the commit.
+`tests/godot/tests/`, so the regression is caught locally before the commit.
 
 The detector is a small purpose-built tokenizer (no third-party dependency):
 it tracks paren/bracket depth and flags any two string literals that appear
@@ -29,7 +29,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCAN_ROOTS = (
     REPO_ROOT / "plugin" / "addons" / "godot_ai",
-    REPO_ROOT / "test_project" / "tests",
+    REPO_ROOT / "tests/godot" / "tests",
 )
 
 

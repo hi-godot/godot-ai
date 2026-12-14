@@ -77,7 +77,7 @@ and tracked scene diffs were restored before the corrected disposable run.
 
 - Timestamp: 2026-05-04 14:34 PDT
 - Phase: manual orphan/foreign lifecycle matrix / scenario 6 non-godot occupant safety.
-- Exact operator action: start `python3 -m http.server 8000` on macOS, then launch `GODOT_AI_MODE=user /Applications/Godot_mono.app/Contents/MacOS/Godot --editor --quit-after 600 --path test_project`.
+- Exact operator action: start `python3 -m http.server 8000` on macOS, then launch `GODOT_AI_MODE=user /Applications/Godot_mono.app/Contents/MacOS/Godot --editor --quit-after 600 --path tests/godot`.
 - Observed result: Python reported `Serving HTTP on :: port 8000`. The plugin still printed `MCP | started server (PID 58665, v2.3.2)` on `127.0.0.1:8000`, connected successfully, and on editor shutdown printed `MCP | stopped server (PID [58666, 58574])`. The temporary `http.server` session then exited; its only request log was a `POST /mcp` returning 501.
 - Expected result: non-godot occupant safety should block adoption/spawn, show a warning without a Restart button, avoid kill logs, and leave the original `http.server` listener alive.
 - Repro notes: macOS/Python bound the default `http.server` to IPv6 `* :8000`, while the Godot AI server later bound IPv4 `127.0.0.1:8000`. Startup port detection did not treat the IPv6 listener as blocking, but shutdown process discovery included both the godot-ai worker and unrelated Python listener.
@@ -91,7 +91,7 @@ and tracked scene diffs were restored before the corrected disposable run.
 
 - Timestamp: 2026-05-04 15:15 PDT
 - Phase: manual orphan/foreign lifecycle matrix / scenario 5 status-name-only occupant safety.
-- Exact operator action: start `PYTHONPATH=/tmp/sim-statusonly python3 -m http_status_only --port 18100 --ws-port 19600 --fake-version 2.1.0`, temporarily set Godot AI ports to 18100/19600, launch `GODOT_AI_MODE=user /Applications/Godot_mono.app/Contents/MacOS/Godot --editor --path test_project`, then click Restart Server.
+- Exact operator action: start `PYTHONPATH=/tmp/sim-statusonly python3 -m http_status_only --port 18100 --ws-port 19600 --fake-version 2.1.0`, temporarily set Godot AI ports to 18100/19600, launch `GODOT_AI_MODE=user /Applications/Godot_mono.app/Contents/MacOS/Godot --editor --path tests/godot`, then click Restart Server.
 - Observed result: initial diagnosis passed: `MCP | proof: status_name` and the dock showed fake server v2.1.0 vs expected v2.3.2. After clicking Restart Server, backend recovery also succeeded: Godot printed `MCP | killed pids [35436] on port 18100`, spawned `godot-ai==2.3.2`, and `/godot-ai/status` returned `{"server_version":"2.3.2","ws_port":19600}`. The dock, however, stayed in `Restarting server...` and did not reconnect within ~30 seconds.
 - Expected result: after the replacement server starts, the connection should unblock, reconnect, verify the v2.3.2 handshake, clear `_server_restart_in_progress`, and turn the dock green.
 - Repro notes: the backend path is good; the stale UI appears to come from `_resume_connection_after_recovery()` requiring lifecycle state READY even though `recover_incompatible_server()` leaves the replacement in SPAWNING until the WebSocket handshake can make it READY.
@@ -141,10 +141,10 @@ and tracked scene diffs were restored before the corrected disposable run.
 - Timestamp: 2026-05-04 13:58 PDT
 - Phase: live MCP scenario / session routing.
 - Exact tool calls: `scene_manage(op="create", path="res://mega_smoke/mega_smoke.tscn")` and follow-up node/material/script operations were initially sent to `test-project@c4af`.
-- Observed result: `test_project/mega_smoke/` was created and Godot autosaved tracked scenes during adjacent smoke scripts. The operator caught the wrong project before the run continued.
+- Observed result: `tests/godot/mega_smoke/` was created and Godot autosaved tracked scenes during adjacent smoke scripts. The operator caught the wrong project before the run continued.
 - Expected result: destructive live smoke should refuse to run unless the active or pinned session path is a disposable project, not the repo `test_project`.
 - Repro notes: `session_manage(op="list")` showed only `test_project` after the initial self-update project was on a different port; the run should have stopped there and launched a disposable project before live mutations.
-- Severity: medium as a process/test gap; no lasting data loss in this run. `test_project/mega_smoke/` was removed and tracked `test_project/main.tscn` / `capture_smoke.tscn` were restored to `HEAD`.
+- Severity: medium as a process/test gap; no lasting data loss in this run. `tests/godot/mega_smoke/` was removed and tracked `tests/godot/main.tscn` / `capture_smoke.tscn` were restored to `HEAD`.
 - Workaround: gate destructive smoke with an explicit project-path assertion and exact `session_id` before any write.
 - Suspected component: MegaSmoke operator checklist / missing preflight guard.
 
@@ -188,7 +188,7 @@ and tracked scene diffs were restored before the corrected disposable run.
 
 Smoking PR #78 (`claude/add-game-logs-capture-gtE27`) against a live editor
 running on `/Users/davidsarno/godot-assetlib-download-test/` — not the
-worktree's own `test_project/`. The installed plugin was 1.0.1; the PR
+worktree's own `tests/godot/`. The installed plugin was 1.0.1; the PR
 code had to be rsync'd over from the worktree.
 
 ### bug — `push_error("msg")` / `push_warning("msg")` lose the user's text — FIXED in PR #78
@@ -343,7 +343,7 @@ Setup observed at 19:40-19:52 PDT:
 - Branch/head: `beta` at `3890bbd`
 - Worktree: clean except untracked `.claude/worktrees/`
 - Sessions:
-  - `test-project@8c0a` -> `/Users/davidsarno/godot-ai/test_project/`
+  - `test-project@8c0a` -> `/Users/davidsarno/godot-ai/tests/godot/`
   - `godot-ai-megasmoke-stress-20260504194400@b96b` ->
     `/private/tmp/godot-ai-megasmoke-stress-20260504194400/`
 - Safety guard used: every destructive/write-capable native tool call was

@@ -654,7 +654,7 @@ func test_resource_loader_reads_still_follow_links() -> void:
 	## Only reads that return file contents refuse links. The plain validator
 	## (used before ResourceLoader loads) is unchanged, as the editor itself
 	## loads linked folders: the dev layout loads the plugin through the
-	## test_project/addons/godot_ai junction.
+	## tests/godot/addons/godot_ai junction.
 	if not _make_dir_link():
 		skip("could not create a symlink or junction on this platform")
 		return

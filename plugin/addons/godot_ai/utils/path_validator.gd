@@ -36,7 +36,7 @@ const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 ## client refuse links too, through `read_error`. Loads that go through
 ## `ResourceLoader` (opening scenes, inspecting resources) still follow links,
 ## as the editor itself does: the dev layout loads the plugin through the
-## `test_project/addons/godot_ai` junction, and shared asset folders linked
+## `tests/godot/addons/godot_ai` junction, and shared asset folders linked
 ## into a project keep working in the editor.
 ##
 ## `user://` is not a sandbox against the project's own settings (#1317). By

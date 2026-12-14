@@ -5,7 +5,7 @@ private ``Packages\\<package>\\LocalCache\\Local\\godot-ai`` folder. The plugin
 may learn only that such a record exists: the file holds the backend's
 secret. These checks keep file reads, link resolution, and record parsing out
 of the lookup, and keep the lookup on the one blocked path that needs it. The
-behaviour itself is covered in ``test_project/tests/test_server_lifecycle.gd``.
+behaviour itself is covered in ``tests/godot/tests/test_server_lifecycle.gd``.
 """
 
 from __future__ import annotations

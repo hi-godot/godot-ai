@@ -656,7 +656,7 @@ def _capture_attempt(
 
 
 def _check_2d_target_after_batch(session_id: str, history: list[str], deadline: float) -> None:
-    project = (ROOT / "test_project").resolve()
+    project = (ROOT / "tests/godot").resolve()
     sessions = _tool_call(session_id, "session_manage", {"op": "list"}, 40, deadline=deadline)
     matching = [
         s for s in sessions.get("sessions", []) if Path(s["project_path"]).resolve() == project
@@ -832,7 +832,7 @@ def _check_editor_capture(
 
 
 def _check_3d_overlay_capture(session_id: str, history: list[str], deadline: float) -> None:
-    project = (ROOT / "test_project").resolve()
+    project = (ROOT / "tests/godot").resolve()
     sessions = _tool_call(session_id, "session_manage", {"op": "list"}, 30, deadline=deadline)
     matching = [
         entry for entry in sessions.get("sessions", [])

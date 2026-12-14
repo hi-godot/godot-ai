@@ -1,4 +1,4 @@
-﻿# Ensure test_project\addons\godot_ai is a directory junction to this
+﻿# Ensure tests\godot\addons\godot_ai is a directory junction to this
 # checkout's plugin\addons\godot_ai - the one Windows implementation shared by
 # script\setup-dev.ps1 (invoked as a script) and script\verify-worktree
 # (invoked from Git Bash).

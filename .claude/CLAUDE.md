@@ -23,7 +23,7 @@ from the relevant `AGENTS.md` section — load it when the task calls for it:
 
 - Claude Code sessions may run in `.claude/worktrees/<name>`. The worktree and
   editor-routing guidance in `AGENTS.md` applies; verify the active worktree and
-  connected Godot `test_project/` before editing or testing plugin code.
+  connected Godot `tests/godot/` before editing or testing plugin code.
 - Skills under `.claude/skills/` must be named exactly `SKILL.md` — discovery is
   case-sensitive, and a lowercase `skill.md` is silently never loaded. Add one
   only when it gives access to guidance this file does not already carry; a

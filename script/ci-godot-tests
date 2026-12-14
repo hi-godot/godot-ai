@@ -133,7 +133,7 @@ if [ -z "$FINAL_SESSIONS" ]; then
   exit 1
 fi
 if ! PIN_SESSION=$(ci_select_godot_session \
-  "$FINAL_SESSIONS" "$REPO_ROOT/test_project" "${GODOT_AI_SESSION_ID:-}"); then
+  "$FINAL_SESSIONS" "$REPO_ROOT/tests/godot" "${GODOT_AI_SESSION_ID:-}"); then
   exit 1
 fi
 
@@ -220,7 +220,7 @@ RESULT=$(curl -fsS "$SERVER_URL" -X POST "${HEADERS[@]}" \
 # "expect 0 suites" and pass anything).
 # Discovery walks subdirectories (#1233) and skips hidden ones, directories
 # holding a .gdignore, and directory links, so count the same way.
-TESTS_DIR="$REPO_ROOT/test_project/tests"
+TESTS_DIR="$REPO_ROOT/tests/godot/tests"
 # Keep path boundaries intact through basename extraction, even with spaces.
 EXPECTED_SUITE_NAMES=$(find "$TESTS_DIR" -mindepth 1 -name '.*' -prune \
   -o -type d -exec sh -c 'test -e "$1/.gdignore"' _ {} \; -prune \

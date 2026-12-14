@@ -70,7 +70,7 @@ the exact-candidate qualification and reviewer-gated promotion in
 
 Contributors run `script/setup-dev`; the plugin prefers the nearby `.venv` and
 captures the worktree `src/` path in its immutable lifecycle plan. The linked
-`test_project/addons/godot_ai` tree is development-only and is rejected as a
+`tests/godot/addons/godot_ai` tree is development-only and is rejected as a
 self-update target.
 
 ### Marketplace transition

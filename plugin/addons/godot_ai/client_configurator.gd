@@ -1916,7 +1916,7 @@ static func _attach_discovery_error(message: String) -> Dictionary:
 ##
 ## Use `user` to test the AssetLib self-update flow from inside a dev
 ## checkout (there's a .venv nearby but `addons/godot_ai` is a plain copy —
-## e.g. after unpacking a release zip into `test_project/`).
+## e.g. after unpacking a release zip into `tests/godot/`).
 ##
 ## Two ways to set it, resolved in priority order:
 ##   1. EditorSettings → `godot_ai/mode_override` — set manually via
@@ -2342,7 +2342,7 @@ static func _find_venv_python() -> String:
 			"godot-ai: GODOT_AI_VENV_PYTHON is set but no file exists at '%s'; ignoring override."
 			% env_py
 		)
-	## 1) Walk up from the open project (classic monorepo / test_project layout).
+	## 1) Walk up from the open project (classic monorepo / tests/godot layout).
 	var from_project := _find_venv_python_in(
 		ProjectSettings.globalize_path("res://").rstrip("/").rstrip("\\")
 	)
