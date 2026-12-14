@@ -1,0 +1,7 @@
+# Shell scripts and git hooks must use LF regardless of platform — CRLF
+# breaks the shebang parser on Unix and breaks `post-checkout` everywhere.
+# Patterns are relative to this directory. The leading slash keeps the rule
+# on the scripts themselves, not on files in other subdirectories.
+/*           text eol=lf
+/githooks/*  text eol=lf
+*.sh         text eol=lf

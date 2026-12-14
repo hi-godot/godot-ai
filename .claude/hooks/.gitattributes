@@ -1,0 +1,2 @@
+# Hook scripts must use LF on every platform; CRLF breaks the shebang.
+*.sh text eol=lf
