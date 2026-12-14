@@ -248,7 +248,7 @@ jobs:
         shell: bash
         run: bash script/verify-worktree
 
-      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6 # v2.4.3
+      - uses: chickensoft-games/setup-godot@669df51f7f4c210f0b1d58fde5dd0a1b0f031c63 # v2.5.0
         with:
           version: ${{ matrix.godot-version }}
           use-dotnet: false
@@ -406,7 +406,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6 # v2.4.3
+      - uses: chickensoft-games/setup-godot@669df51f7f4c210f0b1d58fde5dd0a1b0f031c63 # v2.5.0
         with:
           version: ${{ matrix.godot-version }}
           use-dotnet: false
@@ -444,7 +444,7 @@ jobs:
         shell: bash
         run: bash script/verify-worktree
 
-      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6 # v2.4.3
+      - uses: chickensoft-games/setup-godot@669df51f7f4c210f0b1d58fde5dd0a1b0f031c63 # v2.5.0
         with:
           version: 4.7.0
           use-dotnet: false
@@ -543,7 +543,7 @@ jobs:
         shell: bash
         run: bash script/verify-worktree
 
-      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6 # v2.4.3
+      - uses: chickensoft-games/setup-godot@669df51f7f4c210f0b1d58fde5dd0a1b0f031c63 # v2.5.0
         with:
           version: ${{ matrix.godot-version }}
           use-dotnet: false
