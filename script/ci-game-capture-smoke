@@ -597,11 +597,22 @@ def _editor_pin(session_id: str, deadline: float) -> dict:
     return {"session_id": matching[0]["session_id"]}
 
 
+def _wait_for_scene(session_id: str, pin: dict, deadline: float) -> None:
+    # A cold Windows editor can finish opening after the bridge times out.
+    # Read back state until ready without issuing a second scene_open.
+    state = None
+    while time.monotonic() < deadline:
+        state = _tool_call(session_id, "editor_state", pin, 41, deadline=deadline)
+        remaining = deadline - time.monotonic()
+        if remaining > 0 and state.get("current_scene") == SCENE_PATH:
+            return
+        time.sleep(min(0.5, max(0, remaining)))
+    raise RuntimeError(f"Timed out waiting for {SCENE_PATH} in the pinned editor: {state}")
+
+
 def _check_2d_target_after_batch(session_id: str, history: list[str], deadline: float) -> None:
     pin = _editor_pin(session_id, deadline)
-    state = _tool_call(session_id, "editor_state", pin, 41, deadline=deadline)
-    if state.get("current_scene") != SCENE_PATH:
-        raise RuntimeError(f"Open {SCENE_PATH} in the pinned editor before the framing test")
+    _wait_for_scene(session_id, pin, min(deadline, time.monotonic() + 30))
 
     name = "_FramedBatchMarker"
     target = f"/Root/{name}"
@@ -672,7 +683,9 @@ def _check_game_rendering(session_id: str, history: list[str], deadline: float) 
         response = _tool_call(session_id, "editor_manage", {
             "op": "game_eval", "params": {"code": (
                 'return {"hdr": get_tree().root.use_hdr_2d, '
-                '"width": get_tree().root.size.x, "height": get_tree().root.size.y, '
+                # The fixture uses viewport stretch. The OS window can be smaller.
+                '"width": ProjectSettings.get_setting("display/window/size/viewport_width"), '
+                '"height": ProjectSettings.get_setting("display/window/size/viewport_height"), '
                 '"renderer": RenderingServer.get_current_rendering_method()}'
             )},
         }, 12, timeout=_remaining_timeout(30, deadline), deadline=deadline)

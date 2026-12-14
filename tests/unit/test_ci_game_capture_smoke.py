@@ -376,6 +376,23 @@ def test_post_uses_remaining_socket_allowance_and_rejects_late_body(smoke, monke
     assert observed == [1], "an expired phase must not send an HTTP request"
 
 
+def test_late_scene_activation_only_retries_pinned_reads(smoke, monkeypatch):
+    module, clock, _ = smoke
+    replies = iter([{"error": "timeout"}, {"current_scene": "res://main.tscn"},
+                    {"current_scene": module.SCENE_PATH}])
+
+    def read(session, name, args, *rest, **kwargs):
+        assert name == "editor_state" and args == {"session_id": "pinned"}
+        return next(replies)
+
+    monkeypatch.setattr(module, "_tool_call", read)
+    module._wait_for_scene("sid", {"session_id": "pinned"}, clock.now + 2)
+    assert clock.slept == [0.5, 0.5]
+    monkeypatch.setattr(module, "_tool_call", lambda *a, **k: {"error": "unavailable"})
+    with pytest.raises(RuntimeError, match="Timed out"):
+        module._wait_for_scene("sid", {}, clock.now + 1)
+
+
 def _meta(width, height):
     return {"source": "game", "format": "png", "width": width, "height": height,
             "original_width": 128, "original_height": 72}
@@ -387,6 +404,8 @@ def _meta(width, height):
     (64, (64, 36), _meta(64, 36), None),
     (0, (64, 36), _meta(64, 36), "Wrong screenshot size"),
     (64, (64, 64), _meta(64, 64), "Wrong screenshot size"),
+    (64, (64, 36), {**_meta(64, 36), "original_width": 64, "original_height": 36},
+     "running game's viewport"),
     (64, (64, 64), _meta(64, 36), "disagrees"),
     (64, (64, 36), {}, "metadata"),
     (64, (64, 36), {**_meta(64, 36), "source": "viewport"}, "metadata"),
