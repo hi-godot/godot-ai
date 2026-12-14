@@ -148,3 +148,9 @@ To add your published addon to this directory, submit a PR with its repository
 link, a short description, supported Godot and Godot AI versions, and installation
 instructions in the addon's README. Keep entries focused on available addons;
 proposals can be listed once there is something users can install.
+
+New integrations with paid or third-party cloud services ship as addons, not
+in core. Core tools work on the local editor and project and need no vendor
+account or API key. The one existing exception is
+[vision routing](testing.md#vision-routing), which is off by default and sends
+screenshots to a provider the user selects.
