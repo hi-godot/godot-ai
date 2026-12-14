@@ -19,8 +19,8 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
 
 ### Known issues
 
-- While using temporary ports, change ports in the Godot AI dock. Changes
-  made directly in Editor Settings take effect when you reopen the editor.
+- To change ports, use the Godot AI dock. Temporary ports and saved port
+  overrides from a v3 upgrade can take precedence over Editor Settings.
 - If another update in the same session leaves an older server on the
   temporary ports, you may need to choose **Replace Server…** in the dock.
 
