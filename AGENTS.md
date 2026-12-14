@@ -115,7 +115,7 @@ remove only your own smoke artifacts, including generated UIDs.
 
 - [Setup and development server](docs/CONTRIBUTING.md). Check `script/` for existing helpers before manual repairs.
 - [Server ownership and reload](docs/plugin-architecture.md#server-lifecycle) and [updates](docs/self-update.md).
-- [Releases](docs/releasing.md). Include the changelog entry in the candidate commit.
+- [Releases](docs/releasing.md). Include the [changelog](docs/CHANGELOG.md) entry in the candidate commit.
 - [Writing Godot tests](docs/testing.md). Run [storm tests](docs/verification.md#storm-tests) on disposable projects after dispatcher, transport, readiness, routing or reload changes.
 
 ### Test hygiene checklist — common silent-failure patterns to avoid

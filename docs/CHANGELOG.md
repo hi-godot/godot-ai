@@ -3,7 +3,7 @@
 User-facing changes in Godot AI, newest first. Every GitHub Release links to
 this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
-reading. Release engineering: [docs/releasing.md](docs/releasing.md).
+reading. Release engineering: [docs/releasing.md](releasing.md).
 
 ## 4.6.1 (2026-12-13)
 
@@ -601,7 +601,7 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   and once at server shutdown, and go to a new ingest endpoint. Opting out
   still stops all sends, including anything already batched.
   `GODOT_AI_TELEMETRY_FLUSH_INTERVAL` overrides the interval for self-hosters
-  and smoke tests. See [docs/TELEMETRY.md](docs/TELEMETRY.md).
+  and smoke tests. See [docs/TELEMETRY.md](TELEMETRY.md).
 
 ### Fixed
 
@@ -621,7 +621,7 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   `~/.config/godot-ai` instead of Flatpak's per-app config directory, so AI
   clients outside the sandbox, or in a sandbox of their own, connect without
   `GODOT_AI_CAPABILITY_DIR`. See the
-  [setup guide](docs/steam-capability-directory.md) for editors that share
+  [setup guide](steam-capability-directory.md) for editors that share
   neither.
 - Configure from a Flatpak editor writes the files your AI clients read.
   Flatpak points `XDG_CONFIG_HOME` at Godot's per-app directory, so VS Code,
@@ -639,7 +639,7 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   app's directory, so when it finds no sign of the client outside Flatpak,
   Configure stops and prints the `flatpak override` command that grants
   access, instead of writing a file the client never reads. See
-  [client configuration](docs/client-configuration.md#linux-flatpak-editors-and-flatpak-clients).
+  [client configuration](client-configuration.md#linux-flatpak-editors-and-flatpak-clients).
 - A Flatpak editor that cannot write the file a client reads no longer shows
   that client as configured. With Godot's home access removed (Flatseal, or
   `flatpak override --nofilesystem=host`), the sandbox's home directory is
@@ -651,7 +651,7 @@ reading. Release engineering: [docs/releasing.md](docs/releasing.md).
   are shared too (`--filesystem=xdg-config/godot-ai:create`): without them
   the client could not connect, so Configure stops and names that grant.
   Status under a read-only grant shows what the client really has. See the
-  [setup guide](docs/steam-capability-directory.md#client-configuration-from-a-restricted-flatpak-sandbox).
+  [setup guide](steam-capability-directory.md#client-configuration-from-a-restricted-flatpak-sandbox).
 - An idle editor no longer redraws every frame while the dock is open. The
   Setup section's server row re-applied its colour on every refresh, which
   Godot treats as a theme change, so an idle editor with Developer mode on
@@ -721,7 +721,7 @@ POSIX termination.
 - Steam namespace ownership errors identify the untrusted owner and explain
   how to configure a verified private shared credential directory in both
   the Godot and outside client environments. Ownership and permission checks
-  remain enforced. See the [setup guide](docs/steam-capability-directory.md).
+  remain enforced. See the [setup guide](steam-capability-directory.md).
 
 ### Known limitations
 
@@ -1101,7 +1101,7 @@ Fixes the in-editor updater's download. Nothing else changed.
 - **From 4.0.0 or 4.0.1:** those versions cannot download this fix with their
   own Update button. Follow the one-time recovery in
   [#999](https://github.com/hi-godot/godot-ai/issues/999) (also documented in
-  [docs/releasing.md](docs/releasing.md#recovering-the-400--401-http-302-download-failure)).
+  [docs/releasing.md](releasing.md#recovering-the-400--401-http-302-download-failure)).
   Afterwards the Update button works again.
 
 ## 4.0.1 (2026-09-07)
@@ -1135,7 +1135,7 @@ from 4.0.0 through the dock.
 
 Godot AI 4 is a breaking release built around one signed add-on tree, one
 authenticated transport, and an updater that replaces the whole tree or
-nothing. Migration guide: [docs/v4-migration.md](docs/v4-migration.md).
+nothing. Migration guide: [docs/v4-migration.md](v4-migration.md).
 [Compare v3.2.4...v4.0.0](https://github.com/hi-godot/godot-ai/compare/v3.2.4...v4.0.0)
 (3.2.5 was cut from the `release/v3` branch, so the comparison starts at the
 last shared tag).
@@ -1192,7 +1192,7 @@ last shared tag).
   `addons/.godot_ai_update/pending.json` as `success`, `rolled_back`, or
   `repair_required`; nothing needs deleting by hand to make progress
   ([#968](https://github.com/hi-godot/godot-ai/pull/968);
-  [docs/self-update.md](docs/self-update.md)).
+  [docs/self-update.md](self-update.md)).
 - An update refuses before touching anything when another editor is using the
   same add-on, and it never overlays files into the live tree.
 - After an update, the plugin replaces a leftover server of the version it
@@ -1254,7 +1254,7 @@ last shared tag).
   float arguments ([#969](https://github.com/hi-godot/godot-ai/pull/969) by
   @robbe1912; closes [#964](https://github.com/hi-godot/godot-ai/issues/964)).
 - The tool surface is 46 tools: 19 named tools plus 27 `<domain>_manage`
-  rollups ([docs/TOOLS.md](docs/TOOLS.md)).
+  rollups ([docs/TOOLS.md](TOOLS.md)).
 
 ### Clients
 
@@ -1303,7 +1303,7 @@ last shared tag).
   [#1001](https://github.com/hi-godot/godot-ai/pull/1001); ships in the next
   release.
 - The limits accepted for 4.0.0 after independent review are recorded in
-  [docs/self-update.md](docs/self-update.md#known-limits).
+  [docs/self-update.md](self-update.md#known-limits).
 
 ## Earlier releases
 

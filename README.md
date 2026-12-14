@@ -180,7 +180,7 @@ use a short hash in place of the project folder name. [Opt out](docs/TELEMETRY.m
   [Write and run tests for your game](docs/testing.md) ·
   [Community addons and custom tools](docs/CONTRIBUTING.md#community-addons)
 - [Linux troubleshooting](docs/steam-capability-directory.md) (Bazzite, Steam, Flatpak) ·
-  [Changelog](CHANGELOG.md)
+  [Changelog](docs/CHANGELOG.md)
 - [Contributing](docs/CONTRIBUTING.md) ·
   [Discord](https://discord.gg/FDZ5fr2QkP) for questions and showcases ·
   [GitHub Issues](https://github.com/hi-godot/godot-ai/issues) for bugs

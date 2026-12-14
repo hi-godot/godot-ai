@@ -1470,6 +1470,38 @@ func test_screenshot_view_target_all_invalid_comma() -> void:
 	assert_is_error(result)
 
 
+func _assert_headless_capture_error(result: Dictionary, source: String) -> void:
+	assert_eq(DisplayServer.get_name(), "headless", "Expected a rendered %s image: %s" % [source, result])
+	assert_is_error(result, ErrorCodes.EDITOR_NOT_READY)
+	var data: Dictionary = result.get("error", {}).get("data", {})
+	assert_eq(data.get("sub_code"), ErrorCodes.SUB_EDITOR_VIEWPORT_EMPTY)
+	assert_eq(data.get("source"), source)
+	assert_eq(data.get("retryable"), false)
+
+
+class _ReadbackErrors extends Logger:
+	var errors: Array[String] = []
+
+	func _log_error(
+		function: String, _file: String, _line: int, code: String, rationale: String,
+		_editor_notify: bool, error_type: int, _script_backtraces: Array,
+	) -> void:
+		if error_type == Logger.ERROR_TYPE_ERROR:
+			errors.append("%s: %s %s" % [function, code, rationale])
+
+
+func test_screenshot_headless_readback_returns_an_error_without_engine_errors() -> void:
+	if DisplayServer.get_name() != "headless":
+		skip("Requires the headless renderer")
+		return
+	var logger := _ReadbackErrors.new()
+	OS.add_logger(logger)
+	var result := _handler.take_screenshot({"source": "viewport_2d"})
+	OS.remove_logger(logger)
+	_assert_headless_capture_error(result, "viewport_2d")
+	assert_eq(logger.errors, [], "Headless readback logged engine errors: %s" % [logger.errors])
+
+
 func test_screenshot_view_target_duplicates() -> void:
 	## Duplicate paths should be deduplicated — only one target resolved.
 	## We can't easily assert view_target_count without a real Node3D in the
@@ -1493,7 +1525,7 @@ func test_screenshot_view_target_duplicates() -> void:
 	if result.has("data"):
 		assert_eq(result.data.view_target_count, 1, "Duplicate paths should resolve to 1 target")
 	else:
-		skip("Viewport not available in headless mode")
+		_assert_headless_capture_error(result, "viewport")
 
 
 func test_screenshot_view_target_single_path_unchanged() -> void:
@@ -1516,7 +1548,7 @@ func test_screenshot_view_target_single_path_unchanged() -> void:
 		assert_has_key(result.data, "view_target_count")
 		assert_eq(result.data.view_target_count, 1)
 	else:
-		skip("Viewport not available in headless mode")
+		_assert_headless_capture_error(result, "viewport")
 
 
 func test_screenshot_viewport_returns_image() -> void:
@@ -1532,7 +1564,7 @@ func test_screenshot_viewport_returns_image() -> void:
 		assert_gt(result.data.width, 0, "Width should be positive")
 		assert_gt(result.data.height, 0, "Height should be positive")
 	else:
-		skip("Viewport not available in headless mode")
+		_assert_headless_capture_error(result, "viewport")
 
 
 func test_screenshot_with_max_resolution() -> void:
@@ -1541,7 +1573,7 @@ func test_screenshot_with_max_resolution() -> void:
 		assert_true(result.data.width <= 64, "Width should be <= max_resolution")
 		assert_true(result.data.height <= 64, "Height should be <= max_resolution")
 	else:
-		skip("Viewport not available in headless mode")
+		_assert_headless_capture_error(result, "viewport")
 
 
 func test_screenshot_coverage_without_view_target() -> void:
@@ -1551,7 +1583,7 @@ func test_screenshot_coverage_without_view_target() -> void:
 		assert_true(not result.data.has("images"), "Should not have images array without view_target")
 		assert_has_key(result.data, "image_base64")
 	else:
-		skip("Viewport not available in headless mode")
+		_assert_headless_capture_error(result, "viewport")
 
 
 func test_screenshot_coverage_with_view_target() -> void:
@@ -1592,7 +1624,7 @@ func test_screenshot_coverage_with_view_target() -> void:
 		assert_has_key(result.data, "aabb_size")
 		assert_has_key(result.data, "aabb_longest_ground_axis")
 	else:
-		skip("Viewport not available in headless mode")
+		_assert_headless_capture_error(result, "viewport")
 
 
 class CoverageRestoreStub extends EditorHandler:
@@ -1648,7 +1680,7 @@ func test_screenshot_view_target_has_aabb_metadata() -> void:
 		assert_has_key(result.data, "aabb_size")
 		assert_has_key(result.data, "aabb_longest_ground_axis")
 	else:
-		skip("Viewport not available in headless mode")
+		_assert_headless_capture_error(result, "viewport")
 
 
 func test_screenshot_custom_angles() -> void:
@@ -1673,7 +1705,7 @@ func test_screenshot_custom_angles() -> void:
 		assert_eq(result.data.azimuth, 90.0, "Azimuth should match requested")
 		assert_has_key(result.data, "image_base64")
 	else:
-		skip("Viewport not available in headless mode")
+		_assert_headless_capture_error(result, "viewport")
 
 
 func test_screenshot_custom_fov() -> void:
@@ -1696,7 +1728,7 @@ func test_screenshot_custom_fov() -> void:
 		assert_eq(result.data.fov, 30.0, "FOV should match requested")
 		assert_has_key(result.data, "image_base64")
 	else:
-		skip("Viewport not available in headless mode")
+		_assert_headless_capture_error(result, "viewport")
 
 
 # ----- get_performance_monitors -----
@@ -2017,7 +2049,7 @@ func test_screenshot_cinematic_returns_image() -> void:
 		return
 	var result := _handler.take_screenshot({"source": "cinematic"})
 	if not result.has("data"):
-		skip("Cinematic render not available in headless mode")
+		_assert_headless_capture_error(result, "cinematic")
 		return
 	assert_eq(result.data.source, "cinematic")
 	assert_eq(result.data.format, "png")
@@ -2052,7 +2084,7 @@ func test_screenshot_cinematic_prefers_current_camera() -> void:
 	if prior_current != null:
 		prior_current.current = true
 	if not result.has("data"):
-		skip("Cinematic render not available in headless mode")
+		_assert_headless_capture_error(result, "cinematic")
 		return
 	var expected := McpScenePath.from_node(chosen, scene_root)
 	assert_eq(result.data.camera_path, expected)
@@ -2068,7 +2100,7 @@ func test_screenshot_cinematic_respects_max_resolution() -> void:
 		return
 	var result := _handler.take_screenshot({"source": "cinematic", "max_resolution": 64})
 	if not result.has("data"):
-		skip("Cinematic render not available in headless mode")
+		_assert_headless_capture_error(result, "cinematic")
 		return
 	assert_true(result.data.width <= 64, "Width should be <= max_resolution")
 	assert_true(result.data.height <= 64, "Height should be <= max_resolution")

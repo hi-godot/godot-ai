@@ -122,7 +122,7 @@ def test_release_notes_pin_the_guides_at_the_source_and_append_generated_notes(m
     blob = f"https://github.com/{support.REPOSITORY}/blob/abc123"
     assert body.splitlines() == [
         f"See the version-pinned migration guide: {blob}/docs/v4-migration.md",
-        f"Changelog: {blob}/CHANGELOG.md",
+        f"Changelog: {blob}/docs/CHANGELOG.md",
         "",
         "## What's Changed",
         "* fix: x by @y in https://github.com/hi-godot/godot-ai/pull/1",
@@ -140,7 +140,7 @@ def test_release_notes_fall_back_to_the_links_when_generation_fails(monkeypatch,
     blob = f"https://github.com/{support.REPOSITORY}/blob/abc123"
     assert body == (
         f"See the version-pinned migration guide: {blob}/docs/v4-migration.md\n"
-        f"Changelog: {blob}/CHANGELOG.md\n"
+        f"Changelog: {blob}/docs/CHANGELOG.md\n"
     )
     assert "did not generate notes" in capsys.readouterr().err
 
@@ -194,7 +194,7 @@ def test_publish_github_creates_the_draft_with_the_composed_notes(monkeypatch, t
     assert "draft=true" in create_values and "name=Godot AI 4.0.3" in create_values
     assert create_values[-1] == (
         f"body=See the version-pinned migration guide: {blob}/docs/v4-migration.md\n"
-        f"Changelog: {blob}/CHANGELOG.md\n"
+        f"Changelog: {blob}/docs/CHANGELOG.md\n"
         "\n"
         "## What's Changed\n* one\n"
     )
