@@ -1139,14 +1139,85 @@ func test_mutation_large_text_owner_uid_and_name_is_a_uid_match() -> void:
 	_mutation_drop_owner(owner)
 
 
-## An oversized target is scanned as an owner too. Its own UID or name is not
-## another file's reference, so telemetry must be able to tell them apart.
+func _mutation_large_scene(path: String) -> int:
+	var uid := ResourceUID.create_id()
+	_mutation_write(path, "[gd_scene format=3 uid=\"%s\"]\n\n[node name=\"Root\" type=\"Node\"]\nmetadata/pad = \"%s\"\n" % [ResourceUID.id_to_text(uid), "x".repeat(300000)])
+	EditorInterface.get_resource_filesystem().update_file(path)
+	assert_eq(ResourceUID.get_id_path(uid), path, "fixture scene must own its UID")
+	return uid
+
+
+func _mutation_drop_scene(path: String) -> void:
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+	EditorInterface.get_resource_filesystem().update_file(path)
+	_mutation_cleanup()
+
+
+## #1359: an oversized scene's own header made it look like a reference to
+## itself, so it could never be removed.
+func test_mutation_large_scene_can_be_removed() -> void:
+	_mutation_cleanup()
+	var target := MUTATION_ROOT + "_large_scene.tscn"
+	_mutation_large_scene(target)
+	await _mutation_settle()
+	var result: Dictionary = await Mutation.new().run({"path": target, "permanent": true}, "remove")
+	assert_has_key(result, "data", str(result))
+	assert_false(FileAccess.file_exists(target))
+	_mutation_drop_scene(target)
+
+
+func test_mutation_large_script_naming_itself_can_be_removed() -> void:
+	_mutation_cleanup()
+	var target := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_large_owner(target, "@tool\nextends RefCounted\n", 0, "# \"%s\" \u0130\n" % target)
+	await _mutation_settle()
+	var result: Dictionary = await Mutation.new().run({"path": target, "permanent": true}, "remove")
+	assert_has_key(result, "data", str(result))
+	assert_false(FileAccess.file_exists(target))
+	_mutation_drop_owner(target)
+
+
+func test_mutation_referenced_large_scene_is_still_refused() -> void:
+	_mutation_cleanup()
+	var target := MUTATION_ROOT + "_large_scene.tscn"
+	var owner := MUTATION_ROOT + "_owner.gd"
+	var uid := _mutation_large_scene(target)
+	_mutation_write(owner, "extends RefCounted\nconst Target = \"%s\"\n" % ResourceUID.id_to_text(uid))
+	EditorInterface.get_resource_filesystem().update_file(owner)
+	await _mutation_settle()
+	var result: Dictionary = await Mutation.new().run({"path": target, "permanent": true}, "remove")
+	assert_true(result.has("error"), str(result))
+	if result.has("error"):
+		assert_eq(result.error.data.sub_code, "MUTATION_STILL_REFERENCED")
+		assert_eq(result.error.data.referenced_by[0].path, owner)
+	assert_true(FileAccess.file_exists(target))
+	_mutation_drop_scene(target)
+
+
+func test_mutation_large_scene_can_be_moved_and_keeps_its_uid() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + "_large_scene.tscn"
+	var destination := MUTATION_ROOT + "_large_scene_moved.tscn"
+	var uid := _mutation_large_scene(source)
+	await _mutation_settle()
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_has_key(result, "data", str(result))
+	assert_false(FileAccess.file_exists(source))
+	assert_true(FileAccess.file_exists(destination))
+	assert_eq(ResourceUID.get_id_path(uid), destination)
+	_mutation_drop_scene(source)
+	_mutation_drop_scene(destination)
+
+
+## A move cannot rewrite the path an oversized file holds to itself, so that is
+## still refused. Telemetry must tell it apart from another file's reference.
 func test_mutation_large_text_target_reports_a_self_match() -> void:
 	_mutation_cleanup()
 	var target := MUTATION_ROOT + "_large_text_owner.gd"
 	_mutation_large_owner(target, "@tool\nextends RefCounted\n", 0, "# %s\n" % target)
 	await _mutation_settle()
-	var result: Dictionary = await Mutation.new().run({"path": target, "permanent": true}, "remove")
+	var result: Dictionary = await Mutation.new().run({"path": target, "new_path": MUTATION_ROOT + "_moved.gd"}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
 	assert_eq(result.error.data.detail, "self_match")
