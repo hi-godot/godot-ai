@@ -28,6 +28,7 @@ const DEFAULT_FUNCTIONS := 128
 ## Reply bounds: the server refuses messages over its outbound size limit.
 const MAX_TOP_N := 200
 const MAX_AREAS := 200
+const MAX_CUSTOM_MONITORS := 200
 const DEFAULT_PER_FRAME_LIMIT := 500
 const MAX_PER_FRAME_LIMIT := 2000
 ## A capture whose median frame sits within this band of the vsync interval is
@@ -37,6 +38,14 @@ const CAP_BAND_HIGH := 1.1
 ## Set on the game's ScriptEditorDebugger node while a capture of this plugin
 ## has the game's profilers on. The node outlives a plugin reload.
 const PROFILERS_ON_META := &"_godot_ai_profilers_on"
+## The game answers a toggle within a frame or two. A reply that has not come
+## after this long was dropped (the game's outgoing queue was full), and the
+## stream's frames are recorded anyway rather than never.
+const START_MARKER_TIMEOUT_MSEC := 2000
+## The game-side profilers a capture switches on; monitors need no toggle.
+const NATIVE_STREAMS := {"scripts": "servers", "visual": "visual"}
+## Upper bound for counts with no natural limit, such as a page offset.
+const MAX_COUNT := 2147483647
 
 
 ## One column of numbers with running sums, so stats over the whole column or
@@ -270,12 +279,23 @@ var _started_msec := 0
 var _stopped_msec := 0
 var _game_exited := false
 var _dropped_frames := 0
-## Start switches each profiler off, then on. Until the game's answer to the
-## "off" arrives, frames still in flight from before the start are dropped:
-## the scripts stream ends with "servers:profile_total", and the visual
-## profiler sends "visual:hardware_info" on off and on alike.
-var _await_servers_total := false
-var _await_visual_info := 0
+## Start switches each profiler off, then on, and the game answers every
+## toggle in order: "servers:profile_total" for the script profiler's "off",
+## "visual:hardware_info" for each visual toggle. These count the answers the
+## game still owes; until they arrive, frames on that stream were sent before
+## the start and are dropped. A restart on the same game while answers are
+## still owed adds to the count, so an earlier start's answers cannot open
+## the gate for a later one.
+var _owed_totals := 0
+var _owed_infos := 0
+var _owed_since_msec := 0
+## Streams whose answer never came (START_MARKER_TIMEOUT_MSEC): recorded
+## anyway, so a few frames from before the start may be included.
+var _start_marker_lost: Array[String] = []
+## The newest render frame number from before this start. After a restart
+## the game can re-send the old capture's last cached render profile (a tick
+## that drew nothing new), and anything at or below this is that.
+var _render_floor := -1.0
 ## Something else (the editor's Profiler panel) switched the game's script
 ## profiler off mid-capture: an unrequested "servers:profile_total" arrived.
 var _scripts_interrupted := false
@@ -306,10 +326,9 @@ func profiler_start(params: Dictionary) -> Dictionary:
 	if profilers.is_empty():
 		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
 			"profilers must name at least one of %s" % [VALID_PROFILERS])
-	var max_functions := int(params.get("max_functions", DEFAULT_FUNCTIONS))
-	if max_functions < MIN_FUNCTIONS or max_functions > MAX_FUNCTIONS:
-		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
-			"max_functions must be %d..%d (got %d)" % [MIN_FUNCTIONS, MAX_FUNCTIONS, max_functions])
+	var max_functions: Variant = _int_param(params, "max_functions", DEFAULT_FUNCTIONS, MIN_FUNCTIONS, MAX_FUNCTIONS)
+	if max_functions is Dictionary:
+		return max_functions
 	var include_native := bool(params.get("include_native", false))
 
 	## Gate on an attached debugger session, not EditorInterface.is_playing_scene():
@@ -324,12 +343,30 @@ func profiler_start(params: Dictionary) -> Dictionary:
 		return _paused_error()
 
 	var restarted := _capturing
-	## The new start switches each profiler off and on, so only a capture on
-	## another session needs switching off here.
-	if _capturing and target.session != _session:
+	var same_game: bool = _capturing and target.session == _session
+	var owed := [_owed_totals, _owed_infos]
+	var render_floor := _render_floor
+	if not _capture.render_frame.is_empty():
+		render_floor = maxf(render_floor, _capture.render_frame[_capture.render_frame.size() - 1])
+	if _capturing and not same_game:
 		_toggle(false)
+	elif same_game:
+		## The new start switches its own profilers off and on; ones the new
+		## selection leaves out are switched off here, or nothing would.
+		for stream in NATIVE_STREAMS:
+			if stream in _profilers and stream not in profilers:
+				_session.toggle_profiler(NATIVE_STREAMS[stream], false, [])
 	_disconnect()
 	_reset()
+	## Answers still owed for the profilers this start keeps, and the old
+	## render frames, carry over; a capture before on another game, or one
+	## that has stopped, owes nothing that could reach this one.
+	if same_game:
+		if "scripts" in profilers:
+			_owed_totals = owed[0]
+		if "visual" in profilers:
+			_owed_infos = owed[1]
+		_render_floor = render_floor
 	_session = target.session
 	_debugger = target.debugger
 	_debugger.connect("debug_data", _on_debug_data)
@@ -366,25 +403,27 @@ func profiler_status(_params: Dictionary) -> Dictionary:
 
 
 func profiler_get(params: Dictionary) -> Dictionary:
-	var top_n := int(params.get("top_n", 20))
+	var ints := {}
+	for spec in [
+		["top_n", 20, 1, MAX_TOP_N],
+		["last_frames", 0, 0, MAX_COUNT],
+		["per_frame_offset", 0, 0, MAX_COUNT],
+		["per_frame_limit", DEFAULT_PER_FRAME_LIMIT, 1, MAX_PER_FRAME_LIMIT],
+		["custom_monitors_offset", 0, 0, MAX_COUNT],
+	]:
+		var value: Variant = _int_param(params, spec[0], spec[1], spec[2], spec[3])
+		if value is Dictionary:
+			return value
+		ints[spec[0]] = value
+	var top_n: int = ints.top_n
+	var last_frames: int = ints.last_frames
+	var page_offset: int = ints.per_frame_offset
+	var page_limit: int = ints.per_frame_limit
 	var sort_by := str(params.get("sort_by", "self"))
-	var last_frames := int(params.get("last_frames", 0))
 	var per_frame := bool(params.get("per_frame", false))
-	var page_offset := int(params.get("per_frame_offset", 0))
-	var page_limit := int(params.get("per_frame_limit", DEFAULT_PER_FRAME_LIMIT))
-	if top_n < 1 or top_n > MAX_TOP_N:
-		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
-			"top_n must be 1..%d (got %d)" % [MAX_TOP_N, top_n])
 	if sort_by not in VALID_SORT_KEYS:
 		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
 			"Invalid sort_by '%s' — use one of %s" % [sort_by, VALID_SORT_KEYS])
-	if last_frames < 0:
-		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "last_frames must be >= 0")
-	if page_offset < 0:
-		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "per_frame_offset must be >= 0")
-	if page_limit < 1 or page_limit > MAX_PER_FRAME_LIMIT:
-		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
-			"per_frame_limit must be 1..%d (got %d)" % [MAX_PER_FRAME_LIMIT, page_limit])
 	_check_session()
 	var data := _status_data()
 	data["frame_times"] = summarize_timing(_capture, last_frames)
@@ -396,9 +435,10 @@ func profiler_get(params: Dictionary) -> Dictionary:
 	data["functions"] = summarize_functions(_capture, top_n, sort_by)
 	data["servers"] = summarize_servers(_capture.servers, _capture.script_frames())
 	data["visual"] = summarize_visual(_capture, last_frames)
-	var monitors := summarize_monitors(_capture, _custom_monitor_names)
+	var monitors := summarize_monitors(_capture, _custom_monitor_names, ints.custom_monitors_offset)
 	data["monitors"] = monitors.builtin
 	data["custom_monitors"] = monitors.custom
+	data["custom_monitors_page"] = monitors.custom_page
 	data["hardware"] = _hardware
 	if per_frame:
 		var page := per_frame_page(_capture, last_frames, page_offset, page_limit)
@@ -425,17 +465,25 @@ func on_teardown() -> void:
 func _on_debug_data(msg: String, data: Array) -> void:
 	if not _capturing:
 		return
-	## Before the game's answer to start's "off": everything on the stream was
-	## sent before the start, under the old capture's signature ids.
-	if _await_servers_total and msg.begins_with("servers:"):
+	## Before the game's answers to start's toggles: everything on the stream
+	## was sent before the start, under the old capture's signature ids.
+	if _owed_totals > 0 and msg.begins_with("servers:"):
 		if msg == "servers:profile_total":
-			_await_servers_total = false
-		return
-	if _await_visual_info > 0 and msg.begins_with("visual:"):
+			_owed_totals -= 1
+			return
+		if not _start_marker_timed_out("scripts"):
+			return
+		_owed_totals = 0
+	if _owed_infos > 0 and msg.begins_with("visual:"):
 		if msg == "visual:hardware_info":
-			_await_visual_info -= 1
+			_owed_infos -= 1
 			_set_hardware(data)
-		return
+			return
+		if not _start_marker_timed_out("visual"):
+			if msg == "visual:profile_frame" and data.size() > 0:
+				_render_floor = maxf(_render_floor, float(data[0]))
+			return
+		_owed_infos = 0
 	match msg:
 		"servers:function_signature":
 			if data.size() == 2:
@@ -458,8 +506,9 @@ func _on_debug_data(msg: String, data: Array) -> void:
 		"visual:profile_frame":
 			if "visual" in _profilers:
 				var v := decode_visual_frame(data)
-				if not v.is_empty():
+				if not v.is_empty() and float(v.frame) > _render_floor:
 					_capture.add_visual_frame(v)
+					_render_floor = maxf(_render_floor, float(v.frame))
 		"visual:hardware_info":
 			_set_hardware(data)
 		"performance:profile_names", "mcp:monitor_names_response":
@@ -477,6 +526,16 @@ func _on_debug_data(msg: String, data: Array) -> void:
 		_finish()
 
 
+## A stream still waiting for its start answer: past the timeout, the answer
+## was lost, so the stream records from here on and says so.
+func _start_marker_timed_out(stream: String) -> bool:
+	if Time.get_ticks_msec() - _owed_since_msec < START_MARKER_TIMEOUT_MSEC:
+		return false
+	if stream not in _start_marker_lost:
+		_start_marker_lost.append(stream)
+	return true
+
+
 func _set_hardware(data: Array) -> void:
 	if data.size() == 2:
 		_hardware = {"cpu": str(data[0]), "gpu": str(data[1])}
@@ -489,19 +548,20 @@ func _set_hardware(data: Array) -> void:
 ## the game answers every "off" (Godot's ServersProfiler and VisualProfiler
 ## toggles), which marks where the old stream ends; see _on_debug_data.
 func _toggle(enable: bool, servers_opts: Array = []) -> void:
-	_mark_profilers_on(_debugger, enable)
+	_mark_profilers_on(_debugger, enable, _profilers)
 	if _session == null or not is_instance_valid(_session) or not _session.is_active():
 		return
+	_owed_since_msec = Time.get_ticks_msec()
 	if "scripts" in _profilers:
 		_session.toggle_profiler("servers", false, [])
 		if enable:
+			_owed_totals += 1
 			_session.toggle_profiler("servers", true, servers_opts)
-			_await_servers_total = true
 	if "visual" in _profilers:
 		_session.toggle_profiler("visual", false)
 		if enable:
+			_owed_infos += 2
 			_session.toggle_profiler("visual", true)
-			_await_visual_info = 2
 
 
 ## The engine announces custom monitor names only when the set changes, usually
@@ -525,21 +585,31 @@ func _stop_untracked_profilers() -> bool:
 	var debugger: Object = target.debugger
 	if debugger == null or not debugger.has_meta(PROFILERS_ON_META):
 		return false
+	## The streams that capture switched on (an older plugin stored `true`).
+	var streams: Variant = debugger.get_meta(PROFILERS_ON_META)
+	if not streams is Array:
+		streams = NATIVE_STREAMS.keys()
 	_mark_profilers_on(debugger, false)
 	var session: Object = target.session
 	if session == null or not session.is_active():
 		return false
-	session.toggle_profiler("servers", false, [])
-	session.toggle_profiler("visual", false)
+	for stream in streams:
+		if NATIVE_STREAMS.has(stream):
+			session.toggle_profiler(NATIVE_STREAMS[stream], false, [])
 	return true
 
 
-## Marks the game's debugger node while a capture of ours has its profilers on.
-static func _mark_profilers_on(debugger: Object, on: bool) -> void:
+## Marks the game's debugger node with the game-side profilers a capture of
+## ours switched on; a monitors-only capture switches none on and leaves none.
+static func _mark_profilers_on(debugger: Object, on: bool, profilers: Array = []) -> void:
 	if debugger == null or not is_instance_valid(debugger):
 		return
-	if on:
-		debugger.set_meta(PROFILERS_ON_META, true)
+	var streams := []
+	for p in profilers:
+		if NATIVE_STREAMS.has(p):
+			streams.append(p)
+	if on and not streams.is_empty():
+		debugger.set_meta(PROFILERS_ON_META, streams)
 	elif debugger.has_meta(PROFILERS_ON_META):
 		debugger.remove_meta(PROFILERS_ON_META)
 
@@ -568,8 +638,10 @@ func _reset() -> void:
 	_game_exited = false
 	_dropped_frames = 0
 	_stopped_msec = 0
-	_await_servers_total = false
-	_await_visual_info = 0
+	_owed_totals = 0
+	_owed_infos = 0
+	_start_marker_lost = []
+	_render_floor = -1.0
 	_scripts_interrupted = false
 
 
@@ -602,6 +674,7 @@ func _status_data() -> Dictionary:
 		"truncated": _capture.truncated,
 		"game_exited": _game_exited,
 		"scripts_interrupted": _scripts_interrupted,
+		"start_marker_lost": _start_marker_lost,
 	}
 	## A capture that is running while the game sits at a break records
 	## nothing until it resumes; say so instead of returning flat counts.
@@ -609,6 +682,20 @@ func _status_data() -> Dictionary:
 		var paused: Dictionary = _paused_error().error
 		out["game_paused"] = {"sub_code": paused.data.sub_code, "message": paused.message}
 	return out
+
+
+## batch_execute hands params to the plugin without the server's checks, so
+## each count is checked here: a whole number (JSON can send 500.0) in range.
+static func _int_param(params: Dictionary, key: String, default: int, low: int, high: int) -> Variant:
+	var value: Variant = params.get(key, default)
+	if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
+		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "%s must be a whole number (got %s)" % [key, value])
+	if typeof(value) == TYPE_FLOAT and (not is_finite(value) or value != floor(value)):
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "%s must be a whole number (got %s)" % [key, value])
+	if value < low or value > high:
+		var limit := "%d..%d" % [low, high] if high < MAX_COUNT else ">= %d" % low
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "%s must be %s (got %s)" % [key, limit, value])
+	return int(value)
 
 
 static func _is_breaked(session: Object) -> bool:
@@ -927,7 +1014,10 @@ static func summarize_visual(capture: Capture, last_frames: int = 0) -> Dictiona
 ## dropped. Returns {"builtin": {name: stats}, "custom": {id: stats}}: custom
 ## monitor IDs are kept apart from the built-in names, as the editor's own
 ## Monitors panel does, since a game may register a custom ID such as "time_fps".
-static func summarize_monitors(capture: Capture, latest_custom_names: Array = []) -> Dictionary:
+## Custom monitors come back in name order, MAX_CUSTOM_MONITORS at a time from
+## `custom_offset`: a game that keeps adding monitor IDs could otherwise grow
+## the reply past the editor's outbound limit.
+static func summarize_monitors(capture: Capture, latest_custom_names: Array = [], custom_offset: int = 0) -> Dictionary:
 	var builtin_names := monitor_names()
 	var out := {"builtin": {}, "custom": {}}
 	for index in capture.monitor_series:
@@ -954,10 +1044,19 @@ static func summarize_monitors(capture: Capture, latest_custom_names: Array = []
 			if not custom.has(names[i]):
 				custom[names[i]] = []
 			custom[names[i]].append(values[i])
-	for name in custom:
+	var names_sorted := custom.keys()
+	names_sorted.sort()
+	var page := names_sorted.slice(custom_offset, custom_offset + MAX_CUSTOM_MONITORS)
+	for name in page:
 		var s := stats(custom[name])
 		s["last"] = custom[name][-1]
 		out.custom[name] = s
+	var next := custom_offset + page.size()
+	out["custom_page"] = {
+		"offset": custom_offset,
+		"total": names_sorted.size(),
+		"next_offset": next if next < names_sorted.size() else null,
+	}
 	return out
 
 

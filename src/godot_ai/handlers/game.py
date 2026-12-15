@@ -266,6 +266,7 @@ async def game_profiler_get(
     per_frame: bool = False,
     per_frame_offset: int = 0,
     per_frame_limit: int = 500,
+    custom_monitors_offset: int = 0,
 ) -> dict:
     params: dict[str, Any] = {
         "top_n": top_n,
@@ -276,6 +277,8 @@ async def game_profiler_get(
     if per_frame:
         params["per_frame_offset"] = per_frame_offset
         params["per_frame_limit"] = per_frame_limit
+    if custom_monitors_offset:
+        params["custom_monitors_offset"] = custom_monitors_offset
     return await runtime.send_command("profiler_get", params)
 
 

@@ -366,6 +366,21 @@ func test_bad_params_are_rejected() -> void:
 		ErrorCodes.VALUE_OUT_OF_RANGE)
 
 
+func test_counts_must_be_whole_numbers() -> void:
+	## batch_execute passes params through without the server's checks, so a
+	## fraction must not truncate into range.
+	var negative: Dictionary = _handler.profiler_get({"last_frames": -0.5})
+	assert_is_error(negative, ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_contains(negative.error.message, "-0.5", "the error names the bad value")
+	assert_is_error(_handler.profiler_get({"per_frame_offset": -0.5}), ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(_handler.profiler_get({"top_n": 2.5}), ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(_handler.profiler_get({"custom_monitors_offset": -1}), ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(_handler.profiler_get({"top_n": "5"}), ErrorCodes.WRONG_TYPE)
+	assert_is_error(_handler.profiler_start({"max_functions": 512.5}), ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_false(_handler.profiler_get({"per_frame_limit": 500.0, "top_n": 5.0}).has("error"),
+		"whole numbers sent as JSON floats are accepted")
+
+
 func test_start_without_running_game_is_not_ready() -> void:
 	if EditorInterface.is_playing_scene():
 		skip("A game is running in this editor")
@@ -771,3 +786,102 @@ func test_column_stats_match_a_full_sort() -> void:
 	assert_eq(series.stats(), ProfilerHandler.stats(values), "whole column")
 	assert_eq(series.stats(120), ProfilerHandler.stats(values.slice(380)), "newest 120")
 	assert_eq(series.stats(9999), ProfilerHandler.stats(values), "a tail longer than the column")
+
+
+# --- restarts on the same game (CodeRabbit, second review) -------------------------
+
+func test_a_narrower_restart_switches_off_the_profilers_it_leaves_out() -> void:
+	var started := _start_capture(["scripts", "visual"])
+	var session: Object = started[0]
+	var debugger: Node = started[1]
+	_handler.profiler_start({"profilers": ["monitors"]})
+	assert_eq(session.calls.slice(4), [["servers", false, []], ["visual", false, []]],
+		"the restart switches off what the new selection drops")
+	assert_false(debugger.has_meta(ProfilerHandler.PROFILERS_ON_META),
+		"a monitors-only capture switches no game profiler on, so it leaves no mark")
+	_handler.profiler_stop({})
+	assert_eq(session.calls.size(), 6, "stopping the monitors capture has nothing more to switch off")
+
+
+func test_a_second_start_waits_for_its_own_answers() -> void:
+	## Start A, then start B before any of A's answers arrive: A's answers must
+	## not open B's gates, and A's frames must not land in B.
+	var started := _start_capture(["scripts", "visual"])
+	var debugger: Node = started[1]
+	_handler.profiler_start({"profilers": ["scripts", "visual"]})
+	debugger.emit_signal("debug_data", "servers:profile_total", [])  # A's off
+	debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])  # A's off
+	debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])  # A's on
+	debugger.emit_signal("debug_data", "servers:function_signature", ["res://a.gd::1::capture_a", 0])
+	debugger.emit_signal("debug_data", "servers:profile_frame", _one_function_frame(3, 0))
+	debugger.emit_signal("debug_data", "visual:profile_frame", _visual_frame(3))
+	debugger.emit_signal("debug_data", "servers:profile_total", [])  # B's off
+	debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])  # B's off
+	debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])  # B's on
+	debugger.emit_signal("debug_data", "servers:function_signature", ["res://b.gd::1::capture_b", 0])
+	debugger.emit_signal("debug_data", "servers:profile_frame", _one_function_frame(4, 0))
+	debugger.emit_signal("debug_data", "visual:profile_frame", _visual_frame(4))
+	var data: Dictionary = _handler.profiler_get({"per_frame": true}).data
+	assert_eq(data.functions.map(func(f): return f.function), ["capture_b"])
+	assert_eq(data.per_frame.map(func(r): return r.frame), [4])
+	assert_false(data.scripts_interrupted, "B's own off answer is not an interruption")
+	assert_eq(data.start_marker_lost, [])
+	_handler.on_teardown()
+
+
+func test_a_lost_start_answer_stops_blocking_after_the_timeout() -> void:
+	var debugger: Node = _start_capture(["scripts"])[1]
+	debugger.emit_signal("debug_data", "servers:profile_frame", _one_function_frame(1, 0))
+	assert_eq(_handler.profiler_status({}).data.frames.scripts, 0, "before the timeout the frame may be stale")
+	_handler._owed_since_msec -= ProfilerHandler.START_MARKER_TIMEOUT_MSEC + 1
+	debugger.emit_signal("debug_data", "servers:profile_frame", _one_function_frame(2, 0))
+	var status: Dictionary = _handler.profiler_status({}).data
+	assert_eq(status.frames.scripts, 1, "past the timeout the stream records again")
+	assert_eq(status.start_marker_lost, ["scripts"], "and says its start boundary is uncertain")
+	_handler.on_teardown()
+
+
+func test_a_restart_drops_the_old_capture_s_cached_render_frame() -> void:
+	var debugger: Node = _start_capture(["visual"])[1]
+	debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])
+	debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])
+	debugger.emit_signal("debug_data", "visual:profile_frame", _visual_frame(10))
+	_handler.profiler_start({"profilers": ["visual"]})
+	debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])
+	debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])
+	## A tick that drew nothing new re-sends the last profile it has.
+	debugger.emit_signal("debug_data", "visual:profile_frame", _visual_frame(10))
+	debugger.emit_signal("debug_data", "visual:profile_frame", _visual_frame(11))
+	var data: Dictionary = _handler.profiler_get({"per_frame": true}).data
+	assert_eq(data.per_frame.map(func(r): return r.frame), [11])
+	_handler.on_teardown()
+
+
+func test_reload_stop_switches_off_only_what_the_capture_started() -> void:
+	var started := _start_capture(["scripts"])
+	var session: Object = started[0]
+	var debugger: Node = started[1]
+	assert_eq(debugger.get_meta(ProfilerHandler.PROFILERS_ON_META), ["scripts"])
+	var reloaded = ProfilerHandler.new(null)
+	reloaded._target_finder = func(): return {"session": session, "debugger": debugger}
+	assert_true(reloaded.profiler_stop({}).data.untracked_profilers_stopped)
+	assert_eq(session.calls.slice(2), [["servers", false, []]],
+		"a visual profiler the editor's panel runs is left alone")
+	_handler.on_teardown()
+
+
+func test_custom_monitors_come_back_in_pages() -> void:
+	var capture = ProfilerHandler.Capture.new()
+	var names := []
+	var custom := []
+	for i in ProfilerHandler.MAX_CUSTOM_MONITORS + 50:
+		names.append("game/m%03d" % i)
+		custom.append(i)
+	capture.add_monitor_frame(names, _monitor_frame(custom))
+	var first: Dictionary = ProfilerHandler.summarize_monitors(capture, names)
+	assert_eq(first.custom.size(), ProfilerHandler.MAX_CUSTOM_MONITORS)
+	assert_eq(first.custom_page, {"offset": 0, "total": 250, "next_offset": 200})
+	var rest: Dictionary = ProfilerHandler.summarize_monitors(capture, names, first.custom_page.next_offset)
+	assert_eq(rest.custom.size(), 50)
+	assert_true(rest.custom.has("game/m249"))
+	assert_eq(rest.custom_page.next_offset, null)
