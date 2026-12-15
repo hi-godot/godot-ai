@@ -474,18 +474,10 @@ func profiler_start(params: Dictionary) -> Dictionary:
 		return _paused_error()
 
 	var restarted := _capturing
-	var same_game: bool = target.session == _session
-	var render_floor := _render_floor
-	if not _capture.render_frame.is_empty():
-		render_floor = maxf(render_floor, _capture.render_frame[_capture.render_frame.size() - 1])
-	if _capturing and not same_game:
+	if _capturing and target.session != _session:
 		_toggle(false)
 	_disconnect()
 	_reset()
-	## The old capture's render frames on this same running game: its last
-	## cached profile can be re-sent after the restart.
-	if same_game:
-		_render_floor = render_floor
 	_connect_target(target)
 	# A previous plugin may have left streams running. The new start
 	# already sends an off request for every stream in its selection.
@@ -758,6 +750,10 @@ func _stop_untracked_profilers() -> bool:
 
 
 func _connect_target(target: Dictionary) -> void:
+	# The renderer counter belongs to the running game. A recovery stop
+	# can attach to a new game while the old capture is still readable.
+	if target.session != _session:
+		_render_floor = -1.0
 	_session = target.session
 	_debugger = target.debugger
 	_debugger.connect("debug_data", _on_debug_data)
@@ -846,7 +842,6 @@ func _reset() -> void:
 	_slot_by_id = {}
 	_held_signatures = {}
 	_start_marker_lost = []
-	_render_floor = -1.0
 	_scripts_interrupted = false
 
 

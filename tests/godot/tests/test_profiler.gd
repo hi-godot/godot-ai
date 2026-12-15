@@ -1247,3 +1247,27 @@ func test_worker_time_uses_game_cpu_count_only_when_known() -> void:
 	assert_eq(_handler.profiler_status({}).data.frames.scripts, 2)
 	assert_eq(_handler.profiler_status({}).data.dropped_frames, 1)
 	_handler.on_teardown()
+
+
+func test_recovery_on_next_game_keeps_its_first_render_frame() -> void:
+	var old := _start_capture(["visual"])
+	var debugger: Node = old[1]
+	for i in 2:
+		debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])
+	debugger.emit_signal("debug_data", "visual:profile_frame", _visual_frame(10000))
+	_handler.profiler_stop({})
+	old[0].emit_signal("stopped")
+
+	var fresh := _fake_session()
+	debugger.set_meta(ProfilerHandler.PROFILERS_ON_META, ["visual"])
+	_handler._target_finder = func(): return {"session": fresh, "debugger": debugger}
+	assert_true(_handler.profiler_stop({}).data.untracked_profilers_stopped)
+	debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])
+	assert_eq(_handler.profiler_get({"per_frame": true}).data.per_frame[0].frame, 10000)
+	_handler.profiler_start({"profilers": ["visual"]})
+	for i in 2:
+		debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])
+	debugger.emit_signal("debug_data", "visual:profile_frame", _visual_frame(1))
+	var rows: Array = _handler.profiler_get({"per_frame": true}).data.per_frame
+	assert_eq(rows.map(func(row): return row.frame), [1])
+	_handler.on_teardown()
