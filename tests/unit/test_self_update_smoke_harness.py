@@ -488,6 +488,14 @@ def test_launch_passes_isolation_only_to_godot_child(
     if os.name == "nt":
         assert CAPABILITY_DIR_ENV not in child
         assert child["LOCALAPPDATA"] == str(fixture["local_app_data"])
+        ## EditorSettings live under %APPDATA% on Windows; an unisolated fixture
+        ## editor would save its port into the host's settings. The expected
+        ## path is spelled out here, not read back from the helper under test.
+        expected_app_data = (
+            project / ".godot-ai-self-update-smoke" / "client-environment" / "app-data"
+        )
+        assert child["APPDATA"] == str(expected_app_data)
+        assert child["APPDATA"] != os.environ.get("APPDATA")
     else:
         assert child[CAPABILITY_DIR_ENV] == str(fixture["capability_dir"])
     assert captured["status"] == (18000, "4.0.1", fixture["capability_dir"])
