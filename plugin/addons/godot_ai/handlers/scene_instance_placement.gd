@@ -5,7 +5,7 @@ const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 enum ScanPhase { DEPENDENCIES, PLACEHOLDERS, DONE }
 
 
-static func load_checked(source: String, edited: String) -> Dictionary:
+static func load_checked(source: String, edited: String, cache_mode: ResourceLoader.CacheMode = ResourceLoader.CACHE_MODE_REUSE) -> Dictionary:
 	var edited_uid := ResourceLoader.get_resource_uid(edited) if not edited.is_empty() else ResourceUID.INVALID_ID
 	var visited := {}
 	var active_scenes := {}
@@ -22,7 +22,7 @@ static func load_checked(source: String, edited: String) -> Dictionary:
 			# only their saved paths, after the ordinary dependencies are known.
 			if edited_uid != ResourceUID.INVALID_ID and ResourceLoader.get_resource_uid(path) == edited_uid:
 				return _cycle_error(source, edited)
-			var scene := ResourceLoader.load(path, "PackedScene") as PackedScene
+			var scene := ResourceLoader.load(path, "PackedScene", cache_mode) as PackedScene
 			if scene == null:
 				return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "Resource at %s is not a PackedScene" % path)
 			scenes[path] = scene
@@ -46,6 +46,10 @@ static func load_checked(source: String, edited: String) -> Dictionary:
 			active_scenes[path] = true
 			pending.append({"path": path, "phase": ScanPhase.DONE})
 			pending.append({"path": path, "phase": ScanPhase.PLACEHOLDERS})
+		elif cache_mode == ResourceLoader.CACHE_MODE_IGNORE and path.get_extension().to_lower() in ["tres", "res"]:
+			# IGNORE on a scene still reuses cached external resources.
+			if ResourceLoader.load(path, "", cache_mode) == null:
+				return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Failed to load scene dependency: %s" % path)
 		for dependency in ResourceLoader.get_dependencies(path):
 			var reference := dependency.get_slice("::", 0)
 			if reference.begins_with("uid://") and edited_uid != ResourceUID.INVALID_ID and ResourceUID.text_to_id(reference) == edited_uid:
@@ -54,7 +58,7 @@ static func load_checked(source: String, edited: String) -> Dictionary:
 			if target.is_empty():
 				return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Unresolved scene dependency: %s" % dependency)
 			pending.append({"path": target, "phase": ScanPhase.DEPENDENCIES})
-	return {"scene": scenes[source]}
+	return {"scene": scenes[source], "scenes": scenes}
 
 
 static func _cycle_error(source: String, path: String) -> Dictionary:

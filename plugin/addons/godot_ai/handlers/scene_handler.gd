@@ -2,17 +2,19 @@
 extends "res://addons/godot_ai/handlers/command_handler.gd"
 
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
+const ScenePlacement := preload("res://addons/godot_ai/handlers/scene_instance_placement.gd")
 
 ## Handles scene tree reading and node search.
 
 var _connection: McpConnection
+var _undo_redo: EditorUndoRedoManager
 var _save_scene_callable: Callable = Callable()
 var _save_scene_as_callable: Callable = Callable()
 var _scene_tabs: SceneTabs = SceneTabs.new()
 
 
-## The editor scene-tab calls close_scene makes. Tests swap in a subclass so
-## the close flow runs without switching or closing the test runner's tabs.
+## The editor state used by the close and inherit guards. Tests swap in a
+## subclass so they do not depend on the test runner's tabs or undo history.
 class SceneTabs:
 	extends RefCounted
 
@@ -21,6 +23,15 @@ class SceneTabs:
 
 	func unsaved_scenes() -> PackedStringArray:
 		return EditorInterface.get_unsaved_scenes()
+
+	func global_history_may_be_unsaved() -> bool:
+		var undo_redo := EditorInterface.get_editor_undo_redo()
+		if undo_redo.is_committing_action():
+			return true
+		var history := undo_redo.get_history_undo_redo(EditorUndoRedoManager.GLOBAL_HISTORY)
+		# Godot 4.7 keeps the global saved marker internal. Count redo entries
+		# too, and reject a history cleared after its initial version of 1.
+		return history == null or history.get_version() != 1 or history.get_history_count() != 0
 
 	func current_path() -> String:
 		var root := EditorInterface.get_edited_scene_root()
@@ -36,8 +47,9 @@ class SceneTabs:
 		return EditorInterface.close_scene()
 
 
-func _init(connection: McpConnection = null) -> void:
+func _init(connection: McpConnection = null, undo_redo: EditorUndoRedoManager = null) -> void:
 	_connection = connection
+	_undo_redo = undo_redo
 
 
 func get_scene_tree(params: Dictionary) -> Dictionary:
@@ -219,6 +231,353 @@ func _pack_and_save_with_uid(root: Node, path: String) -> Error:
 	if err == OK:
 		err = McpResourceIO.ensure_uid(path, prior_uid)
 	return err
+
+
+const _INHERIT_WORK := "inherit_scene"
+const _INHERIT_TIMEOUT_MSEC := 10000
+const _INHERIT_SETTLE_MSEC := 3000
+
+
+## Create and open a saved scene with a native, immediate inheritance link.
+func inherit_scene(params: Dictionary) -> Dictionary:
+	var base = params.get("base_path", "")
+	var destination = params.get("path", "")
+	if not base is String or not destination is String:
+		return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "base_path and path must be strings")
+	var path_err = McpPathValidator.path_error(base, "base_path")
+	if path_err != null:
+		return path_err
+	path_err = McpPathValidator.path_error(destination, "path", true)
+	if path_err != null:
+		return path_err
+	var base_path: String = base.replace("\\", "/").simplify_path()
+	var path: String = destination.replace("\\", "/").simplify_path()
+	if not base_path.ends_with(".tscn") or not path.ends_with(".tscn"):
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "base_path and path must end in .tscn")
+	var preflight := _inherit_preflight(base_path, path, _scene_tabs)
+	if not preflight.is_empty():
+		return preflight
+	base_path = _base_file_spelling(base_path)
+
+	var request_id: String = params.get("_request_id", "")
+	if request_id.is_empty() or not is_instance_valid(_connection) or not _connection.is_inside_tree() or _connection.dispatcher == null or _undo_redo == null:
+		return ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Inherited scene creation requires an active editor request")
+	if ScriptWork.active_count(_INHERIT_WORK) > 0:
+		var busy := ErrorCodes.make(ErrorCodes.EDITOR_NOT_READY, "Another inherited scene operation is running. Retry shortly.")
+		busy.error["data"] = {"retryable": true}
+		return busy
+
+	_finish_inherit(_connection, _undo_redo, request_id, base_path, path, _edited_root_id(), _scene_tabs.current_path())
+	return {"_deferred": true, "_deferred_timeout_ms": _INHERIT_TIMEOUT_MSEC + 1000}
+
+
+## Godot keys its cache by path spelling. Match the saved file on
+## case-insensitive volumes so both the guard and the new link use that key.
+static func _base_file_spelling(path: String) -> String:
+	var current := "res://"
+	for part in path.trim_prefix("res://").split("/"):
+		var dir := DirAccess.open(current)
+		if dir != null and not dir.is_case_sensitive(current):
+			dir.include_hidden = true
+			var entries := dir.get_files() if dir.file_exists(part) else dir.get_directories()
+			for entry in entries:
+				if entry.nocasecmp_to(part) == 0 and dir.is_equivalent(current.path_join(part), current.path_join(entry)):
+					part = entry
+					break
+		current = current.path_join(part)
+	return current
+
+
+static func _inherit_preflight(base_path: String, path: String, tabs: SceneTabs, allow_owned_untitled: bool = false) -> Dictionary:
+	if not FileAccess.file_exists(base_path):
+		return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Saved base scene not found: %s" % base_path)
+	if not DirAccess.dir_exists_absolute(path.get_base_dir()):
+		return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Destination directory does not exist: %s" % path.get_base_dir())
+	var path_err = McpPathValidator.path_error(path, "path", true)
+	if path_err != null:
+		return path_err
+	if tabs.open_scenes().has(path) or FileAccess.file_exists(path) or DirAccess.dir_exists_absolute(path):
+		return _inherit_destination_exists(path)
+	match McpConnection.get_readiness():
+		"playing":
+			return ErrorCodes.make_not_ready(ErrorCodes.SUB_EDITOR_PLAYING, "Stop the game before creating an inherited scene", false)
+		"importing":
+			return ErrorCodes.make_not_ready(ErrorCodes.SUB_EDITOR_IMPORTING, "Wait for the editor import before creating an inherited scene", true)
+	# Native inherited-open replaces cached embedded resources in place, even
+	# when the base is closed and the edit lives in another tab or global history.
+	var unsaved := tabs.unsaved_scenes()
+	if allow_owned_untitled and unsaved.has(""):
+		# The native API identifies unsaved untitled tabs by empty paths. Only
+		# exclude an entry when the verified operation tab is the sole candidate.
+		var untitled_roots := 0
+		for root in EditorInterface.get_open_scene_roots():
+			if root.scene_file_path.is_empty():
+				untitled_roots += 1
+		if untitled_roots == 1:
+			unsaved.remove_at(unsaved.find(""))
+	if not unsaved.is_empty():
+		var tab := unsaved[0] if not unsaved[0].is_empty() else "untitled scene"
+		return _inherit_unsaved_error("The editor has unsaved scene changes (%s). Use Save All first." % tab)
+	if tabs.global_history_may_be_unsaved():
+		return _inherit_unsaved_error("Any edit in global undo history this session, including Inspector edits to external resources, blocks inherit until the editor restarts. Save embedded edits to their owning scene or a separate copy and verify them on disk. Save All, then restart the editor.")
+	return {}
+
+
+static func _inherit_unsaved_error(message: String) -> Dictionary:
+	var dirty := ErrorCodes.make(ErrorCodes.INVALID_PARAMS, message)
+	dirty.error["data"] = {"reason": "editor_unsaved"}
+	return dirty
+
+
+static func _inherit_destination_exists(path: String, details: Dictionary = {}) -> Dictionary:
+	var exists := ErrorCodes.make(ErrorCodes.INVALID_PARAMS, "Destination already exists: %s. Choose a new path that no other process is writing. A file created between the final check and rename can be replaced." % path)
+	exists.error["data"] = details.merged({"reason": "destination_exists"}, true)
+	return exists
+
+
+static func _edited_root_id() -> int:
+	var root := EditorInterface.get_edited_scene_root()
+	return root.get_instance_id() if is_instance_valid(root) else 0
+
+
+static func _inherit_pending(connection: McpConnection, request_id: String) -> bool:
+	return (is_instance_valid(connection) and connection.is_inside_tree() and connection.dispatcher != null
+		and connection.dispatcher.has_pending_deferred_response(request_id))
+
+
+static func _immediate_base(packed: PackedScene) -> String:
+	var state := packed.get_state().get_base_scene_state() if packed != null else null
+	return state.get_path() if state != null else ""
+
+
+static func _stored_properties(resource: Resource) -> Dictionary:
+	var values := {}
+	for prop in resource.get_property_list():
+		if prop.usage & PROPERTY_USAGE_STORAGE:
+			values[prop.name] = resource.get(prop.name)
+	return values
+
+
+## Walk saved values even when their parent is uncached. A closed scene can
+## still have a live embedded resource in a different scene's undo history.
+static func _changed_embedded(disk: Variant, live: Variant, owner: String, seen: Dictionary) -> String:
+	if typeof(disk) != typeof(live):
+		return owner
+	if disk is Resource:
+		if not live is Resource or disk.resource_path != live.resource_path:
+			return owner
+		if not disk.is_built_in() or seen.has(disk):
+			return ""
+		seen[disk] = true
+		var path: String = disk.resource_path
+		if not path.is_empty():
+			var cached := ResourceLoader.get_cached_ref(path)
+			if cached != null:
+				live = cached
+				owner = path
+		if disk.get_class() != live.get_class():
+			return owner
+		var saved := _stored_properties(disk)
+		var current := saved if disk == live else _stored_properties(live)
+		return _changed_embedded(saved, current, owner, seen)
+	if disk is Dictionary or disk is Array:
+		if disk.size() != live.size():
+			return owner
+		for key in (disk.keys() if disk is Dictionary else range(disk.size())):
+			var live_key: Variant = key
+			if disk is Dictionary:
+				# The disk copy and cache use distinct Resource objects for the same key.
+				if key is Resource and not live.has(key) and not key.resource_path.is_empty():
+					live_key = ResourceLoader.get_cached_ref(key.resource_path)
+				if not live.has(live_key):
+					return owner
+				var key_change := _changed_embedded(key, live_key, owner, seen)
+				if not key_change.is_empty():
+					return key_change
+			var changed := _changed_embedded(disk[key], live[live_key], owner, seen)
+			if not changed.is_empty():
+				return changed
+		return ""
+	if disk is float and is_nan(disk) and is_nan(live):
+		return ""
+	return "" if disk == live else owner
+
+
+static func _inherit_base_error(base_path: String) -> Dictionary:
+	# The editor tolerates missing dependencies on load, then shows a modal
+	# dialog on native open. Check the dependency graph and read fresh scenes.
+	var loaded := ScenePlacement.load_checked(base_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	if loaded.has("error") or not loaded.scene.can_instantiate():
+		var detail: String = loaded.error.message if loaded.has("error") else "No scene root"
+		var failed := ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Failed to load base scene %s. %s" % [base_path, detail])
+		failed.error["data"] = {"reason": "base_load_failed", "base_path": base_path}
+		return failed
+
+	var seen := {}
+	var path := base_path
+	while loaded.scenes.has(path):
+		var packed: PackedScene = loaded.scenes[path]
+		loaded.scenes.erase(path)
+		var state := packed.get_state()
+		for node in state.get_node_count():
+			for index in state.get_node_property_count(node):
+				var value: Variant = state.get_node_property_value(node, index)
+				var changed := _changed_embedded(value, value, path, seen)
+				if not changed.is_empty():
+					return _inherit_unsaved_error("Embedded resource %s differs from disk. Preserve its changes before retrying. Save All may only save the scene that uses it." % changed)
+		path = _immediate_base(packed)
+	return {}
+
+
+static func _finish_inherit(
+	connection: McpConnection, undo_redo: EditorUndoRedoManager, request_id: String,
+	base_path: String, path: String, previous_id: int, previous_path: String,
+) -> void:
+	var work := ScriptWork.begin(_INHERIT_WORK)
+	var deadline := Time.get_ticks_msec() + _INHERIT_TIMEOUT_MSEC
+	# Defer the editor mutation and let the dispatcher register the request.
+	var frame := connection.get_tree().process_frame
+	await frame
+	if _inherit_pending(connection, request_id):
+		var result := await _inherit_in_editor(connection, undo_redo, request_id, base_path, path, previous_id, previous_path, deadline, frame)
+		if _inherit_pending(connection, request_id):
+			connection.send_deferred_response(request_id, result)
+	ScriptWork.finish(work)
+
+
+static func _inherit_in_editor(
+	connection: McpConnection, undo_redo: EditorUndoRedoManager, request_id: String,
+	base_path: String, path: String, previous_id: int, previous_path: String,
+	deadline: int, frame: Signal,
+) -> Dictionary:
+	# Loading a scene and reading stored properties can run tool scripts.
+	# Recheck the request and editor state afterwards, just before opening.
+	var base_error := _inherit_base_error(base_path)
+	if not base_error.is_empty():
+		return base_error
+	if not _inherit_pending(connection, request_id):
+		return {}
+	if Time.get_ticks_msec() >= deadline:
+		return ErrorCodes.make(ErrorCodes.DEFERRED_TIMEOUT, "Expired before opening the base of %s" % path)
+	var tabs := SceneTabs.new()
+	if _edited_root_id() != previous_id or tabs.current_path() != previous_path:
+		return ErrorCodes.make(ErrorCodes.EDITED_SCENE_MISMATCH, "The edited scene changed before opening the base of %s" % path)
+	var preflight := _inherit_preflight(base_path, path, tabs)
+	if not preflight.is_empty():
+		return preflight
+
+	var previous_roots: Array[int] = []
+	for open_root in EditorInterface.get_open_scene_roots():
+		previous_roots.append(open_root.get_instance_id())
+	connection.pause()
+	EditorInterface.open_scene_from_path(base_path, true)
+	var opened_root_id := _edited_root_id()
+	if is_instance_valid(connection):
+		connection.resume()
+	# The native call normally selects its new root immediately. Give the
+	# editor bounded time to settle, accepting only a new untitled root.
+	var settle_until := mini(deadline, Time.get_ticks_msec() + _INHERIT_SETTLE_MSEC)
+	while _edited_root_id() == previous_id and Time.get_ticks_msec() < settle_until:
+		if not _inherit_pending(connection, request_id):
+			return {}
+		await frame
+	var pending := _inherit_pending(connection, request_id)
+	var expired := Time.get_ticks_msec() >= settle_until
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null or not root.scene_file_path.is_empty() or previous_roots.has(root.get_instance_id()):
+		if not pending:
+			return {}
+		return ErrorCodes.make(ErrorCodes.EDITED_SCENE_MISMATCH, "The editor did not open a new inherited tab for %s" % base_path)
+	var root_id := root.get_instance_id()
+	# Native open selects its tab before returning. A root first seen after
+	# yielding could be the user's, even if it inherits the same base.
+	var owned := opened_root_id == root_id
+	if not owned:
+		if not pending:
+			return {}
+		return ErrorCodes.make(ErrorCodes.EDITED_SCENE_MISMATCH, "Could not identify the editor tab created for %s" % base_path)
+	var same_root := func() -> bool:
+		return (_edited_root_id() == root_id and is_instance_valid(root)
+			and root.scene_file_path.is_empty() and not root.is_queued_for_deletion())
+	var history_id := undo_redo.get_object_history_id(root)
+	var history := undo_redo.get_history_undo_redo(history_id) if history_id > 0 else null
+	if history == null:
+		# Native open just selected this tab without yielding. There is no
+		# scene history to preserve when direct ownership still holds.
+		_close_inherit_tab(connection, same_root)
+		if not pending:
+			return {}
+		return ErrorCodes.make(ErrorCodes.EDITED_SCENE_MISMATCH, "Could not identify the inherited tab's undo history for %s" % base_path)
+	var version := history.get_version()
+	var same_tab := func() -> bool:
+		return (same_root.call() and is_instance_valid(history)
+			and history.get_version() == version and history.get_history_count() == 0)
+	if not pending or expired:
+		_close_inherit_tab(connection, same_tab)
+		if not pending:
+			return {}
+		return ErrorCodes.make(ErrorCodes.DEFERRED_TIMEOUT, "Expired before validating the inherited tab for %s" % path)
+	if not same_tab.call():
+		return ErrorCodes.make(ErrorCodes.EDITED_SCENE_MISMATCH, "The inherited tab was edited before creating %s" % path)
+	var packed := PackedScene.new()
+	if packed.pack(root) != OK or _immediate_base(packed) != base_path:
+		_close_inherit_tab(connection, same_tab)
+		return ErrorCodes.make(ErrorCodes.EDITED_SCENE_MISMATCH, "The new tab does not inherit directly from %s" % base_path)
+
+	var authorize_commit := func() -> Dictionary:
+		if not _inherit_pending(connection, request_id) or Time.get_ticks_msec() >= deadline:
+			return ErrorCodes.make(ErrorCodes.DEFERRED_TIMEOUT, "Expired before saving inherited scene %s" % path)
+		if not same_tab.call():
+			return ErrorCodes.make(ErrorCodes.EDITED_SCENE_MISMATCH, "The inherited tab changed while creating %s" % path)
+		return _inherit_preflight(base_path, path, tabs, true)
+	var approved: Dictionary = authorize_commit.call()
+	if not approved.is_empty():
+		_close_inherit_tab(connection, same_tab)
+		return approved
+	var saved := McpResourceIO.save_to_disk(packed, path, false, "Inherited scene", {},
+		connection, false, true, authorize_commit)
+	if saved.has("error"):
+		_close_inherit_tab(connection, same_tab)
+		var details: Dictionary = saved.error.get("data", {})
+		if details.get("reason") == "destination_exists":
+			return _inherit_destination_exists(path, details)
+		return saved
+
+	# Bypass the destination cache so this verifies what the saver committed.
+	var persisted := ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
+	if _immediate_base(persisted) != base_path:
+		_close_inherit_tab(connection, same_tab)
+		return _inherit_committed_error(ErrorCodes.INTERNAL_ERROR, "Could not verify the immediate base of %s on disk" % path, path)
+	if not _inherit_pending(connection, request_id) or not same_tab.call():
+		return _inherit_committed_error(ErrorCodes.EDITED_SCENE_MISMATCH, "The inherited tab changed before the editor could open %s" % path, path)
+	connection.pause()
+	var closed := EditorInterface.close_scene()
+	if closed == OK and _inherit_pending(connection, request_id):
+		EditorInterface.open_scene_from_path(path)
+	if is_instance_valid(connection):
+		connection.resume()
+	if closed != OK or EditorInterface.get_edited_scene_root() == null or tabs.current_path() != path:
+		return _inherit_committed_error(ErrorCodes.EDITED_SCENE_MISMATCH, "The editor could not open %s" % path, path)
+	return {"data": {
+		"path": path,
+		"base_path": base_path,
+		"undoable": false,
+		"reason": "Creating a scene file cannot be undone via editor undo",
+	}}
+
+
+static func _close_inherit_tab(connection: McpConnection, same_tab: Callable) -> void:
+	if is_instance_valid(connection) and connection.is_inside_tree() and same_tab.call():
+		connection.pause()
+		EditorInterface.close_scene()
+		if is_instance_valid(connection):
+			connection.resume()
+
+
+static func _inherit_committed_error(code: String, message: String, path: String) -> Dictionary:
+	var result := ErrorCodes.make(code, message)
+	result.error["data"] = {"disk_committed": true, "path": path}
+	return result
 
 
 ## How long open_scene waits for the editor to actually switch to the

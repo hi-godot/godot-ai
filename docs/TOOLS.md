@@ -27,7 +27,7 @@ The inventory covers all built-in groups. You can disable groups or install
 
 <!-- BEGIN generated inventory -->
 
-**47 tools** (19 named, 28 grouped) · **205 operations** · **21 resources**
+**47 tools** (19 named, 28 grouped) · **210 operations** · **21 resources**
 
 ## Named tools
 
@@ -67,7 +67,7 @@ The inventory covers all built-in groups. You can disable groups or install
 | `custom_manage` | `invoke`, `list` |
 | `editor_manage` | `game_eval`, `logs_clear`, `monitors_get`, `quit`, `selection_get`, `selection_set`, `state`, `viewport_overlays_get` |
 | `filesystem_manage` | `import_get`, `import_set`, `move`, `read_text`, `reimport`, `remove`, `rename`, `scan`, `search`, `write_text` |
-| `game_manage` | `debug_status`, `get_node_info`, `get_scene_tree`, `get_ui_elements`, `input_action`, `input_gamepad`, `input_key`, `input_mouse`, `input_sequence`, `input_state`, `next_frame`, `resume`, `suspend`, `type_text` |
+| `game_manage` | `debug_status`, `get_node_info`, `get_scene_tree`, `get_ui_elements`, `input_action`, `input_gamepad`, `input_key`, `input_mouse`, `input_sequence`, `input_state`, `next_frame`, `profiler_get`, `profiler_start`, `profiler_status`, `profiler_stop`, `resume`, `suspend`, `type_text` |
 | `gridmap_manage` | `gridmap_clear`, `gridmap_fill`, `gridmap_get_used_cells`, `gridmap_list_library_items`, `gridmap_set_item` |
 | `input_map_manage` | `add_action`, `bind_event`, `ensure_action`, `ensure_binding`, `list`, `remove_action` |
 | `material_manage` | `apply_preset`, `apply_to_node`, `assign`, `create`, `get`, `inspect_surfaces`, `list`, `set_param`, `set_shader_param`, `shader_create`, `shader_get`, `shader_patch`, `shader_validate`, `visual_shader_create_graph`, `visual_shader_edit`, `visual_shader_get`, `visual_shader_node_catalog` |
@@ -76,7 +76,7 @@ The inventory covers all built-in groups. You can disable groups or install
 | `particle_manage` | `apply_preset`, `create`, `get`, `restart`, `set_draw_pass`, `set_main`, `set_process` |
 | `project_manage` | `set_main_scene`, `settings_get`, `settings_set`, `stop` |
 | `resource_manage` | `assign`, `create`, `curve_set_points`, `environment_create`, `get_info`, `gradient_texture_create`, `inspect`, `load`, `mesh_surface_formats`, `multimesh_set_instances`, `noise_texture_create`, `physics_shape_autofit`, `physics_shape_generate`, `search`, `set_properties`, `sprite_frames_create` |
-| `scene_manage` | `close`, `create`, `get_roots`, `instantiate`, `save_as` |
+| `scene_manage` | `close`, `create`, `get_roots`, `inherit`, `instantiate`, `save_as` |
 | `script_manage` | `detach`, `find_symbols`, `read` |
 | `session_manage` | `list` |
 | `signal_manage` | `connect`, `disconnect`, `list` |
@@ -117,6 +117,22 @@ Use the tool form for reads pinned to a specific `session_id`.
 <!-- END generated inventory -->
 
 ## Examples
+
+### Inherit a saved scene
+
+`scene_manage(op="inherit", params={"base_path": "res://Door.tscn", "path": "res://LockedDoor.tscn"})`
+creates and opens a new scene. Save All first. Saving a scene that instances
+the base can leave changes to the base's embedded resources only in memory.
+Before closing the editor, save those edits to the owning scene or a separate
+copy and verify them on disk.
+
+Any edit in global undo history this session, including Inspector edits to
+external resources, blocks inheritance even after undo or Save All. Once
+you've preserved your edits, use Save All, then restart the editor.
+
+Choose a new path that no other process is writing. The editor checks for
+an existing file before renaming the staged scene. It can replace a file
+another process creates between those two steps.
 
 ### Place a scene in world space
 

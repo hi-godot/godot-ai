@@ -240,4 +240,9 @@ server handler). `deferred = true` tools must reply via
 server-side future too); a handler that defers without declaring it is an
 error, and deferred tools are rejected from `batch_execute` (their reply
 would outlive the batch response). Only `undoable = true` tools may join
-`batch_execute(undo=true)`.
+`batch_execute(undo=true)`. Before the editor releases a materialized handler
+(editor exit, plugin disable, hot-update reload, or a custom tool being
+unregistered or replaced), the dispatcher calls its `on_teardown()` if it
+defines one, built-in and custom-tool handlers alike:
+switch off anything the handler started outside the editor and drop its
+signal connections there.

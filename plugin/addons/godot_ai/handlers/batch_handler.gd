@@ -36,6 +36,7 @@ const FORBIDDEN_SUBCOMMANDS := {
 		"csg_bake_mesh waits for a frame and has no completion channel inside a batch — "
 		+ "call csg_manage(op='bake_mesh') directly",
 
+	"inherit_scene": "Call scene_manage(op='inherit') directly to create an inherited scene",
 	"multimesh_set_instances":
 		"multimesh_set_instances prepares a bulk instance buffer across editor frames. "
 		+ "Call resource_manage(op='multimesh_set_instances') directly.",

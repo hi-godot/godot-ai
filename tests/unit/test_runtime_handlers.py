@@ -1820,6 +1820,50 @@ async def test_game_debug_control_ops_use_editor_bridge():
         assert client.calls[-1]["timeout"] == game_handlers.GAME_DEBUG_TIMEOUT_SEC
 
 
+async def test_game_profiler_ops_send_profiler_commands():
+    client = StubClient()
+    runtime = DirectRuntime(registry=SessionRegistry(), client=client)
+
+    await game_handlers.game_profiler_start(runtime)
+    assert client.calls[-1]["command"] == "profiler_start"
+    assert client.calls[-1]["params"] == {"max_functions": 128, "include_native": False}
+
+    await game_handlers.game_profiler_start(
+        runtime, profilers=["visual"], max_functions=32, include_native=True
+    )
+    assert client.calls[-1]["params"] == {
+        "max_functions": 32,
+        "include_native": True,
+        "profilers": ["visual"],
+    }
+
+    await game_handlers.game_profiler_stop(runtime)
+    assert client.calls[-1]["command"] == "profiler_stop"
+    await game_handlers.game_profiler_status(runtime)
+    assert client.calls[-1]["command"] == "profiler_status"
+
+    await game_handlers.game_profiler_get(runtime, top_n=5, sort_by="total")
+    assert client.calls[-1]["command"] == "profiler_get"
+    assert client.calls[-1]["params"] == {
+        "top_n": 5,
+        "sort_by": "total",
+        "last_frames": 0,
+        "per_frame": False,
+    }
+
+    await game_handlers.game_profiler_get(
+        runtime, per_frame=True, per_frame_offset=500, per_frame_limit=100
+    )
+    assert client.calls[-1]["params"] == {
+        "top_n": 20,
+        "sort_by": "self",
+        "last_frames": 0,
+        "per_frame": True,
+        "per_frame_offset": 500,
+        "per_frame_limit": 100,
+    }
+
+
 async def test_game_get_scene_tree_sends_game_command():
     client = StubClient()
     runtime = DirectRuntime(registry=SessionRegistry(), client=client)
@@ -2581,6 +2625,15 @@ async def test_scene_close_handler_forwards_discard_changes():
     runtime = DirectRuntime(registry=SessionRegistry(), client=client)
     await scene_handlers.scene_close(runtime, path="res://scratch.tscn", discard_changes=True)
     assert client.calls[-1]["params"] == {"path": "res://scratch.tscn", "discard_changes": True}
+
+
+async def test_scene_inherit_delegates_file_creation_to_editor():
+    params = {"base_path": "res://doors/DoorBase.tscn", "path": "res://doors/LockedDoor.tscn"}
+    client = StubClient()
+    runtime = DirectRuntime(registry=SessionRegistry(), client=client)
+    await scene_handlers.scene_inherit(runtime, **params)
+    assert client.calls[-1]["command"] == "inherit_scene"
+    assert client.calls[-1]["params"] == params
 
 
 @pytest.mark.parametrize("rotation", [0, None])

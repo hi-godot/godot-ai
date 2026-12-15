@@ -7,6 +7,17 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
 
 ## 4.6.2 (2026-12-15)
 
+### Added
+
+- Use `game_manage` to start and stop profiling a running game, check
+  capture status, and inspect script costs, rendering times and monitors.
+  A capture shares the editor's profiler controls. Stop it before using
+  the Profiler panel.
+- Use `scene_manage(op="inherit")` to create a scene that inherits from a
+  saved base. Unsaved scenes and edits in global undo history block
+  creation. Preserve embedded resource edits in their owning scenes
+  before restarting the editor to clear global history.
+
 ### Fixed
 
 - If a game evaluation fails while you switch editors, Godot AI resumes

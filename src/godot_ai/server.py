@@ -263,7 +263,7 @@ _NAMED_VERB_LINES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
 ## blank line before the tilemap/tileset pair (kept for byte-stability of
 ## the no-exclusion output).
 _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
-    ("scene", "  scene_manage     create, instantiate, save_as, close, get_roots\n"),
+    ("scene", "  scene_manage     create, inherit, instantiate, save_as, close, get_roots\n"),
     (
         "node",
         "  node_manage      get_children, get_groups, delete, duplicate, rename,\n"
@@ -328,7 +328,8 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
         "  game_manage      get_scene_tree, get_node_info, get_ui_elements,\n"
         "                   input_key, type_text, input_mouse, input_gamepad,\n"
         "                   input_action, input_state, input_sequence, debug_status,\n"
-        "                   next_frame, suspend, resume\n",
+        "                   next_frame, suspend, resume, profiler_start,\n"
+        "                   profiler_stop, profiler_get, profiler_status\n",
     ),
     ("autoload", "  autoload_manage  list, add, remove\n"),
     (

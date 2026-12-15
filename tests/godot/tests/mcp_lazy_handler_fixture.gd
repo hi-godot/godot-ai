@@ -9,6 +9,8 @@ extends RefCounted
 var prefix: String
 var calls := 0
 var teardown_calls := 0
+var on_teardown_calls := 0
+var during_teardown: Callable
 
 
 func _init(fixture_prefix: String = "") -> void:
@@ -31,3 +33,9 @@ func malformed(_params: Dictionary) -> Dictionary:
 func quiesce_for_script_swap() -> Dictionary:
 	teardown_calls += 1
 	return {"ok": true}
+
+
+func on_teardown() -> void:
+	on_teardown_calls += 1
+	if on_teardown_calls == 1 and during_teardown.is_valid():
+		during_teardown.call()
