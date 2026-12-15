@@ -118,6 +118,15 @@ Use the tool form for reads pinned to a specific `session_id`.
 
 ## Examples
 
+### Inherit a saved scene
+
+`scene_manage(op="inherit", params={"base_path": "res://Door.tscn", "path": "res://LockedDoor.tscn"})`
+creates and opens a new scene. Save All first. Any edit in global undo history
+this session, including Inspector edits to external resources, blocks inheritance
+even after undo or Save All. In that case, Save All, then restart the editor.
+If an embedded resource differs from disk, preserve that edit before retrying.
+Saving a scene that instances the base may leave the base file unchanged.
+
 ### Place a scene in world space
 
 ```python

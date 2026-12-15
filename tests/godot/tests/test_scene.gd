@@ -363,7 +363,7 @@ func test_inherit_scene_refuses_any_unsaved_tab() -> void:
 		var refused := _handler.inherit_scene({"base_path": base, "path": "res://tests/_mcp_inherited_scene.tscn"})
 		_handler._scene_tabs = SceneHandler.SceneTabs.new()
 
-		assert_is_error(refused, ErrorCodes.VALUE_OUT_OF_RANGE)
+		assert_is_error(refused, ErrorCodes.INVALID_PARAMS)
 		assert_contains(refused.error.message, "Save All first")
 		assert_contains(refused.error.message, dirty_tab if not dirty_tab.is_empty() else "untitled scene")
 		assert_eq(refused.error.data.reason, "editor_unsaved")
@@ -382,10 +382,10 @@ func test_inherit_scene_refuses_global_history_without_dirty_tabs() -> void:
 	var refused := _handler.inherit_scene({"base_path": base, "path": "res://tests/_mcp_inherited_scene.tscn"})
 	_handler._scene_tabs = SceneHandler.SceneTabs.new()
 
-	assert_is_error(refused, ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(refused, ErrorCodes.INVALID_PARAMS)
 	assert_contains(refused.error.message, "global undo history")
-	assert_contains(refused.error.message, "Save All first")
-	assert_contains(refused.error.message, "keep this editor open")
+	assert_contains(refused.error.message, "Inspector edits to external resources")
+	assert_contains(refused.error.message, "Save All, then restart the editor")
 	assert_eq(refused.error.data.reason, "editor_unsaved")
 	assert_true(tabs.switched.is_empty())
 	assert_true(tabs.closed.is_empty())
@@ -395,7 +395,7 @@ func test_inherit_scene_refuses_existing_destination() -> void:
 	_handler._scene_tabs = FakeSceneTabs.new()
 	var refused := _handler.inherit_scene({"base_path": "res://snowman.tscn", "path": "res://./main.tscn"})
 	_handler._scene_tabs = SceneHandler.SceneTabs.new()
-	assert_is_error(refused, ErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_is_error(refused, ErrorCodes.INVALID_PARAMS)
 	assert_eq(refused.error.data.reason, "destination_exists")
 
 

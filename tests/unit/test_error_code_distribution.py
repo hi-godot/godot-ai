@@ -70,7 +70,8 @@ HANDLERS_DIR = Path(__file__).resolve().parents[2] / "plugin" / "addons" / "godo
 ## MultiMesh placement adds four semantic conflicts: mutually exclusive mesh
 ## sources, an unowned target that cannot persist, a missing deferred context,
 ## and unsupported row fields.
-INVALID_PARAMS_CEILING = 143
+## Scene inheritance adds two state conflicts, unsaved edits and an occupied destination.
+INVALID_PARAMS_CEILING = 145
 
 ## Each new code should be used at least somewhere; a regression where a
 ## refactor accidentally drops every use of a code is exactly the kind of

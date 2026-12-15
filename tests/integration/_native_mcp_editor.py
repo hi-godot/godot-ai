@@ -106,13 +106,15 @@ def _stop_owned_processes(owned) -> None:
                 process.terminate()
             except psutil.NoSuchProcess:
                 continue
-    _, survivors = psutil.wait_procs(owned, timeout=5)
+    # On Windows, wait_procs opens PIDs again, including ones already reused
+    # after the editor or one of its short-lived children exited.
+    _, survivors = psutil.wait_procs([p for p in owned if p.is_running()], timeout=5)
     for process in survivors:
         try:
             process.kill()
         except psutil.NoSuchProcess:
             continue
-    _, survivors = psutil.wait_procs(survivors, timeout=5)
+    _, survivors = psutil.wait_procs([p for p in survivors if p.is_running()], timeout=5)
     assert not survivors, survivors
 
 

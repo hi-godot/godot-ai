@@ -27,9 +27,10 @@ Ops:
         in editor memory until scene_save or save_as is called.
   • inherit(base_path, path)
         Create a native inherited .tscn from a saved .tscn base. Save All
-        first. Dirty scene tabs or global undo history can block inheritance.
-        If global history still blocks it, use a fresh editor session. The
-        destination must be a fresh res:// .tscn in an existing directory.
+        first. Any edit in global undo history this session, including Inspector
+        edits to external resources, blocks inherit even after undo or Save All.
+        In that case, Save All, then restart the editor.
+        The destination must be a fresh res:// .tscn in an existing directory.
         Creating the file is not undoable.
   • instantiate(scene_path, parent_path="", name="", scene_file="", space="local",
                 position?, rotation_degrees?, scale?)

@@ -91,7 +91,7 @@ async def _inherit(tool, base_path: str, path: str, *, error: str | None = None)
 
 
 async def _expect_unsaved_editor(tool, base_path: str, path: str) -> None:
-    refusal = await _inherit(tool, base_path, path, error="VALUE_OUT_OF_RANGE")
+    refusal = await _inherit(tool, base_path, path, error="INVALID_PARAMS")
     assert refusal["data"]["reason"] == "editor_unsaved", refusal
     assert "save all" in refusal["message"].casefold(), refusal
 
@@ -186,7 +186,8 @@ async def test_native_inheritance_survives_fresh_editor(tmp_path: Path, monkeypa
             saved_base = base.read_bytes()
             tabs = await tool("scene_manage", op="get_roots")
 
-            created = await _inherit(tool, BASE, DERIVED)
+            # On case-insensitive volumes, the link must use the file's actual spelling.
+            created = await _inherit(tool, base_paths[-1], DERIVED)
             assert created["path"] == DERIVED and created["base_path"] == BASE, created
             assert created["undoable"] is False and created["reason"], created
             opened = await tool("scene_manage", op="get_roots")
@@ -207,7 +208,7 @@ async def test_native_inheritance_survives_fresh_editor(tmp_path: Path, monkeypa
 
             await _open(tool, BASE)
             tabs = await tool("scene_manage", op="get_roots")
-            refusal = await _inherit(tool, BASE, DERIVED, error="VALUE_OUT_OF_RANGE")
+            refusal = await _inherit(tool, BASE, DERIVED, error="INVALID_PARAMS")
             assert refusal["data"]["reason"] == "destination_exists", refusal
             assert derived.read_bytes() == saved_derived
             assert await tool("scene_manage", op="get_roots") == tabs
@@ -243,28 +244,107 @@ async def test_native_inheritance_survives_fresh_editor(tmp_path: Path, monkeypa
             assert grandchild.read_bytes() == saved_grandchild
 
 
+def _write_level(project: Path, http_port: int, ws_port: int) -> tuple[Path, Path]:
+    probe = Path(__file__).with_name("_inheritance_global_history_probe.gd")
+    _write_project(project, http_port, ws_port, probe=probe)
+    base = project / CLOSED_BASE.removeprefix("res://")
+    level = project / LEVEL.removeprefix("res://")
+    shutil.copyfile(project / BASE.removeprefix("res://"), base)
+    level.write_text(
+        "[gd_scene format=3]\n\n"
+        f'[ext_resource type="PackedScene" path="{CLOSED_BASE}" id="1"]\n\n'
+        '[node name="Level" type="Node2D"]\n\n'
+        '[node name="DoorBase" parent="." instance=ExtResource("1")]\n',
+        encoding="utf-8",
+    )
+    return base, level
+
+
+async def test_inheritance_rejects_broken_base_without_dialog(tmp_path: Path, monkeypatch) -> None:
+    godot = godot_bin_or_skip()
+    _isolate_editor(monkeypatch, tmp_path / "profile", godot)
+    project = tmp_path / "project"
+    async with _backend() as (client, http_port, ws_port):
+        _write_level(project, http_port, ws_port)
+        # A valid cached copy must not hide an invalid file on disk.
+        with (project / "addons/test_ports/ports.gd").open("a", encoding="utf-8") as bootstrap:
+            bootstrap.write(f'\nvar _retained_base := preload("{BASE}")\n')
+        async with _editor(client, godot, project, tmp_path / "broken.log") as (tool, session):
+            await _open(tool, LEVEL)
+            initial = await _probe_scene_edit(project, session)
+            assert initial["dialogs"] == []
+            for content in (
+                '[gd_scene format=3]\n[node name="Incomplete"',
+                '[gd_scene format=3]\n[ext_resource type="PackedScene" path="res://Missing.tscn" '
+                'id="1"]\n[node name="Broken" instance=ExtResource("1")]\n',
+            ):
+                (project / BASE.removeprefix("res://")).write_text(content, encoding="utf-8")
+                error = await _inherit(tool, BASE, DERIVED, error="RESOURCE_NOT_FOUND")
+                assert error["data"]["reason"] == "base_load_failed", error
+                assert error["data"]["base_path"] == BASE, error
+                assert await _probe_scene_edit(project, session) == initial
+                tabs = await tool("scene_manage", op="get_roots")
+                assert tabs["scenes"] == [LEVEL] and tabs["current_scene"] == LEVEL, tabs
+                assert not (project / DERIVED.removeprefix("res://")).exists()
+
+
+async def test_inheritance_preserves_scene_pinned_edit_after_save_all(
+    tmp_path: Path, monkeypatch
+) -> None:
+    godot = godot_bin_or_skip()
+    _isolate_editor(monkeypatch, tmp_path / "profile", godot)
+    project = tmp_path / "project"
+    derived = project / DERIVED.removeprefix("res://")
+
+    async with _backend() as (client, http_port, ws_port):
+        base, level = _write_level(project, http_port, ws_port)
+        (project / "Intermediate.tscn").write_text(
+            "[gd_scene format=3]\n\n"
+            f'[ext_resource type="PackedScene" path="{CLOSED_BASE}" id="1"]\n\n'
+            '[node name="DoorBase" instance=ExtResource("1")]\n',
+            encoding="utf-8",
+        )
+        original_base = base.read_bytes()
+        async with _editor(client, godot, project, tmp_path / "pinned.log") as (tool, session):
+            await _open(tool, LEVEL)
+            tabs = await tool("scene_manage", op="get_roots")
+            assert tabs["scenes"] == [LEVEL], tabs
+            initial = await _probe_scene_edit(project, session)
+            assert initial["cached_shape"] and not initial["cached_base"], initial
+            assert not initial["global_has_undo"] and not initial["global_has_redo"], initial
+            assert initial["shape_size"] == [20, 30], initial
+
+            edited = await _probe_scene_edit(project, session, "edit_shape_in_level")
+            assert edited == {**initial, "dirty": [LEVEL], "shape_size": [90, 100]}
+            await _expect_unsaved_editor(tool, CLOSED_BASE, DERIVED)
+
+            # Save All writes Level, but the live shape belongs to the closed Base.
+            saved = await _probe_scene_edit(project, session, "save_all")
+            assert saved == {**edited, "dirty": []}
+            saved_level = level.read_bytes()
+            assert base.read_bytes() == original_base and b"RectangleShape2D" not in saved_level
+            for path in (CLOSED_BASE, "res://Intermediate.tscn"):
+                refusal = await _inherit(tool, path, DERIVED, error="INVALID_PARAMS")
+                assert refusal["data"]["reason"] == "editor_unsaved", refusal
+                assert saved["shape_path"] in refusal["message"], refusal
+                current = await tool("scene_manage", op="get_roots")
+                assert current["scenes"] == tabs["scenes"] and current["current_scene"] == LEVEL
+                assert await _probe_scene_edit(project, session) == saved
+                assert base.read_bytes() == original_base and level.read_bytes() == saved_level
+                assert not derived.exists()
+
+
 async def test_inheritance_refuses_global_and_unrelated_scene_edits(
     tmp_path: Path, monkeypatch
 ) -> None:
     godot = godot_bin_or_skip()
     _isolate_editor(monkeypatch, tmp_path / "profile", godot)
     project = tmp_path / "project"
-    base = project / CLOSED_BASE.removeprefix("res://")
-    level = project / LEVEL.removeprefix("res://")
     other = project / OTHER.removeprefix("res://")
     derived = project / DERIVED.removeprefix("res://")
-    probe = Path(__file__).with_name("_inheritance_global_history_probe.gd")
 
     async with _backend() as (client, http_port, ws_port):
-        _write_project(project, http_port, ws_port, probe=probe)
-        shutil.copyfile(project / BASE.removeprefix("res://"), base)
-        level.write_text(
-            "[gd_scene format=3]\n\n"
-            f'[ext_resource type="PackedScene" path="{CLOSED_BASE}" id="1"]\n\n'
-            '[node name="Level" type="Node2D"]\n\n'
-            '[node name="DoorBase" parent="." instance=ExtResource("1")]\n',
-            encoding="utf-8",
-        )
+        base, level = _write_level(project, http_port, ws_port)
         original_base = base.read_bytes()
         original_level = level.read_bytes()
         original_other = other.read_bytes()
@@ -296,6 +376,13 @@ async def test_inheritance_refuses_global_and_unrelated_scene_edits(
                 assert await _probe_scene_edit(project, author) == edited
                 assert base.read_bytes() == original_base and level.read_bytes() == original_level
                 assert not derived.exists()
+
+            undone = await _probe_scene_edit(project, author, "undo_global")
+            assert undone == {**initial, "global_has_redo": True}
+            await _expect_unsaved_editor(tool, CLOSED_BASE, DERIVED)
+            assert await _probe_scene_edit(project, author) == undone
+            assert await tool("scene_manage", op="get_roots") == tabs
+            assert not derived.exists()
 
         async with _editor(client, godot, project, tmp_path / "dirty_tab.log") as (tool, fresh):
             assert fresh["session_id"] != author["session_id"]

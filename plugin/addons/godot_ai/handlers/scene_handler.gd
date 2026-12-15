@@ -2,6 +2,7 @@
 extends "res://addons/godot_ai/handlers/command_handler.gd"
 
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
+const ScenePlacement := preload("res://addons/godot_ai/handlers/scene_instance_placement.gd")
 
 ## Handles scene tree reading and node search.
 
@@ -256,6 +257,7 @@ func inherit_scene(params: Dictionary) -> Dictionary:
 	var preflight := _inherit_preflight(base_path, path, _scene_tabs)
 	if not preflight.is_empty():
 		return preflight
+	base_path = _base_file_spelling(base_path)
 
 	var request_id: String = params.get("_request_id", "")
 	if request_id.is_empty() or not is_instance_valid(_connection) or not _connection.is_inside_tree() or _connection.dispatcher == null or _undo_redo == null:
@@ -267,6 +269,23 @@ func inherit_scene(params: Dictionary) -> Dictionary:
 
 	_finish_inherit(_connection, _undo_redo, request_id, base_path, path, _edited_root_id(), _scene_tabs.current_path())
 	return {"_deferred": true, "_deferred_timeout_ms": _INHERIT_TIMEOUT_MSEC + 1000}
+
+
+## Godot keys its cache by path spelling. Match the saved file on
+## case-insensitive volumes so both the guard and the new link use that key.
+static func _base_file_spelling(path: String) -> String:
+	var current := "res://"
+	for part in path.trim_prefix("res://").split("/"):
+		var dir := DirAccess.open(current)
+		if dir != null and not dir.is_case_sensitive(current):
+			dir.include_hidden = true
+			var entries := dir.get_files() if dir.file_exists(part) else dir.get_directories()
+			for entry in entries:
+				if entry.nocasecmp_to(part) == 0 and dir.is_equivalent(current.path_join(part), current.path_join(entry)):
+					part = entry
+					break
+		current = current.path_join(part)
+	return current
 
 
 static func _inherit_preflight(base_path: String, path: String, tabs: SceneTabs, allow_owned_untitled: bool = false) -> Dictionary:
@@ -300,18 +319,18 @@ static func _inherit_preflight(base_path: String, path: String, tabs: SceneTabs,
 		var tab := unsaved[0] if not unsaved[0].is_empty() else "untitled scene"
 		return _inherit_unsaved_error("The editor has unsaved scene changes (%s). Use Save All first." % tab)
 	if tabs.global_history_may_be_unsaved():
-		return _inherit_unsaved_error("The editor has global undo history that may contain unsaved changes. Use Save All first. If this persists, create the inherited scene in a fresh editor session and keep this editor open.")
+		return _inherit_unsaved_error("Any edit in global undo history this session, including Inspector edits to external resources, blocks inherit until the editor restarts. Save All, then restart the editor.")
 	return {}
 
 
 static func _inherit_unsaved_error(message: String) -> Dictionary:
-	var dirty := ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, message)
+	var dirty := ErrorCodes.make(ErrorCodes.INVALID_PARAMS, message)
 	dirty.error["data"] = {"reason": "editor_unsaved"}
 	return dirty
 
 
 static func _inherit_destination_exists(path: String, details: Dictionary = {}) -> Dictionary:
-	var exists := ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "Choose a new path; destination already exists: %s" % path)
+	var exists := ErrorCodes.make(ErrorCodes.INVALID_PARAMS, "Destination already exists: %s. Choose a new path." % path)
 	exists.error["data"] = details.merged({"reason": "destination_exists"}, true)
 	return exists
 
@@ -329,6 +348,75 @@ static func _inherit_pending(connection: McpConnection, request_id: String) -> b
 static func _immediate_base(packed: PackedScene) -> String:
 	var state := packed.get_state().get_base_scene_state() if packed != null else null
 	return state.get_path() if state != null else ""
+
+
+static func _stored_properties(resource: Resource) -> Dictionary:
+	var values := {}
+	for prop in resource.get_property_list():
+		if prop.usage & PROPERTY_USAGE_STORAGE:
+			values[prop.name] = resource.get(prop.name)
+	return values
+
+
+## Walk saved values even when their parent is uncached. A closed scene can
+## still have a live embedded resource in a different scene's undo history.
+static func _changed_embedded(disk: Variant, live: Variant, owner: String, seen: Dictionary) -> String:
+	if typeof(disk) != typeof(live):
+		return owner
+	if disk is Resource:
+		if not live is Resource or disk.resource_path != live.resource_path:
+			return owner
+		if not disk.is_built_in() or seen.has(disk):
+			return ""
+		seen[disk] = true
+		var path: String = disk.resource_path
+		if not path.is_empty():
+			var cached := ResourceLoader.get_cached_ref(path)
+			if cached != null:
+				live = cached
+				owner = path
+		if disk.get_class() != live.get_class():
+			return owner
+		var saved := _stored_properties(disk)
+		var current := saved if disk == live else _stored_properties(live)
+		return _changed_embedded(saved, current, owner, seen)
+	if disk is Dictionary or disk is Array:
+		if disk.size() != live.size():
+			return owner
+		for key in (disk.keys() if disk is Dictionary else range(disk.size())):
+			if disk is Dictionary and not live.has(key):
+				return owner
+			var changed := _changed_embedded(disk[key], live[key], owner, seen)
+			if not changed.is_empty():
+				return changed
+		return ""
+	return "" if disk == live else owner
+
+
+static func _inherit_base_error(base_path: String) -> Dictionary:
+	# The editor tolerates missing dependencies on load, then shows a modal
+	# dialog on native open. Check the dependency graph and read fresh scenes.
+	var loaded := ScenePlacement.load_checked(base_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	if loaded.has("error") or not loaded.scene.can_instantiate():
+		var detail: String = loaded.error.message if loaded.has("error") else "No scene root"
+		var failed := ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Failed to load base scene %s. %s" % [base_path, detail])
+		failed.error["data"] = {"reason": "base_load_failed", "base_path": base_path}
+		return failed
+
+	var seen := {}
+	var path := base_path
+	while loaded.scenes.has(path):
+		var packed: PackedScene = loaded.scenes[path]
+		loaded.scenes.erase(path)
+		var state := packed.get_state()
+		for node in state.get_node_count():
+			for index in state.get_node_property_count(node):
+				var value: Variant = state.get_node_property_value(node, index)
+				var changed := _changed_embedded(value, value, path, seen)
+				if not changed.is_empty():
+					return _inherit_unsaved_error("Embedded resource %s differs from disk. Preserve its changes before retrying. Save All may only save the scene that uses it." % changed)
+		path = _immediate_base(packed)
+	return {}
 
 
 static func _finish_inherit(
@@ -352,6 +440,13 @@ static func _inherit_in_editor(
 	base_path: String, path: String, previous_id: int, previous_path: String,
 	deadline: int, frame: Signal,
 ) -> Dictionary:
+	# Loading a scene and reading stored properties can run tool scripts.
+	# Recheck the request and editor state afterwards, just before opening.
+	var base_error := _inherit_base_error(base_path)
+	if not base_error.is_empty():
+		return base_error
+	if not _inherit_pending(connection, request_id):
+		return {}
 	if Time.get_ticks_msec() >= deadline:
 		return ErrorCodes.make(ErrorCodes.DEFERRED_TIMEOUT, "Expired before opening the base of %s" % path)
 	var tabs := SceneTabs.new()

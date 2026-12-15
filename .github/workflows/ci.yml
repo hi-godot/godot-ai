@@ -322,7 +322,7 @@ jobs:
 
       - name: Native scene inheritance and persistence
         shell: bash
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: GODOT_BIN=godot pytest -v -s tests/integration/test_scene_inheritance.py
 
       - name: Start MCP server

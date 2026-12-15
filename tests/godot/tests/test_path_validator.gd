@@ -807,6 +807,16 @@ func test_mutation_callers_can_keep_their_own_link_contract() -> void:
 	assert_eq(McpPathValidator.path_error(_LINK_PATH + "/escape.txt", "path", true, false), null)
 
 
+func test_inherit_scene_refuses_linked_destination() -> void:
+	if not _make_dir_link():
+		skip("could not create a symlink or junction on this platform")
+		return
+	var refused := SceneHandler.new().inherit_scene({"base_path": "res://main.tscn", "path": _LINK_PATH + "/derived.tscn"})
+	assert_is_error(refused, McpErrorCodes.VALUE_OUT_OF_RANGE)
+	assert_contains(refused.error.message, "filesystem link")
+	assert_false(FileAccess.file_exists(_link_target.path_join("derived.tscn")))
+
+
 func test_scene_create_validates_the_path_it_writes() -> void:
 	## create_scene used to validate `res://x` and then write `res://x.tscn`,
 	## so a file link named `x.tscn` slipped past the check.
