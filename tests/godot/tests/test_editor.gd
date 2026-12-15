@@ -1251,6 +1251,70 @@ func test_game_failures_keep_their_code_and_report_the_cause() -> void:
 	conn.free()
 
 
+## Returns a registered but inactive session, so the send paths arm their
+## timeouts without a running game.
+class _IdleSessionPlugin:
+	extends McpDebuggerPlugin
+
+	func _game_session() -> EditorDebuggerSession:
+		return get_session(0)
+
+
+func test_command_and_control_timeouts_report_their_own_causes() -> void:
+	var host := EditorPlugin.new()
+	var plugin := _IdleSessionPlugin.new()
+	host.add_debugger_plugin(plugin)
+	var conn := _StubConnection.new()
+	_mark_game_live(plugin)
+	plugin._send_game_command(Engine.get_main_loop(), "get_ui_elements", {}, "command", conn, 60.0)
+	plugin._begin_game_debug_control("suspend", "control", conn, 60.0)
+	for rid in ["command", "control"]:
+		assert_has_key(plugin._pending, rid)
+		var pending: Dictionary = plugin._pending.get(rid, {})
+		if pending.is_empty():
+			continue
+		pending.timer.timeout.disconnect(pending.timeout_callable)
+		pending.timeout_callable.call()
+		assert_false(plugin._pending.has(rid), rid)
+	host.remove_debugger_plugin(plugin)
+	host.free()
+	assert_eq(conn.captured.size(), 2)
+	if conn.captured.size() == 2:
+		var command: Dictionary = conn.captured[0].payload.error
+		assert_eq(command.code, ErrorCodes.INTERNAL_ERROR)
+		assert_eq(command.data.sub_code, "GAME_COMMAND_TIMEOUT")
+		var control: Dictionary = conn.captured[1].payload.error
+		assert_eq(control.code, ErrorCodes.INTERNAL_ERROR)
+		assert_eq(control.data.sub_code, "GAME_CONTROL_TIMEOUT")
+		assert_eq(control.data.action, "suspend")
+	conn.free()
+
+
+func test_control_failures_report_their_own_causes() -> void:
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	_mark_game_live(plugin)
+	plugin._game_session_id = -1
+	plugin._begin_game_debug_control("suspend", "gone", conn, 1.0)
+	plugin._handle_game_debug_before(
+		"unavailable", {"action": "suspend", "connection": conn}, {"suspended": false})
+	plugin._handle_game_debug_verify("verify", {
+		"action": "next_frame", "connection": conn, "state_before": {"process_ticks": 1},
+	}, {"process_ticks": 3, "suspended": true})
+	assert_eq(conn.captured.size(), 3)
+	var expected := [
+		["GAME_NOT_READY_SESSION_GONE", null],
+		["GAME_CONTROL_UNAVAILABLE", "no_active_debugger_session"],
+		["GAME_CONTROL_VERIFICATION_FAILED", "multiple_process_ticks"],
+	]
+	for i in mini(conn.captured.size(), expected.size()):
+		var err: Dictionary = conn.captured[i].payload.error
+		assert_eq(err.code, ErrorCodes.INTERNAL_ERROR)
+		assert_eq(err.data.sub_code, expected[i][0])
+		assert_eq(err.data.get("reason"), expected[i][1])
+	conn.free()
+
+
 func test_explain_not_live_names_each_state_for_eval_and_game_tools() -> void:
 	var plugin := McpDebuggerPlugin.new()
 	var expected := {
