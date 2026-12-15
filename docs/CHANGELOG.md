@@ -9,6 +9,8 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
 
 ### Added
 
+- `node_set_property` warns when a node has no owner or a property lacks
+  storage usage, so you can check whether the edit will survive a save.
 - Use `game_manage` to start and stop profiling a running game, check
   capture status, and inspect script costs, rendering times and monitors.
   A capture shares the editor's profiler controls. Stop it before using
@@ -20,6 +22,10 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
 
 ### Fixed
 
+- Undoing a signal disconnect restores the original callable, bound
+  arguments and connection flags so saved connections survive a reopen.
+- GridMap cell writes and fills reject orientations outside 0 through 23
+  before changing any cells or adding an undo action.
 - Reloading the plugin keeps the server running while an attached client
   holds a live lease. This avoids interrupting other clients during reload.
 - Creating environments with a procedural sky no longer leaks OpenGL

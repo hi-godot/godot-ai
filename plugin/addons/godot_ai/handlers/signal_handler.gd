@@ -176,26 +176,39 @@ func disconnect_signal(params: Dictionary) -> Dictionary:
 	var method: String = resolved.method
 	var scene_root: Node = resolved.scene_root
 
-	var callable := Callable(target, method)
-	if not source.is_connected(signal_name, callable):
-		return ErrorCodes.make(ErrorCodes.INVALID_PARAMS, "Signal '%s' is not connected to %s.%s" % [signal_name, params.target, method])
+	var requested := Callable(target, method)
+	var connected := source.is_connected(signal_name, requested)
+	var connection := {}
+	if connected:
+		connection = _find_connection(source.get_signal_connection_list(signal_name), requested)
+	if not connection.has("flags"):
+		var message := "Signal '%s' is not connected to %s.%s"
+		if connected:
+			message = "Cannot uniquely identify the connection from signal '%s' to %s.%s"
+		return ErrorCodes.make(ErrorCodes.INVALID_PARAMS, message % [signal_name, params.target, method])
 
-	# Capture the connection's current flags so undo restores it exactly as it
-	# was, not unconditionally as CONNECT_PERSIST. Hardcoding PERSIST here would
-	# silently promote a runtime-only connection into one that serializes on the
-	# next save. (The connection still exists at this point — checked above.)
-	var reconnect_flags := 0
-	for conn in source.get_signal_connection_list(signal_name):
-		if conn.get("callable", Callable()) == callable:
-			reconnect_flags = int(conn.get("flags", 0))
-			break
-
+	var callable: Callable = connection.callable
 	_undo_redo.create_action("MCP: Disconnect signal %s" % signal_name)
 	_undo_redo.add_do_method(source, "disconnect", signal_name, callable)
-	_undo_redo.add_undo_method(source, "connect", signal_name, callable, reconnect_flags)
+	_undo_redo.add_undo_method(source, "connect", signal_name, callable, connection.flags)
 	_undo_redo.commit_action()
 
 	return {"data": _signal_response(source, signal_name, target, method, scene_root)}
+
+
+# is_connected() accepts a plain callable for bind()/unbind() wrappers, but
+# undo needs the stored callable and all its flags, including runtime-only 0.
+static func _find_connection(connections: Array[Dictionary], requested: Callable) -> Dictionary:
+	var fallback := {}
+	var matches := 0
+	for conn in connections:
+		var stored: Callable = conn.callable
+		if stored == requested:
+			return conn
+		if stored.get_object_id() == requested.get_object_id() and stored.get_method() == requested.get_method():
+			fallback = conn
+			matches += 1
+	return fallback if matches == 1 else {}
 
 
 func _resolve_signal_params(params: Dictionary) -> Dictionary:

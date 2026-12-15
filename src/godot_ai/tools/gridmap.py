@@ -17,7 +17,7 @@ EditorUndoRedoManager.
 item is the item id from the GridMap's MeshLibrary. Use
 gridmap_list_library_items to discover valid ids and names before placing
 cells (the 3D analogue of tileset atlas inspection). orientation is the
-GridMap baked rotation index (0..24).
+GridMap baked rotation index (0..23).
 
 Ops:
   • gridmap_set_item(path, item, map_x, map_y, map_z, orientation=0)

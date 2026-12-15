@@ -406,12 +406,14 @@ func set_property(params: Dictionary) -> Dictionary:
 
 	var found := false
 	var prop_type: int = TYPE_NIL
+	var prop_usage: int = PROPERTY_USAGE_DEFAULT
 	var prop_hint: int = PROPERTY_HINT_NONE
 	var prop_hint_string: String = ""
 	for prop in node.get_property_list():
 		if prop.name == property:
 			found = true
 			prop_type = prop.get("type", TYPE_NIL)
+			prop_usage = int(prop.get("usage", PROPERTY_USAGE_DEFAULT))
 			prop_hint = prop.get("hint", PROPERTY_HINT_NONE)
 			prop_hint_string = prop.get("hint_string", "")
 			break
@@ -532,15 +534,24 @@ func set_property(params: Dictionary) -> Dictionary:
 		_undo_redo.add_do_reference(value)
 	_undo_redo.commit_action()
 
-	return {
-		"data": {
-			"path": node_path,
-			"property": property,
-			"value": _serialize_slot(node.get(property), scene_root),
-			"old_value": _serialize_slot(old_value, scene_root),
-			"undoable": true,
-		}
+	var result_data := {
+		"path": node_path,
+		"property": property,
+		"value": _serialize_slot(node.get(property), scene_root),
+		"old_value": _serialize_slot(old_value, scene_root),
+		"undoable": true,
 	}
+	var warnings: Array[String] = []
+	if node != scene_root and node.owner == null:
+		warnings.append("Node '%s' has no owner and is not included when this scene is saved." % node_path)
+	if (prop_usage & PROPERTY_USAGE_STORAGE) == 0:
+		warnings.append(
+			"Property '%s' lacks PROPERTY_USAGE_STORAGE and is not serialized directly. " % property
+			+ "Its setter may still modify stored properties."
+		)
+	if not warnings.is_empty():
+		result_data["warnings"] = warnings
+	return {"data": result_data}
 
 
 ## Resolve the string value of a Node-typed property (#1144): a leading "/"
