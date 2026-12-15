@@ -351,6 +351,11 @@ async def test_require_writable_async_rejects_importing_after_hold_cap():
     assert data["sub_code"] == "EDITOR_IMPORTING"
     assert data["editor_state"] == "importing"
     assert data["retryable"] is True
+    assert data["next_call"] == {
+        "tool": "editor_state",
+        "arguments": {"session_id": session.session_id},
+        "reason": "Recheck live editor readiness before deciding how to recover.",
+    }
     # The hint must be an explicit, action-oriented instruction so AI callers
     # don't loop the failing write. See F-EDITOR-NOT-READY-LOOP fix.
     assert "Wait" in data["hint"] or "wait" in data["hint"]
@@ -437,6 +442,8 @@ async def test_require_writable_async_rejects_playing_after_probe_confirms():
     assert data["sub_code"] == "EDITOR_PLAYING"
     assert data["editor_state"] == "playing"
     assert data["retryable"] is False
+    assert data["next_call"]["tool"] == "editor_state"
+    assert data["next_call"]["arguments"] == {"session_id": session.session_id}
     # Hint must name the exact recovery call — this is the F-EDITOR-NOT-READY-
     # LOOP fix: cure the 89%-of-EDITOR_NOT_READYs-from-2-users retry pattern
     # by telling the LLM exactly which tool stops the stall.
@@ -583,3 +590,25 @@ async def test_playing_refusal_carries_only_fresh_game_status(game_status):
     with pytest.raises(GodotCommandError) as disconnected:
         await require_writable_async(runtime)
     assert "game_status" not in disconnected.value.data
+    assert "next_call" not in disconnected.value.data
+
+
+@pytest.mark.parametrize("readiness", ["importing", "playing"])
+def test_next_call_requires_known_session_and_live_confirmation(readiness):
+    from godot_ai.handlers._readiness import _enforce_blocking_state
+
+    unidentified = Session(
+        session_id="",
+        godot_version="4.7.2",
+        project_path="/tmp/test",
+        plugin_version="4.6.1",
+        readiness=readiness,
+    )
+    with pytest.raises(GodotCommandError) as missing:
+        _enforce_blocking_state(unidentified, live_confirmed=True)
+    assert missing.value.code == ErrorCode.EDITOR_NOT_READY
+    assert "next_call" not in missing.value.data
+
+    with pytest.raises(GodotCommandError) as unconfirmed:
+        _enforce_blocking_state(_make_session(readiness), live_confirmed=False)
+    assert "next_call" not in unconfirmed.value.data
