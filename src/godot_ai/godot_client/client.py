@@ -267,10 +267,38 @@ class GodotClient:
 
         if response.status == "error":
             error = response.error
+            data = dict(error.data) if error else {}
+            # Only suggest core, read-only tools for an unambiguous node edit.
+            # Inline Resource construction can raise the same property error,
+            # but its valid_properties describe the resource, not the node.
+            if (
+                error
+                and command == "set_property"
+                and isinstance(session_id, str)
+                and session_id.strip()
+                and "next_call" not in data
+            ):
+                path = (params or {}).get("path")
+                if isinstance(path, str) and path.strip():
+                    if error.code == ErrorCode.NODE_NOT_FOUND:
+                        data["next_call"] = {
+                            "tool": "scene_get_hierarchy",
+                            "arguments": {"session_id": session_id},
+                            "reason": "Inspect the current scene and locate the intended node.",
+                        }
+                    elif (
+                        error.code == ErrorCode.PROPERTY_NOT_ON_CLASS
+                        and "valid_properties" not in data
+                    ):
+                        data["next_call"] = {
+                            "tool": "node_get_properties",
+                            "arguments": {"path": path, "session_id": session_id},
+                            "reason": "Inspect the node's actual properties before retrying.",
+                        }
             raise GodotCommandError(
                 code=error.code if error else "UNKNOWN",
                 message=error.message if error else "Unknown error",
-                data=error.data if error else {},
+                data=data,
             )
 
         if effective_hint_policy == "discard":

@@ -101,6 +101,17 @@ Keep the top-level `EDITOR_NOT_READY` code and put the concrete reason
 in `data.sub_code`. Use `ErrorCodes.make_not_ready` and keep the Python and
 GDScript vocabularies in sync. Allow stopping a playing project.
 
+Selected structured MCP errors may also include optional `error.data.next_call`:
+`tool`, `arguments` (pinned to the original editor `session_id`), and `reason`.
+It suggests only existing read-only tools: `scene_get_hierarchy` for
+`NODE_NOT_FOUND` while editing a node property, `node_get_properties` for
+`PROPERTY_NOT_ON_CLASS` in node edits (not inline Resource validation), and
+`editor_state` for live-confirmed importing/playing rejections. Suggestions
+are advisory: the client must verify the scene and decide separately whether
+any retry is safe. Nothing executes or retries automatically. Omit the field
+without a known original session, on an inconclusive readiness probe, or
+when a write outcome is uncertain; preserve the other error metadata.
+
 `ScanSettleTracker` waits for `sources_changed` because `is_scanning()` may
 clear before script classes register. An external scan can still briefly
 appear ready before Godot installs the new root. See `FAIL_OPEN_MSEC` for

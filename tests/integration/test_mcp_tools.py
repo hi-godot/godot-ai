@@ -3862,6 +3862,13 @@ class TestReadinessGating:
 
         assert result.is_error
         assert "EDITOR_NOT_READY" in str(result.content)
+        assert result.structured_content["error"]["data"]["next_call"] == {
+            "tool": "editor_state",
+            "arguments": {"session_id": plugin.session_id},
+            "reason": "Recheck live editor readiness before deciding how to recover.",
+        }
+        with pytest.raises(TimeoutError):
+            await plugin.recv_command(timeout=0.1)
 
     async def test_write_tool_held_through_import_window_then_proceeds(
         self, mcp_stack, monkeypatch
@@ -4909,6 +4916,107 @@ class TestPerCallSessionRouting:
             assert result.data["current"] == "res://from_b.tscn"
         finally:
             await plugin_b.close()
+
+    @pytest.mark.parametrize(
+        ("code", "details", "expected_tool"),
+        [
+            ("NODE_NOT_FOUND", {"hint": "existing hint"}, "scene_get_hierarchy"),
+            ("PROPERTY_NOT_ON_CLASS", {}, "node_get_properties"),
+            ("PROPERTY_NOT_ON_CLASS", {"valid_properties": []}, None),
+            ("EDITED_SCENE_MISMATCH", {}, None),
+            ("TRANSPORT_OUTCOME_UNKNOWN", {"retryable": False}, None),
+        ],
+    )
+    async def test_property_edit_recovery_is_advisory_and_pinned(
+        self, mcp_stack, mcp_ws_port, code, details, expected_tool
+    ):
+        client, plugin_a = mcp_stack
+        plugin_b = await self._connect_second_plugin(mcp_ws_port, "recovery-b@0002")
+        path = "/Main/Label"
+        try:
+            activated = await client.call_tool(
+                "session_activate", {"session_id": plugin_b.session_id}
+            )
+            assert activated.data["status"] == "ok"
+
+            async def reject():
+                cmd = await plugin_b.recv_command()
+                assert cmd["command"] == "set_property"
+                assert cmd["params"]["path"] == path
+                await plugin_b.send_error(cmd["request_id"], code, "test rejection", data=details)
+
+            result, _ = await asyncio.gather(
+                client.call_tool(
+                    "node_set_property",
+                    {"path": path, "property": "missing", "value": 1},
+                    raise_on_error=False,
+                ),
+                reject(),
+            )
+            assert result.is_error
+            error = result.structured_content["error"]
+            assert error["code"] == code
+            assert error["message"] == "test rejection"
+            assert all(error["data"][key] == value for key, value in details.items())
+            if expected_tool is None:
+                assert error["data"] == details
+            else:
+                next_call = error["data"]["next_call"]
+                assert next_call["tool"] == expected_tool
+                expected_args = {"session_id": plugin_b.session_id}
+                if expected_tool == "node_get_properties":
+                    expected_args["path"] = path
+                assert next_call["arguments"] == expected_args
+                assert next_call["reason"]
+                # Neither editor received an automatically dispatched recovery call.
+                with pytest.raises(TimeoutError):
+                    await plugin_b.recv_command(timeout=0.1)
+                with pytest.raises(TimeoutError):
+                    await plugin_a.recv_command(timeout=0.1)
+
+                activated = await client.call_tool(
+                    "session_activate", {"session_id": plugin_a.session_id}
+                )
+                assert activated.data["status"] == "ok"
+
+                async def respond_to_read():
+                    cmd = await plugin_b.recv_command()
+                    expected_command = (
+                        "get_scene_tree"
+                        if expected_tool == "scene_get_hierarchy"
+                        else "get_node_properties"
+                    )
+                    assert cmd["command"] == expected_command
+                    await plugin_b.send_response(cmd["request_id"], {"nodes": []})
+
+                read, _ = await asyncio.gather(
+                    client.call_tool(next_call["tool"], next_call["arguments"]),
+                    respond_to_read(),
+                )
+                assert not read.is_error
+            with pytest.raises(TimeoutError):
+                await plugin_a.recv_command(timeout=0.1)
+        finally:
+            await plugin_b.close()
+
+    async def test_unknown_editor_session_omits_recovery_hint(self, mcp_stack):
+        client, plugin = mcp_stack
+        result = await client.call_tool(
+            "node_set_property",
+            {
+                "path": "/Main/Label",
+                "property": "visible",
+                "value": False,
+                "session_id": "unavailable@0000",
+            },
+            raise_on_error=False,
+        )
+        assert result.is_error
+        error = result.structured_content["error"]
+        assert error["code"] == "PLUGIN_DISCONNECTED"
+        assert "next_call" not in error["data"]
+        with pytest.raises(TimeoutError):
+            await plugin.recv_command(timeout=0.1)
 
     async def test_multimesh_placement_routes_to_pinned_editor(self, mcp_stack, mcp_ws_port):
         client, _ = mcp_stack

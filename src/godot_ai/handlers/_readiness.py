@@ -190,10 +190,16 @@ async def require_writable_async(
     ):
         return
     game_status = probe.get("game_status") if probe is not None else None
-    _enforce_blocking_state(session, game_status)
+    _enforce_blocking_state(
+        session,
+        game_status,
+        live_confirmed=probe is not None and probe.get("readiness") == session.readiness,
+    )
 
 
-def _enforce_blocking_state(session: "Session | None", game_status: object = None) -> None:
+def _enforce_blocking_state(
+    session: "Session | None", game_status: object = None, *, live_confirmed: bool = False
+) -> None:
     if session is None:
         return
     info = _READINESS_INFO.get(session.readiness)
@@ -216,6 +222,17 @@ def _enforce_blocking_state(session: "Session | None", game_status: object = Non
     sub_code = _READINESS_SUB_CODE.get(session.readiness)
     if sub_code is not None:
         data = {"sub_code": sub_code.value, **data}
+    if (
+        live_confirmed
+        and isinstance(session.session_id, str)
+        and session.session_id.strip()
+        and session.readiness in {"importing", "playing"}
+    ):
+        data["next_call"] = {
+            "tool": "editor_state",
+            "arguments": {"session_id": session.session_id},
+            "reason": "Recheck live editor readiness before deciding how to recover.",
+        }
     raise GodotCommandError(
         code=ErrorCode.EDITOR_NOT_READY,
         message=message,
