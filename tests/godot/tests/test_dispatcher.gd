@@ -641,6 +641,20 @@ func test_clear_quiesces_lazy_handlers_before_release() -> void:
 	assert_true(d._lazy_handler_cache.is_empty())
 
 
+func test_unregistering_the_last_command_tears_its_handler_down() -> void:
+	## A custom tool unregistered or replaced releases its handler without an
+	## editor exit; it gets the same release hook.
+	var d := _make_lazy_dispatcher()
+	d.register_lazy("lazy_echo_b", "fixture", &"echo")
+	d.dispatch_direct("lazy_echo", {"value": 1})
+	var instance = d._lazy_handler_cache.get("fixture")
+	d.unregister("lazy_echo", "fixture")
+	assert_eq(instance.on_teardown_calls, 0, "a sibling command still uses the handler")
+	d.unregister("lazy_echo_b", "fixture")
+	assert_eq(instance.on_teardown_calls, 1)
+	assert_true(d._lazy_handler_cache.is_empty())
+
+
 func test_release_runs_each_handler_teardown_hook_once() -> void:
 	var d := _make_lazy_dispatcher()
 	d.dispatch_direct("lazy_echo", {"value": 1})

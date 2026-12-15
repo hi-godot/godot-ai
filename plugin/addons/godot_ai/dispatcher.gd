@@ -92,6 +92,11 @@ func unregister(command_name: String, handler_key: String) -> void:
 	for entry in _lazy_commands.values():
 		if entry.get("handler", "") == handler_key:
 			return
+	## The handler is released here (a custom tool unregistered or replaced),
+	## so it gets the same on_teardown() call as at editor exit.
+	var instance: Variant = _lazy_handler_cache.get(handler_key)
+	if is_instance_valid(instance) and instance.has_method("on_teardown"):
+		instance.call("on_teardown")
 	_lazy_handler_cache.erase(handler_key)
 	_lazy_handler_specs.erase(handler_key)
 

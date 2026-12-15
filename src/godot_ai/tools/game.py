@@ -133,8 +133,11 @@ to this editor's debugger: one started with project_run, or one launched with
         rows to the newest N frames of each stream. per_frame=True adds
         per-frame timing rows, paged by per_frame_offset/per_frame_limit
         (max 2000); follow per_frame_page.next_offset for the rest. Render
-        rows use the renderer's frame number, which can trail the process
-        frame, so a row may carry only script or only render times."""
+        times are keyed by the renderer's own frame counter, not the process
+        frame: the two drift apart for good whenever a frame draws nothing
+        (low-processor mode, a minimized window), so a row's script and
+        render times can come from different moments, and a row may carry
+        only one of them."""
 
 
 def register_game_tools(mcp: FastMCP) -> None:
