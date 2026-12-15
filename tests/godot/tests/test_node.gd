@@ -720,6 +720,104 @@ func _build_temp_chain(names: Array[String]) -> Dictionary:
 
 # ----- set_property -----
 
+
+func test_set_property_ownerless_non_root_warns_and_remains_undoable() -> void:
+	var scene_root := EditorInterface.get_edited_scene_root()
+	var ghost := Node2D.new()
+	ghost.name = "_McpOwnerlessWarning"
+	scene_root.add_child(ghost)
+	track(ghost)
+	assert_eq(ghost.owner, null, "precondition: unowned non-root")
+	var result := _handler.set_property({
+		"path": "/Main/_McpOwnerlessWarning",
+		"property": "position",
+		"value": {"x": 42, "y": 0},
+	})
+	assert_has_key(result, "data")
+	assert_true(result.data.undoable, "ownerless writes still succeed with undo")
+	assert_has_key(result.data, "warnings")
+	assert_eq(result.data.warnings.size(), 1)
+	assert_contains(result.data.warnings[0], "no owner")
+	assert_eq(ghost.position, Vector2(42, 0), "mutation must still happen")
+	assert_true(editor_undo(_undo_redo), "ownerless property undo must work")
+	assert_eq(ghost.position, Vector2.ZERO)
+	assert_true(editor_redo(_undo_redo), "ownerless property redo must work")
+	assert_eq(ghost.position, Vector2(42, 0))
+	assert_true(editor_undo(_undo_redo), "restore ownerless probe")
+
+
+func test_set_property_owned_node_has_no_persistence_warning() -> void:
+	var scene_root := EditorInterface.get_edited_scene_root()
+	var owned := Node2D.new()
+	owned.name = "_McpOwnedWarningControl"
+	scene_root.add_child(owned)
+	owned.owner = scene_root
+	track(owned)
+	assert_eq(owned.owner, scene_root)
+	var result := _handler.set_property({
+		"path": "/Main/_McpOwnedWarningControl",
+		"property": "position",
+		"value": {"x": 13, "y": 0},
+	})
+	assert_has_key(result, "data")
+	assert_true(result.data.undoable, "owned writes still succeed with undo")
+	assert_true(not result.data.has("warnings"), "owned node with stored property has no warning")
+	assert_eq(owned.position, Vector2(13, 0))
+	assert_true(editor_undo(_undo_redo), "owned property undo must work")
+	assert_eq(owned.position, Vector2.ZERO)
+
+
+func test_set_property_scene_root_has_no_ownerless_warning() -> void:
+	var scene_root := EditorInterface.get_edited_scene_root() as Node3D
+	assert_eq(scene_root.owner, null, "scene root normally has no owner")
+	var original_visible := scene_root.visible
+	var result := _handler.set_property({
+		"path": "/Main",
+		"property": "visible",
+		"value": not original_visible,
+	})
+	assert_has_key(result, "data")
+	assert_true(result.data.undoable, "root write still succeeds with undo")
+	assert_true(not result.data.has("warnings"), "root must not be flagged for null owner")
+	assert_eq(scene_root.visible, not original_visible)
+	assert_true(editor_undo(_undo_redo), "root property undo must work")
+	assert_eq(scene_root.visible, original_visible)
+
+
+func test_set_property_nonstorage_warns_about_direct_serialization() -> void:
+	var scene_root := EditorInterface.get_edited_scene_root()
+	var transient := Node.new()
+	transient.name = "_McpTransientWarning"
+	scene_root.add_child(transient)
+	transient.owner = scene_root
+	track(transient)
+	var script := load("res://tests/_mcp_nonstorage_fixture.gd") as Script
+	assert_ne(script, null, "non-storage fixture must load")
+	transient.set_script(script)
+	assert_eq(transient.get("transient_probe"), 7)
+	var usage := -1
+	for prop: Dictionary in transient.get_property_list():
+		if prop.name == "transient_probe":
+			usage = int(prop.usage)
+	assert_true(usage >= 0 and (usage & PROPERTY_USAGE_STORAGE) == 0)
+	var result := _handler.set_property({
+		"path": "/Main/_McpTransientWarning",
+		"property": "transient_probe",
+		"value": 99,
+	})
+	assert_has_key(result, "data")
+	assert_true(result.data.undoable, "non-storage write still succeeds with undo")
+	assert_has_key(result.data, "warnings")
+	assert_eq(result.data.warnings.size(), 1)
+	assert_contains(result.data.warnings[0], "not serialized directly")
+	assert_contains(result.data.warnings[0], "setter")
+	assert_eq(transient.get("transient_probe"), 99, "setter must run")
+	assert_true(editor_undo(_undo_redo), "non-storage property undo must work")
+	assert_eq(transient.get("transient_probe"), 7)
+	assert_true(editor_redo(_undo_redo), "non-storage property redo must work")
+	assert_eq(transient.get("transient_probe"), 99)
+	assert_true(editor_undo(_undo_redo), "restore transient probe")
+
 func test_set_property_float() -> void:
 	var result := _handler.set_property({
 		"path": "/Main/Camera3D",
