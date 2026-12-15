@@ -46,6 +46,14 @@ func _process(_delta: float) -> void:
 		"global_has_undo": history != null and history.has_undo(),
 		"global_has_redo": history != null and history.has_redo(),
 	}
-	var receipt := FileAccess.open("res://.scene-edit-receipt", FileAccess.WRITE)
+	# Windows can deny a concurrent read while the writer still holds the file.
+	const PENDING := "res://.scene-edit-receipt.tmp"
+	var receipt := FileAccess.open(PENDING, FileAccess.WRITE)
+	if receipt == null:
+		push_error("Could not create scene edit receipt: %s" % error_string(FileAccess.get_open_error()))
+		return
 	receipt.store_string(JSON.stringify(result))
 	receipt.close()
+	var err := DirAccess.rename_absolute(PENDING, "res://.scene-edit-receipt")
+	if err != OK:
+		push_error("Could not publish scene edit receipt: %s" % error_string(err))
