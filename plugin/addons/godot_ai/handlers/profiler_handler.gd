@@ -453,6 +453,10 @@ var _capture := Capture.new()
 ## The game's function id -> its slot in _capture, from the signatures the
 ## game announces before the first frame that uses each id.
 var _slot_by_id := {}
+## Signatures that arrived while the script stream waited for an answer
+## (id -> signature), since the last answer. The game announces each id once,
+## so if that answer was lost they name the capture's functions; see _gate.
+var _held_signatures := {}
 var _custom_monitor_names: Array = []
 var _hardware := {}
 
@@ -660,10 +664,19 @@ func _gate(msg: String, data: Array) -> bool:
 	if _owed_totals > 0 and msg.begins_with("servers:"):
 		if msg == "servers:profile_total":
 			_owed_totals -= 1
+			## Signatures before an answer belong to the stream it ends.
+			_held_signatures.clear()
 			used = true
 		elif _answer_overdue("scripts", msg == "servers:profile_frame" or msg == "servers:function_signature"):
 			_owed_totals = 0
+			## The answer was lost: the signatures held since the last answer
+			## include the new stream's, sent once each and newest last.
+			for id in _held_signatures:
+				_slot_by_id[id] = _capture.slot_for(_held_signatures[id])
+			_held_signatures.clear()
 		else:
+			if msg == "servers:function_signature" and data.size() == 2:
+				_held_signatures[int(data[1])] = str(data[0])
 			used = true
 	elif _owed_infos > 0 and msg.begins_with("visual:"):
 		if msg == "visual:hardware_info":
@@ -834,6 +847,7 @@ func _reset() -> void:
 	_dropped_frames = 0
 	_stopped_msec = 0
 	_slot_by_id = {}
+	_held_signatures = {}
 	_start_marker_lost = []
 	_render_floor = -1.0
 	_scripts_interrupted = false
@@ -1240,9 +1254,17 @@ static func summarize_monitors(capture: Capture, custom_offset: int = 0) -> Dict
 		var s := series.stats()
 		s["last"] = series.last()
 		out.builtin[builtin_names[index]] = s
+	## Placeholders keep the game's monitor order for the current layout;
+	## columns from an earlier layout take the free names after them.
 	var custom: Dictionary = capture.custom_series.duplicate()
+	var leftovers: Array = capture.unresolved.duplicate()
+	for i in capture.custom_unnamed:
+		if custom.has("custom_%d" % i):
+			leftovers.push_front(capture.custom_unnamed[i])
+		else:
+			custom["custom_%d" % i] = capture.custom_unnamed[i]
 	var next_id := 0
-	for series in capture.unresolved + capture.custom_unnamed.values():
+	for series in leftovers:
 		while custom.has("custom_%d" % next_id):
 			next_id += 1
 		custom["custom_%d" % next_id] = series

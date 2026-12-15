@@ -1121,3 +1121,41 @@ func test_stop_with_no_further_packets_disconnects_after_timeout() -> void:
 	_handler.profiler_status({})
 	assert_false(debugger.is_connected("debug_data", _handler._on_debug_data))
 	_handler.on_teardown()
+
+
+func test_a_lost_answer_keeps_the_new_function_names() -> void:
+	## The game announces each function id once. When its answer to a toggle
+	## is lost, the signatures sent while the handler waited still name the
+	## frames recorded after the timeout.
+	var debugger: Node = _start_capture(["scripts"])[1]
+	debugger.emit_signal("debug_data", "servers:function_signature", ["res://a.gd::1::fresh", 0])
+	_handler._owed_since_msec -= ProfilerHandler.START_MARKER_TIMEOUT_MSEC + 1
+	debugger.emit_signal("debug_data", "servers:profile_frame", _one_function_frame(1, 0))
+	var data: Dictionary = _handler.profiler_get({}).data
+	assert_eq(data.functions.map(func(f): return f.function), ["fresh"])
+	assert_eq(data.start_marker_lost, ["scripts"])
+	_handler.on_teardown()
+
+
+func test_an_answer_drops_the_signatures_held_before_it() -> void:
+	var debugger: Node = _start_capture(["scripts"])[1]
+	_handler.profiler_stop({})
+	_handler.profiler_start({"profilers": ["scripts"]})
+	debugger.emit_signal("debug_data", "servers:function_signature", ["res://old.gd::1::stale", 0])
+	debugger.emit_signal("debug_data", "servers:profile_total", [])  # the first start's off
+	debugger.emit_signal("debug_data", "servers:function_signature", ["res://b.gd::1::fresh", 1])
+	_handler._owed_since_msec -= ProfilerHandler.START_MARKER_TIMEOUT_MSEC + 1
+	debugger.emit_signal("debug_data", "servers:profile_frame", _one_function_frame(1, 1))
+	var data: Dictionary = _handler.profiler_get({}).data
+	assert_eq(data.functions.map(func(f): return f.function), ["fresh"])
+	assert_false(_handler._slot_by_id.has(0), "the stale signature was dropped at the answer")
+	_handler.on_teardown()
+
+
+func test_placeholders_follow_the_current_layout_first() -> void:
+	var capture := ProfilerHandler.Capture.new()
+	capture.add_monitor_frame([], [10, 11], 0)
+	capture.add_monitor_frame([], [20], 0)
+	var summary := ProfilerHandler.summarize_monitors(capture)
+	assert_eq(summary.custom["custom_0"].last, 20.0, "the current layout's first column")
+	assert_eq(summary.custom.keys(), ["custom_0", "custom_1", "custom_2"])
