@@ -140,6 +140,9 @@ requires a .NET editor. Run the build separately to see compiler errors.
 
 ## Security
 
+Connect only AI clients you trust. They can [run project code in the
+editor](plugin-architecture.md#security-model) with your account’s permissions.
+
 The updater verifies the release signature and every file before installation.
 Keep Godot AI up to date and follow the
 [security advisories](https://github.com/hi-godot/godot-ai/security/advisories).
