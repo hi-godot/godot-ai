@@ -233,13 +233,17 @@ partial reports and any nonzero exit even if the editor survived.
 
 Locked profiles permit only `CONNECTION` and `EDITOR_NOT_READY`, only for the
 affected target while an explicit reload window is open. The window opens only
-after that target's worker calls drain in `multi-editor`; `reload-churn` opens
-it immediately before reload so it retains load-through-reload semantics. Both
-close after exactly one distinct authenticated replacement with the original
-editor PID + canonical project path is pinned and the scratch scene is
-recovered. A call that started inside a reload window or crossed a recorded
-reload epoch remains attributed to that reload even if its timeout is observed
-after recovery. These errors are counted separately as reload transients.
+after that target's workers finish their current operations in `multi-editor`.
+In `reload-churn` it opens immediately before reload so work continues during
+the reload. Both close after exactly one distinct authenticated replacement
+with the original editor PID and canonical project path is pinned and the
+scratch scene is recovered. In `multi-editor`, sibling workers retire their old
+clients before reload and must also prove a pinned `editor_state` read with
+fresh clients before the target resumes.
+
+A call that started inside a reload window or crossed a recorded reload epoch
+remains attributed to that reload even if its timeout is observed after
+recovery. These errors are counted separately as reload transients.
 
 Every other error, and every error outside that window, is unexpected and fails
 the locked contract. `SESSION` is never tolerated; it indicates stale or

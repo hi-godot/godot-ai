@@ -71,6 +71,14 @@ func test_create_target_not_world_environment() -> void:
 	assert_contains(result.error.message, "WorldEnvironment")
 
 
+func test_procedural_skies_survive_until_draw_only_on_gles3() -> void:
+	var first: WeakRef = weakref(EnvironmentHandler._create_sky(ProceduralSkyMaterial.new()))
+	var second: WeakRef = weakref(EnvironmentHandler._create_sky(ProceduralSkyMaterial.new()))
+	var needs_draw := DisplayServer.get_name() != "headless" and RenderingServer.get_current_rendering_method() == "gl_compatibility"
+	assert_eq(first.get_ref() != null, needs_draw, "First sky lifetime after dropping the caller's reference")
+	assert_eq(second.get_ref() != null, needs_draw, "Second sky in the same frame")
+
+
 # ----- inline assign happy paths -----
 
 func test_create_default_assigns_environment_with_sky() -> void:

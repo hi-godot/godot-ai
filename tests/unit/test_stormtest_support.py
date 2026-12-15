@@ -727,6 +727,106 @@ def test_canonical_sha_is_order_independent():
     assert support.canonical_sha256({"a": 1, "b": 2}) == support.canonical_sha256({"b": 2, "a": 1})
 
 
+@pytest.fixture
+def storm(monkeypatch):
+    """Import the real worker loop with no CLI arguments or venv re-exec."""
+    import sys
+
+    script = ROOT / "script/stormtest.py"
+    monkeypatch.setattr(sys, "argv", [str(script)])
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    for key in os.environ.copy():
+        if key.startswith("SS_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("SS_NO_REEXEC", "1")
+    spec = importlib.util.spec_from_file_location("stormtest", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("stalled", [False, True])
+async def test_monitor_shutdown_drains_heartbeat_before_bounded_cancellation(storm, stalled):
+    shutdown = asyncio.Event()
+    started = asyncio.Event()
+
+    async def heartbeat():
+        started.set()
+        await shutdown.wait()
+        if stalled:
+            await asyncio.Event().wait()
+        return "response consumed"
+
+    storm.CLOSE_TIMEOUT = 0.05 if stalled else 1
+    task = asyncio.create_task(heartbeat())
+    await started.wait()
+    assert await storm._stop_health_monitors([task], shutdown)
+    assert shutdown.is_set()
+    assert task.cancelled() is stalled
+    if not stalled:
+        assert task.result() == "response consumed"
+
+
+@pytest.mark.parametrize("failed_proof", [False, True])
+async def test_multi_editor_rotates_peer_clients_before_resuming(storm, failed_proof):
+    from unittest.mock import AsyncMock
+
+    storm.PROFILE_ID = "multi-editor"
+    storm.IS_LOCKED = True
+    target = dict(id="default", url="http://127.0.0.1:8000/mcp", session_id="old")
+    leader, peer = (storm.Worker(i, target, i) for i in range(2))
+    leader.client = AsyncMock()
+    old = peer.client = AsyncMock()
+    storm.LIVE_WORKERS[target["id"]].update([leader, peer])
+    other = storm.Worker(2, dict(target, id="other"), 1)
+    other.client = AsyncMock()
+    storm.LIVE_WORKERS["other"].add(other)
+    ready = storm.TARGET_READY[target["id"]]
+    replacement = AsyncMock()
+
+    async def repin(worker, previous):
+        assert previous == "old"
+        assert not ready.is_set()
+        old.__aexit__.assert_awaited_once()
+        worker.target["session_id"] = "new"
+        return True
+
+    async def prove(tool, params):
+        assert not ready.is_set()
+        assert (tool, params) == ("editor_state", {"session_id": "new"})
+        if failed_proof:
+            raise ConnectionError("lost replacement")
+
+    replacement.call_tool.side_effect = prove
+    storm._repin_locked_target = repin
+    storm._recover_locked_scratch = AsyncMock(return_value=True)
+    storm._open_client = AsyncMock(return_value=replacement)
+
+    async with storm._worker_slot(peer):
+        rotation = asyncio.create_task(storm._do_locked_reload(leader))
+        await asyncio.sleep(0)
+        assert not ready.is_set()
+        leader.client.call_tool.assert_not_awaited()
+        old.__aexit__.assert_not_awaited()
+    await asyncio.wait_for(rotation, timeout=2)
+    assert ready.is_set()
+    storm._open_client.assert_awaited_once_with(target["url"])
+    other.client.__aexit__.assert_not_awaited()
+    old.call_tool.assert_not_awaited()
+    replacement.call_tool.assert_awaited_once_with("editor_state", {"session_id": "new"})
+    assert storm.M["reloads_survived"] == int(not failed_proof)
+    assert storm.M["unexpected_errors"] == int(failed_proof)
+    assert storm.ABORTED[0] is failed_proof
+    if failed_proof:
+        assert peer.client is None
+        replacement.__aexit__.assert_awaited_once()
+    else:
+        assert peer.client is replacement
+        replacement.call_tool.side_effect = None
+        await peer.call("scene_save", {})
+        replacement.call_tool.assert_called_with("scene_save", {"session_id": "new"})
+
+
 @pytest.mark.parametrize(
     "locked,explicit,trace_pin,expected",
     [
@@ -738,48 +838,27 @@ def test_canonical_sha_is_order_independent():
     ],
 )
 def test_exploratory_explicit_route_cannot_be_unpinned_by_trace(
-    locked, explicit, trace_pin, expected
+    storm, locked, explicit, trace_pin, expected
 ):
-    from collections import defaultdict
     from unittest.mock import AsyncMock
 
-    tree = ast.parse((ROOT / "script/stormtest.py").read_text(encoding="utf-8"))
-    function = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "worker_loop"
-    )
     observed = []
 
     async def operation(worker):
         observed.append(worker.session_pinned)
 
-    namespace = {
-        "Worker": object,
-        "asyncio": asyncio,
-        "defaultdict": defaultdict,
-        "IS_LOCKED": locked,
-        "WAVES": 1,
-        "STOP": [False],
-        "TRACE_BY_WORKER": {0: [[0, 0, 0, 0, trace_pin]]},
-        "TRACE": [{"operations": ["test"]}],
-        "OPERATION_BY_NAME": {"test": operation},
-        "M": {"scheduled_operations": 0},
-        "_hard_close": AsyncMock(),
-    }
-    exec(compile(ast.Module(body=[function], type_ignores=[]), "stormtest.py", "exec"), namespace)
-    worker = SimpleNamespace(
-        wi=0,
-        connect=AsyncMock(return_value=True),
-        ensure_container=AsyncMock(),
-        is_chaos=False,
-        client=object(),
-        target={"session_id": explicit},
-        session_pinned=False,
-    )
-    asyncio.run(namespace["worker_loop"](worker))
+    storm.IS_LOCKED = locked
+    storm.WAVES = 1
+    storm.TRACE_BY_WORKER = {0: [[0, 0, 0, 0, trace_pin]]}
+    storm.TRACE = [{"operations": ["test"]}]
+    storm.OPERATION_BY_NAME = {"test": operation}
+    worker = storm.Worker(0, {"id": "default", "session_id": explicit}, 1)
+    worker.connect = AsyncMock(return_value=True)
+    worker.ensure_container = AsyncMock()
+    asyncio.run(storm.worker_loop(worker))
     assert observed == [expected]
-    assert namespace["M"]["scheduled_operations"] == 1
+    assert storm.M["scheduled_operations"] == 1
+    assert not storm.LIVE_WORKERS["default"]
     assert worker.client is None
 
 

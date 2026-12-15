@@ -56,7 +56,9 @@ leaves it running. A plugin-launched backend is stopped only with its matching
 owned-process grant, except when `keep_server_on_exit` is enabled or a live
 attach lease requires continuity; in either case the plugin deliberately
 detaches. Lease counts are finite and authenticated like every other HTTP
-route.
+route. During planned teardown the plugin disconnects its socket-loss listener
+before closing the socket. This keeps the authenticated status endpoint
+available until the lifecycle checks for live leases.
 
 On socket loss, probe before launching. A lost connection never authorizes
 stopping a healthy backend. Repeated losses back off for 1, 2, 4, 8 and 16

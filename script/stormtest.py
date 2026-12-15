@@ -470,7 +470,7 @@ TRACE_BY_WORKER: dict[int, list[list[int]]] = {}
 TARGET_READY = {target["id"]: asyncio.Event() for target in TARGETS}
 TARGET_REPINNED = {target["id"]: asyncio.Event() for target in TARGETS}
 TARGET_ROTATION_LOCKS = {target["id"]: asyncio.Lock() for target in TARGETS}
-TARGET_ACTIVE_CALLS = Counter({target["id"]: 0 for target in TARGETS})
+TARGET_ACTIVE_OPERATIONS = Counter({target["id"]: 0 for target in TARGETS})
 TARGET_GENERATIONS = Counter({target["id"]: 0 for target in TARGETS})
 TARGET_RELOAD_EPOCHS = Counter({target["id"]: 0 for target in TARGETS})
 TARGET_IDENTITIES: dict[str, dict] = {}
@@ -688,6 +688,17 @@ class Worker:
         self.seq += 1
         return f"n{self.local_worker}_{self.seq}"
 
+    async def connect_once(self) -> None:
+        """Open a fresh transport and prove the current route before publishing it."""
+        client = await _open_client(self.target["url"])
+        try:
+            async with asyncio.timeout(CALL_TIMEOUT):
+                await client.call_tool("editor_state", self.routed({}, force_session=True))
+        except BaseException:
+            await _hard_close(client)
+            raise
+        self.client = client
+
     async def connect(self) -> bool:
         """(Re)establish this worker's MCP connection. Retries until timeout."""
         if IS_LOCKED or self.target["session_id"]:
@@ -700,15 +711,10 @@ class Worker:
             attempt += 1
             if IS_LOCKED or self.target["session_id"]:
                 await TARGET_REPINNED[self.target["id"]].wait()
-            c = None
             try:
-                c = await _open_client(self.target["url"])
-                async with asyncio.timeout(CALL_TIMEOUT):
-                    await c.call_tool("editor_state", self.routed({}, force_session=True))
-                self.client = c
+                await self.connect_once()
                 return True
             except Exception as error:
-                await _hard_close(c)
                 code = _err_code(error)
                 if IS_LOCKED and code.startswith("SESSION"):
                     _record_admin_error(code, "qualification.worker_reconnect")
@@ -723,55 +729,49 @@ class Worker:
     async def call(self, tool: str, params: dict, op_label: str | None = None):
         """Instrumented single tool call. Records metrics, re-raises on failure."""
         target_id = self.target["id"]
-        if IS_LOCKED:
-            await TARGET_READY[target_id].wait()
         reload_epoch = TARGET_RELOAD_EPOCHS[target_id]
         started_during_reload = RELOAD_WINDOWS[target_id]
-        TARGET_ACTIVE_CALLS[target_id] += 1
         label = op_label or tool
+        params = self.routed(params)
+        M["calls"] += 1
+        DOMAIN_CALLS[tool_domain(tool)] += 1
+        if self.target["session_id"] and self.session_pinned:
+            M["session_pinned_calls"] += 1
+        else:
+            M["session_unpinned_calls"] += 1
+        t0 = time.perf_counter()
         try:
-            params = self.routed(params)
-            M["calls"] += 1
-            DOMAIN_CALLS[tool_domain(tool)] += 1
-            if self.target["session_id"] and self.session_pinned:
-                M["session_pinned_calls"] += 1
+            async with asyncio.timeout(CALL_TIMEOUT):
+                res = await self.client.call_tool(tool, params)
+            LAT[label].append((time.perf_counter() - t0) * 1000.0)
+            M["ok"] += 1
+            M["by_op_ok"][label] += 1
+            return res
+        except Exception as exc:  # ToolError, connection errors, timeouts
+            LAT[label].append((time.perf_counter() - t0) * 1000.0)
+            M["err"] += 1
+            M["by_op_err"][label] += 1
+            code = _err_code(exc)
+            M["err_codes"][code] += 1
+            ERR_BY_OP[label][code] += 1
+            disposition = error_disposition(
+                code,
+                reload_window_open=(
+                    started_during_reload
+                    or RELOAD_WINDOWS[target_id]
+                    or TARGET_RELOAD_EPOCHS[target_id] != reload_epoch
+                ),
+            )
+            ERROR_DISPOSITIONS[disposition] += 1
+            if disposition == "tolerated_reload_transient":
+                M["tolerated_reload_transient_errors"] += 1
             else:
-                M["session_unpinned_calls"] += 1
-            t0 = time.perf_counter()
-            try:
-                async with asyncio.timeout(CALL_TIMEOUT):
-                    res = await self.client.call_tool(tool, params)
-                LAT[label].append((time.perf_counter() - t0) * 1000.0)
-                M["ok"] += 1
-                M["by_op_ok"][label] += 1
-                return res
-            except Exception as exc:  # ToolError, connection errors, timeouts
-                LAT[label].append((time.perf_counter() - t0) * 1000.0)
-                M["err"] += 1
-                M["by_op_err"][label] += 1
-                code = _err_code(exc)
-                M["err_codes"][code] += 1
-                ERR_BY_OP[label][code] += 1
-                disposition = error_disposition(
-                    code,
-                    reload_window_open=(
-                        started_during_reload
-                        or RELOAD_WINDOWS[target_id]
-                        or TARGET_RELOAD_EPOCHS[target_id] != reload_epoch
-                    ),
-                )
-                ERROR_DISPOSITIONS[disposition] += 1
-                if disposition == "tolerated_reload_transient":
-                    M["tolerated_reload_transient_errors"] += 1
-                else:
-                    M["unexpected_errors"] += 1
-                if IS_LOCKED and code.startswith("SESSION"):
-                    _abort(f"target {target_id}: stale or misrouted session during {label}")
-                if code == "CONNECTION":
-                    raise
-                return None
-        finally:
-            TARGET_ACTIVE_CALLS[target_id] -= 1
+                M["unexpected_errors"] += 1
+            if IS_LOCKED and code.startswith("SESSION"):
+                _abort(f"target {target_id}: stale or misrouted session during {label}")
+            if code == "CONNECTION":
+                raise
+            return None
 
     def pick_node(self) -> str | None:
         generation = TARGET_GENERATIONS[self.target["id"]]
@@ -1291,15 +1291,37 @@ def prepare_operation_trace() -> None:
         save_trace(TRACE_OUT, TRACE[0])
 
 
-async def worker_loop(w: Worker):
-    if not await w.connect():
-        _abort(
-            f"worker {w.wi} could not reach the editor on initial connect — "
-            f"is it running with the plugin enabled?"
-        )
-        return
+# Only multi-editor drains work. Track complete operations so a reload cannot
+# split a multi-call mutation or race its worker's connection setup/teardown.
+LIVE_WORKERS: dict[str, set[Worker]] = defaultdict(set)
+
+
+@asynccontextmanager
+async def _worker_slot(w: Worker):
+    target_id = w.target["id"]
+    if _blocks_workers_during_rotation():
+        await TARGET_READY[target_id].wait()
+    TARGET_ACTIVE_OPERATIONS[target_id] += 1
     try:
-        await w.ensure_container()
+        yield
+    finally:
+        TARGET_ACTIVE_OPERATIONS[target_id] -= 1
+
+
+async def worker_loop(w: Worker):
+    peers = LIVE_WORKERS[w.target["id"]]
+    try:
+        async with _worker_slot(w):
+            if STOP[0]:
+                return
+            if not await w.connect():
+                _abort(
+                    f"worker {w.wi} could not reach the editor on initial connect — "
+                    f"is it running with the plugin enabled?"
+                )
+                return
+            peers.add(w)
+            await w.ensure_container()
         entries_by_wave: dict[int, list[list[int]]] = defaultdict(list)
         for entry in TRACE_BY_WORKER[w.wi]:
             entries_by_wave[entry[1]].append(entry)
@@ -1319,29 +1341,34 @@ async def worker_loop(w: Worker):
                 w.session_pinned = bool(entry[4]) or (
                     not IS_LOCKED and bool(w.target["session_id"])
                 )
-                M["scheduled_operations"] += 1
-                try:
-                    await op(w)
-                except Exception as exc:
-                    # connection-class failure -> try to reconnect (reload window or crash)
-                    code = _err_code(exc)
-                    if code == "CONNECTION":
-                        M["reconnects"] += 1
-                        ok = await w.connect()
-                        if not ok:
-                            _abort(
-                                f"worker {w.wi} reconnect failed after a CONNECTION "
-                                f"error (wave {wave}) — server did not return within "
-                                f"the reconnect window"
-                            )
-                            break
-                        w.nodes.clear()  # scene may have reset after reload
-                        await w.ensure_container()
-                    else:
-                        M["by_op_err"]["UNCAUGHT"] += 1
-            # tiny yield so workers interleave but stay hot
-            await asyncio.sleep(0)
+                async with _worker_slot(w):
+                    if STOP[0]:
+                        break
+                    M["scheduled_operations"] += 1
+                    try:
+                        await op(w)
+                    except Exception as exc:
+                        # connection-class failure -> try to reconnect (reload window or crash)
+                        code = _err_code(exc)
+                        if code == "CONNECTION":
+                            M["reconnects"] += 1
+                            ok = await w.connect()
+                            if not ok:
+                                _abort(
+                                    f"worker {w.wi} reconnect failed after a CONNECTION "
+                                    f"error (wave {wave}) — server did not return within "
+                                    f"the reconnect window"
+                                )
+                                break
+                            w.nodes.clear()  # scene may have reset after reload
+                            await w.ensure_container()
+                        else:
+                            M["by_op_err"]["UNCAUGHT"] += 1
+            # Leave the live set before yielding at the end of the final wave.
+            if wave + 1 < WAVES:
+                await asyncio.sleep(0)
     finally:
+        peers.discard(w)
         await _hard_close(w.client)
         w.client = None
 
@@ -1354,14 +1381,14 @@ def _blocks_workers_during_rotation() -> bool:
     return PROFILE_ID == "multi-editor"
 
 
-async def _drain_target_calls(target_id: str) -> bool:
+async def _drain_target_operations(target_id: str) -> bool:
     deadline = time.monotonic() + CALL_TIMEOUT
-    while TARGET_ACTIVE_CALLS[target_id] and time.monotonic() < deadline:
+    while TARGET_ACTIVE_OPERATIONS[target_id] and time.monotonic() < deadline:
         await asyncio.sleep(0.01)
-    if TARGET_ACTIVE_CALLS[target_id]:
+    if TARGET_ACTIVE_OPERATIONS[target_id]:
         _record_admin_error("CONNECTION", "qualification.rotation_barrier")
         _abort(
-            f"target {target_id}: {TARGET_ACTIVE_CALLS[target_id]} worker calls did not "
+            f"target {target_id}: {TARGET_ACTIVE_OPERATIONS[target_id]} worker operations did not "
             "drain before reload"
         )
         return False
@@ -1486,22 +1513,32 @@ async def _do_locked_reload(w: Worker) -> None:
     target_id = w.target["id"]
     async with TARGET_ROTATION_LOCKS[target_id]:
         M["reloads_attempted"] += 1
+        attempt = M["reloads_attempted"]
         previous_session = w.target["session_id"]
         ready = TARGET_READY[target_id]
         repinned = TARGET_REPINNED[target_id]
         blocks_workers = _blocks_workers_during_rotation()
-        repinned.clear()
         if blocks_workers:
             ready.clear()
         try:
-            if blocks_workers and not await _drain_target_calls(target_id):
+            if blocks_workers and not await _drain_target_operations(target_id):
                 return
+            # A worker inside connect() may still need the repin gate to drain.
+            repinned.clear()
             TARGET_RELOAD_EPOCHS[target_id] += 1
             RELOAD_WINDOWS[target_id] = True
             t_reload = time.monotonic()
+            # Restarting an owned server rotates the HTTP capability as well as the
+            # session ID. Retire idle clients while the old server can still
+            # accept their disconnects. Never touch a different target.
+            peers = LIVE_WORKERS[target_id] - {w} if blocks_workers else set()
+            if peers:
+                await asyncio.gather(*(_hard_close(peer.client) for peer in peers))
+                for peer in peers:
+                    peer.client = None
             print(
                 "  [chaos] >>> editor_reload_plugin (locked wave) — "
-                f"attempt #{M['reloads_attempted']} target={target_id}"
+                f"attempt #{attempt} target={target_id}"
             )
             try:
                 async with asyncio.timeout(CALL_TIMEOUT):
@@ -1520,10 +1557,24 @@ async def _do_locked_reload(w: Worker) -> None:
                 return
             if not await _recover_locked_scratch(w):
                 return
-            M["reload_recovery_s"].append(time.monotonic() - t_reload)
+            if peers:
+                results = await asyncio.gather(
+                    *(peer.connect_once() for peer in peers), return_exceptions=True
+                )
+                for result in results:
+                    if isinstance(result, BaseException):
+                        if not isinstance(result, Exception):
+                            raise result
+                        code = _err_code(result)
+                        _record_admin_error(code, "qualification.worker_reconnect")
+                        _abort(f"target {target_id}: worker transport recovery failed: {code}")
+                        return
+            elapsed = time.monotonic() - t_reload
+            M["reload_recovery_s"].append(elapsed)
             M["reloads_survived"] += 1
             print(
                 "  [chaos] <<< replacement proven and scratch recovered "
+                f"attempt #{attempt} target={target_id} in {elapsed:.2f}s "
                 f"(survived {M['reloads_survived']}/{M['reloads_attempted']})"
             )
         finally:
@@ -1681,15 +1732,29 @@ def _target_params(target: dict[str, str], params: dict) -> dict:
     return routed
 
 
-async def health_monitor(target: dict[str, str]):
+async def _stop_health_monitors(tasks: list[asyncio.Task], shutdown: asyncio.Event) -> bool:
+    # Let an in-flight heartbeat consume its SSE response before closing
+    # the SDK streams. Keep cancellation as a bounded fallback.
+    shutdown.set()
+    if not tasks:
+        return True
+    _, pending = await asyncio.wait(tasks, timeout=CLOSE_TIMEOUT)
+    return await _cancel_and_join(list(pending))
+
+
+async def health_monitor(target: dict[str, str], shutdown: asyncio.Event):
     """Independent heartbeat: if the editor stops answering, flip STOP."""
     misses = 0
     while not STOP[0]:
-        await asyncio.sleep(3)
+        try:
+            await asyncio.wait_for(shutdown.wait(), timeout=3)
+            return
+        except TimeoutError:
+            pass
         if IS_LOCKED or target["session_id"]:
             await TARGET_REPINNED[target["id"]].wait()
-            if STOP[0]:
-                return
+        if STOP[0]:
+            return
         try:
             flush_report_json()
         except Exception:
@@ -2204,6 +2269,7 @@ async def main() -> int:
         return exit_code
 
     START[0] = time.monotonic()
+    monitor_shutdown = asyncio.Event()
     monitors: list[asyncio.Task] = []
     worker_tasks: list[asyncio.Task] = []
     workers_quiesced = True
@@ -2219,7 +2285,9 @@ async def main() -> int:
             )
             for record in TRACE[0]["workers"]
         ]
-        monitors = [asyncio.create_task(health_monitor(target)) for target in TARGETS]
+        monitors = [
+            asyncio.create_task(health_monitor(target, monitor_shutdown)) for target in TARGETS
+        ]
         worker_tasks = [asyncio.create_task(worker_loop(worker)) for worker in workers]
         try:
             await asyncio.gather(*worker_tasks)
@@ -2232,12 +2300,12 @@ async def main() -> int:
         _abort(f"unhandled harness failure: {_err_code(error)}: {error}")
     finally:
         STOP[0] = True
-        if not await _cancel_and_join(monitors):
+        if not await _stop_health_monitors(monitors, monitor_shutdown):
             _abort("health monitors did not quiesce after cancellation")
         workers_quiesced = (
             workers_quiesced
             and all(task.done() for task in worker_tasks)
-            and not any(TARGET_ACTIVE_CALLS.values())
+            and not any(TARGET_ACTIVE_OPERATIONS.values())
         )
         if not workers_quiesced:
             _abort("worker activity remained live; refusing qualification cleanup")

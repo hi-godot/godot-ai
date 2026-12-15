@@ -20,6 +20,10 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
 
 ### Fixed
 
+- Reloading the plugin keeps the server running while an attached client
+  holds a live lease. This avoids interrupting other clients during reload.
+- Creating environments with a procedural sky no longer leaks OpenGL
+  textures when the Compatibility renderer releases the sky before drawing.
 - If a game evaluation fails while you switch editors, Godot AI resumes
   the debugger session that received the request. Compile errors in
   dependencies keep their original file and line numbers.
