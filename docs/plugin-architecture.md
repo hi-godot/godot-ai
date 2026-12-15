@@ -108,6 +108,12 @@ the fallback when the editor reports no activity.
 
 ## Security Model
 
+Give Godot AI access only to clients and projects you trust. An authenticated
+client can write project scripts and run code in the editor with your user
+account’s permissions. For example, creating a custom `@tool` resource with
+`resource_manage(op="create")` can run its `_init()` method in the editor
+even when the game is stopped.
+
 The editor WebSocket always binds `127.0.0.1`; `--allow-host` never widens it.
 The HTTP listener binds `127.0.0.1` unless `--allow-host` names a range, and
 the bind host plus the `FASTMCP_*` transport settings (path, stateless mode,
