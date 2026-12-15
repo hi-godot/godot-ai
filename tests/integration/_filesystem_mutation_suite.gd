@@ -199,9 +199,39 @@ func test_mutation_deadline_expiry_is_reported_as_expired() -> void:
 	var result: Dictionary = await job.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move", still_waiting)
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_EXPIRED")
+	assert_eq(result.error.data.detail, "no_stream")
 	assert_eq(result.error.data.outcome, "unchanged")
 	assert_eq(FileAccess.get_file_as_string(source), "source")
 	assert_false(FileAccess.file_exists(MUTATION_ROOT + "_moved.txt"))
+	_mutation_cleanup()
+
+
+func test_mutation_oversized_non_owner_is_a_bounded_read() -> void:
+	_mutation_cleanup()
+	var path := MUTATION_ROOT + ".txt"
+	_mutation_write(path, "a".repeat(Mutation.MAX_FILE_BYTES + 1))
+	var result: Dictionary = await Mutation.new().run({"path": path, "permanent": true}, "remove")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_eq(result.error.data.detail, "bounded_read")
+	assert_true(FileAccess.file_exists(path))
+	_mutation_cleanup()
+
+
+func test_mutation_expiry_in_first_stream_is_attributed() -> void:
+	_mutation_cleanup()
+	var path := MUTATION_ROOT + ".txt"
+	_mutation_write(path, "test")
+	var job := Mutation.new()
+	job._deadline = 0
+	var file := FileAccess.open(path, FileAccess.READ)
+	var digest := HashingContext.new()
+	digest.start(HashingContext.HASH_SHA256)
+	assert_false(await job._stream_names_no_target(file, 4, PackedStringArray(["other"]), 4, digest))
+	file.close()
+	var result := job._fault_result()
+	assert_eq(result.error.data.sub_code, "DISCOVERY_EXPIRED")
+	assert_eq(result.error.data.detail, "stream_started")
 	_mutation_cleanup()
 
 
@@ -992,6 +1022,7 @@ func test_mutation_large_text_owner_fails_closed() -> void:
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_contains(result.error.message, "exceeds")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_eq(result.error.data.detail, "name_match")
 	assert_true(FileAccess.file_exists(source), "oversized text owner must preserve source")
 	assert_false(FileAccess.file_exists(destination), "oversized text owner must not move")
 	for path in [owner, owner + ".uid"]:
@@ -1064,6 +1095,7 @@ func test_mutation_large_text_owner_name_across_pieces_fails_closed() -> void:
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_eq(result.error.data.detail, "name_match")
 	assert_true(FileAccess.file_exists(source), "a split name must still preserve source")
 	assert_false(FileAccess.file_exists(destination))
 	_mutation_drop_owner(owner)
@@ -1083,8 +1115,63 @@ func test_mutation_large_text_owner_uid_reference_fails_closed() -> void:
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_eq(result.error.data.detail, "uid_match")
 	assert_true(FileAccess.file_exists(source), "a UID reference must still preserve source")
 	_mutation_drop_owner(owner)
+
+
+## An ext_resource holds both the UID and the path; only a name without the UID
+## may count as a loose name match (#1359).
+func test_mutation_large_text_owner_uid_and_name_is_a_uid_match() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".gd"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "extends RefCounted\n")
+	EditorInterface.get_resource_filesystem().update_file(source)
+	var uid := ResourceLoader.get_resource_uid(source)
+	assert_true(uid != ResourceUID.INVALID_ID, "fixture script must have a UID")
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "# uid=\"%s\" path=\"%s\"\n" % [ResourceUID.id_to_text(uid), source])
+	await _mutation_settle()
+	var result: Dictionary = await Mutation.new().run({"path": source, "permanent": true}, "remove")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.detail, "uid_match")
+	assert_true(FileAccess.file_exists(source))
+	_mutation_drop_owner(owner)
+
+
+## An oversized target is scanned as an owner too. Its own UID or name is not
+## another file's reference, so telemetry must be able to tell them apart.
+func test_mutation_large_text_target_reports_a_self_match() -> void:
+	_mutation_cleanup()
+	var target := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_large_owner(target, "@tool\nextends RefCounted\n", 0, "# %s\n" % target)
+	await _mutation_settle()
+	var result: Dictionary = await Mutation.new().run({"path": target, "permanent": true}, "remove")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_eq(result.error.data.detail, "self_match")
+	assert_true(FileAccess.file_exists(target))
+	_mutation_drop_owner(target)
+
+
+func test_mutation_large_text_sibling_reference_is_not_a_self_match() -> void:
+	_mutation_cleanup()
+	var folder := MUTATION_ROOT + "_folder"
+	DirAccess.make_dir_recursive_absolute(folder)
+	var owner := folder + "/first.gd"
+	var sibling := folder + "/second.gd"
+	_mutation_write(sibling, "extends RefCounted\n")
+	EditorInterface.get_resource_filesystem().update_file(sibling)
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "# second.gd\n")
+	await _mutation_settle()
+	var result: Dictionary = await Mutation.new().run({"path": folder, "new_path": folder + "_moved"}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.detail, "name_match")
+	assert_true(FileAccess.file_exists(sibling))
+	for path in [owner, owner + ".uid", sibling, sibling + ".uid", folder]:
+		DirAccess.remove_absolute(path)
+	EditorInterface.get_resource_filesystem().scan()
+	_mutation_cleanup()
 
 
 ## U+0130 lowercases to "i", so the full matcher would read "f\u0130le" as
@@ -1100,6 +1187,7 @@ func test_mutation_large_text_owner_dotted_capital_i_fails_closed() -> void:
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_eq(result.error.data.detail, "ambiguous_character")
 	assert_true(FileAccess.file_exists(source), "an unfoldable owner character must preserve source")
 	assert_false(FileAccess.file_exists(destination))
 	_mutation_drop_owner(owner)
@@ -1164,6 +1252,7 @@ func test_mutation_large_text_owner_non_ascii_target_fails_closed() -> void:
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_eq(result.error.data.detail, "non_ascii_target")
 	assert_true(FileAccess.file_exists(source), "an unfoldable name must still preserve source")
 	DirAccess.remove_absolute(source)
 	_mutation_drop_owner(owner)

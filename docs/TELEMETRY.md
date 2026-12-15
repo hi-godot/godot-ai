@@ -42,6 +42,11 @@ the window since the previous flush. Its `data` holds `window_start` /
 
 Successful calls have no individual timestamps or exact durations.
 
+For failed filesystem mutations, `error_detail` can identify which check
+refused an oversized owner or whether streaming had started when discovery
+expired. These are fixed categories. Filenames, UID values and file contents
+stay local.
+
 ### Startup
 
 The server reports `server_version`, `ws_port`, `http_port` when known,

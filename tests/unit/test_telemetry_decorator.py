@@ -121,6 +121,42 @@ class TestTelemetryToolSync:
         assert rec.data["error"] == "EDITOR_NOT_READY"
         assert rec.data["error_sub_code"] == "EDITOR_IMPORTING"
 
+    @pytest.mark.parametrize(
+        ("sub_code", "detail", "accepted"),
+        [
+            ("DISCOVERY_OWNER_TOO_LARGE", reason, True)
+            for reason in (
+                "name_match", "uid_match", "self_match", "non_ascii_target",
+                "ambiguous_character", "bounded_read", "nul_byte", "no_targets",
+            )
+        ] + [
+            ("DISCOVERY_EXPIRED", "stream_started", True),
+            ("DISCOVERY_EXPIRED", "no_stream", True),
+            ("DISCOVERY_EXPIRED", "name_match", False),
+            ("DISCOVERY_OWNER_TOO_LARGE", "res://secret.gd", False),
+            ("DISCOVERY_OWNER_TOO_LARGE", ["secret"], False),
+        ],
+    )
+    async def test_filesystem_discovery_detail(
+        self, isolated_collector, sub_code, detail, accepted
+    ):
+        _, sent = isolated_collector
+
+        @tel.telemetry_tool("filesystem_manage")
+        async def fail():
+            raise GodotCommandError(
+                code="FILESYSTEM_DISCOVERY_FAILED",
+                message="res://secret.gd",
+                data={"sub_code": sub_code, "detail": detail, "path": "res://secret.gd"},
+            )
+
+        with pytest.raises(GodotCommandError):
+            await fail()
+        _wait_for(sent, 1)
+        assert sent[0].data["error_sub_code"] == sub_code
+        assert sent[0].data.get("error_detail") == (detail if accepted else None)
+        assert "secret" not in str(sent[0].data)
+
     def test_records_filesystem_discovery_sub_code(self, isolated_collector) -> None:
         """#1120: FILESYSTEM_DISCOVERY_FAILED carries data.sub_code naming the
         discovery refusal path; telemetry records it as error_sub_code, and the
