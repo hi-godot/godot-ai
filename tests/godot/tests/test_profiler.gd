@@ -1159,3 +1159,25 @@ func test_placeholders_follow_the_current_layout_first() -> void:
 	var summary := ProfilerHandler.summarize_monitors(capture)
 	assert_eq(summary.custom["custom_0"].last, 20.0, "the current layout's first column")
 	assert_eq(summary.custom.keys(), ["custom_0", "custom_1", "custom_2"])
+
+
+func test_stop_timer_disconnects_without_polling() -> void:
+	var debugger: Node = _start_capture(["scripts"])[1]
+	debugger.emit_signal("debug_data", "servers:profile_total", [])
+	_handler.profiler_stop({})
+	var timer: SceneTreeTimer = _handler._stop_timer
+	assert_true(debugger.is_connected("debug_data", _handler._on_debug_data))
+	timer.timeout.emit()
+	assert_false(debugger.is_connected("debug_data", _handler._on_debug_data))
+	_handler.on_teardown()
+
+
+func test_old_stop_timer_cannot_disconnect_a_restarted_capture() -> void:
+	var debugger: Node = _start_capture(["scripts"])[1]
+	debugger.emit_signal("debug_data", "servers:profile_total", [])
+	_handler.profiler_stop({})
+	var timer: SceneTreeTimer = _handler._stop_timer
+	_handler.profiler_start({"profilers": ["scripts"]})
+	timer.timeout.emit()
+	assert_true(debugger.is_connected("debug_data", _handler._on_debug_data))
+	_handler.on_teardown()
