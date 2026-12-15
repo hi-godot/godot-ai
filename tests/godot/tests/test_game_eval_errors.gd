@@ -426,8 +426,34 @@ class _ResumeRecordingPlugin:
 	extends McpDebuggerPlugin
 	var resumed := 0
 
-	func _resume_game_after_eval_error() -> void:
+	func _resume_game_after_eval_error(_session_id: int) -> void:
 		resumed += 1
+
+
+class _TwoGamePlugin:
+	extends McpDebuggerPlugin
+	var sessions := {}
+
+	func _eval_session(session_id: int):
+		return sessions.get(session_id)
+
+
+func test_eval_resume_follows_the_request_after_rebinding() -> void:
+	var plugin := _TwoGamePlugin.new()
+	var original := _BreakRecordingSession.new()
+	var other := _BreakRecordingSession.new()
+	original.breaked = true
+	other.breaked = true
+	plugin.sessions = {0: original, 1: other}
+	plugin._game_session_id = 1
+	plugin._pending["runtime"] = {"connection": null, "session_id": 0}
+	plugin._on_eval_runtime_error(["runtime", "boom"])
+	assert_eq(original.sent, ["continue", "servers:foreground"])
+	assert_eq(other.sent, [])
+	plugin.sessions.erase(0)
+	plugin._pending["compile"] = {"connection": null, "session_id": 0, "acked": true}
+	plugin._on_eval_grace("compile")
+	assert_eq(other.sent, [], "a missing session never falls back to the bound game")
 
 
 func test_send_eval_pre_compile_error_replies_immediately() -> void:
@@ -478,11 +504,23 @@ func test_compile_report_keeps_only_reload_errors() -> void:
 		{"function": "GDScript::reload", "file": "built-in", "line": EvalScript.CALLER_FIRST_LINE + 1, "message": "Parse Error: second"},
 		{"function": "GDScript::reload", "file": "built-in", "line": EvalScript.CALLER_FIRST_LINE + 1, "message": "Parse Error: second"},
 	]
-	var report: Dictionary = EvalCompileProbe._report(1, entries)
+	var report: Dictionary = EvalCompileProbe._report(1, entries, "built-in")
 	assert_false(report["ok"], "a failed reload is reported as failing")
 	assert_eq(report["errors"], PackedStringArray(["line 2: Parse Error: second"]),
 		"only the reload's own errors, once each, at the caller's line")
-	assert_true(EvalCompileProbe._report(0, entries)["ok"], "a reload that returns OK compiles, whatever else was printed")
+	assert_true(EvalCompileProbe._report(0, entries, "built-in")["ok"], "a reload that returns OK compiles, whatever else was printed")
+
+
+func test_compile_preserves_dependency_locations_and_unknown_lines() -> void:
+	var entries: Array[Dictionary] = [
+		{"function": "GDScript::reload", "file": "res://dep.gd", "line": 17, "message": "broken"},
+		{"function": "GDScript::reload", "file": "res://dep.gd", "line": -1, "message": "unknown"},
+		{"function": "GDScript::reload", "file": "wrapper", "line": -1, "message": "unknown"},
+	]
+	var result := EvalCompileProbe._report(1, entries, "wrapper")
+	assert_eq(result.errors, PackedStringArray([
+		"res://dep.gd: line 17: broken", "res://dep.gd: line -1: unknown", "line -1: unknown",
+	]))
 
 
 func test_send_eval_pre_compile_passes_valid_code() -> void:
