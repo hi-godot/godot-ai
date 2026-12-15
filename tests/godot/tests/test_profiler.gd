@@ -1024,9 +1024,11 @@ func _full_capture(custom_monitors: int) -> Object:
 	return capture
 
 
-## The editor's frame budget for one call. Generous against CI noise; the
-## numbers measured on a laptop are 1-3 ms.
-const GET_BUDGET_MS := 8.0
+## Catches a return to work proportional to the whole capture, not a frame
+## budget: CI runners are 5-6x slower than a laptop. The worst case, a tail of
+## half the column (last_frames=18000), takes 1.5 ms on a laptop and 8-10 ms
+## on CI; summing every sample again, as before, took 15-20 ms on a laptop.
+const GET_BUDGET_MS := 25.0
 
 
 func test_profiler_get_stays_cheap_at_the_caps() -> void:
