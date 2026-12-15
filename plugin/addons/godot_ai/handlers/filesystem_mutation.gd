@@ -77,6 +77,7 @@ var _streamed_owners: Dictionary = {}
 ## A deadline can expire during the first read, before an owner is recorded.
 var _started_stream := false
 var _stream_refusal := ""
+var _stream_match := ""
 var _anchors: Array[String] = []
 var _fault := ""
 var _fault_code := ""
@@ -134,6 +135,7 @@ func run(params: Dictionary, operation: String, active: Callable = Callable()) -
 	_streamed_owners.clear()
 	_started_stream = false
 	_stream_refusal = ""
+	_stream_match = ""
 	_anchors.clear()
 	_fault = ""
 	_fault_code = ""
@@ -583,7 +585,8 @@ func _large_text_owner_is_unrelated(path: String, targets: Dictionary) -> bool:
 		if _fault.is_empty():
 			_discovery_fault(may_refer, Errors.DISCOVERY_SUB_OWNER_TOO_LARGE)
 			# A scene's own header holds its UID, which is not a reference to it.
-			var own_match := targets.has(path) and _stream_refusal in ["name_match", "uid_match"]
+			# In a folder, a match on a sibling target still is one.
+			var own_match := targets.has(path) and _stream_match in _stream_needles({path: targets[path]})
 			_fault_details["detail"] = "self_match" if own_match else _stream_refusal
 		return false
 	# Rechecked by `_large_owners_unchanged`: by content, then by size and
@@ -621,6 +624,7 @@ func _stream_names_no_target(file: FileAccess, length: int, needles: PackedStrin
 		var checked := 0
 		for needle in needles:
 			if text.contains(needle):
+				_stream_match = needle
 				_stream_refusal = "uid_match" if needle.begins_with("uid://") else "name_match"
 				return false
 			checked += 1

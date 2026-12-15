@@ -1154,6 +1154,26 @@ func test_mutation_large_text_target_reports_a_self_match() -> void:
 	_mutation_drop_owner(target)
 
 
+func test_mutation_large_text_sibling_reference_is_not_a_self_match() -> void:
+	_mutation_cleanup()
+	var folder := MUTATION_ROOT + "_folder"
+	DirAccess.make_dir_recursive_absolute(folder)
+	var owner := folder + "/first.gd"
+	var sibling := folder + "/second.gd"
+	_mutation_write(sibling, "extends RefCounted\n")
+	EditorInterface.get_resource_filesystem().update_file(sibling)
+	_mutation_large_owner(owner, "@tool\nextends RefCounted\n", 0, "# second.gd\n")
+	await _mutation_settle()
+	var result: Dictionary = await Mutation.new().run({"path": folder, "new_path": folder + "_moved"}, "move")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.detail, "name_match")
+	assert_true(FileAccess.file_exists(sibling))
+	for path in [owner, owner + ".uid", sibling, sibling + ".uid", folder]:
+		DirAccess.remove_absolute(path)
+	EditorInterface.get_resource_filesystem().scan()
+	_mutation_cleanup()
+
+
 ## U+0130 lowercases to "i", so the full matcher would read "f\u0130le" as
 ## "file". The piecewise scan cannot fold it and must refuse instead.
 func test_mutation_large_text_owner_dotted_capital_i_fails_closed() -> void:
