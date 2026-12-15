@@ -199,9 +199,39 @@ func test_mutation_deadline_expiry_is_reported_as_expired() -> void:
 	var result: Dictionary = await job.run({"path": source, "new_path": MUTATION_ROOT + "_moved.txt"}, "move", still_waiting)
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_EXPIRED")
+	assert_eq(result.error.data.detail, "no_stream")
 	assert_eq(result.error.data.outcome, "unchanged")
 	assert_eq(FileAccess.get_file_as_string(source), "source")
 	assert_false(FileAccess.file_exists(MUTATION_ROOT + "_moved.txt"))
+	_mutation_cleanup()
+
+
+func test_mutation_oversized_non_owner_is_a_bounded_read() -> void:
+	_mutation_cleanup()
+	var path := MUTATION_ROOT + ".txt"
+	_mutation_write(path, "a".repeat(Mutation.MAX_FILE_BYTES + 1))
+	var result: Dictionary = await Mutation.new().run({"path": path, "permanent": true}, "remove")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_eq(result.error.data.detail, "bounded_read")
+	assert_true(FileAccess.file_exists(path))
+	_mutation_cleanup()
+
+
+func test_mutation_expiry_in_first_stream_is_attributed() -> void:
+	_mutation_cleanup()
+	var path := MUTATION_ROOT + ".txt"
+	_mutation_write(path, "test")
+	var job := Mutation.new()
+	job._deadline = 0
+	var file := FileAccess.open(path, FileAccess.READ)
+	var digest := HashingContext.new()
+	digest.start(HashingContext.HASH_SHA256)
+	assert_false(await job._stream_names_no_target(file, 4, PackedStringArray(["other"]), 4, digest))
+	file.close()
+	var result := job._fault_result()
+	assert_eq(result.error.data.sub_code, "DISCOVERY_EXPIRED")
+	assert_eq(result.error.data.detail, "stream_started")
 	_mutation_cleanup()
 
 
@@ -992,6 +1022,7 @@ func test_mutation_large_text_owner_fails_closed() -> void:
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_contains(result.error.message, "exceeds")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_eq(result.error.data.detail, "name_match")
 	assert_true(FileAccess.file_exists(source), "oversized text owner must preserve source")
 	assert_false(FileAccess.file_exists(destination), "oversized text owner must not move")
 	for path in [owner, owner + ".uid"]:
@@ -1064,6 +1095,7 @@ func test_mutation_large_text_owner_name_across_pieces_fails_closed() -> void:
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_eq(result.error.data.detail, "name_match")
 	assert_true(FileAccess.file_exists(source), "a split name must still preserve source")
 	assert_false(FileAccess.file_exists(destination))
 	_mutation_drop_owner(owner)
@@ -1083,6 +1115,7 @@ func test_mutation_large_text_owner_uid_reference_fails_closed() -> void:
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_eq(result.error.data.detail, "uid_match")
 	assert_true(FileAccess.file_exists(source), "a UID reference must still preserve source")
 	_mutation_drop_owner(owner)
 
@@ -1100,6 +1133,7 @@ func test_mutation_large_text_owner_dotted_capital_i_fails_closed() -> void:
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_eq(result.error.data.detail, "ambiguous_character")
 	assert_true(FileAccess.file_exists(source), "an unfoldable owner character must preserve source")
 	assert_false(FileAccess.file_exists(destination))
 	_mutation_drop_owner(owner)
@@ -1164,6 +1198,7 @@ func test_mutation_large_text_owner_non_ascii_target_fails_closed() -> void:
 	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
 	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
 	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_eq(result.error.data.detail, "non_ascii_target")
 	assert_true(FileAccess.file_exists(source), "an unfoldable name must still preserve source")
 	DirAccess.remove_absolute(source)
 	_mutation_drop_owner(owner)

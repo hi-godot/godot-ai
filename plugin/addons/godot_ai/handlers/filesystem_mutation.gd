@@ -74,6 +74,9 @@ var _walked := 0
 var _first_walk := false
 var _walk_folders: Dictionary = {}
 var _streamed_owners: Dictionary = {}
+## A deadline can expire during the first read, before an owner is recorded.
+var _started_stream := false
+var _stream_refusal := ""
 var _anchors: Array[String] = []
 var _fault := ""
 var _fault_code := ""
@@ -129,6 +132,8 @@ func run(params: Dictionary, operation: String, active: Callable = Callable()) -
 	_fingerprints.clear()
 	_large_owners.clear()
 	_streamed_owners.clear()
+	_started_stream = false
+	_stream_refusal = ""
 	_anchors.clear()
 	_fault = ""
 	_fault_code = ""
@@ -443,6 +448,7 @@ func _read_bounded(path: String) -> Variant:
 		return null
 	if file.get_length() > MAX_FILE_BYTES:
 		_discovery_fault("Cannot safely read owner %s (exceeds %d bytes)" % [path, MAX_FILE_BYTES], Errors.DISCOVERY_SUB_OWNER_TOO_LARGE)
+		_fault_details["detail"] = "bounded_read"
 		return null
 	var bytes := PackedByteArray()
 	var length := file.get_length()
@@ -548,6 +554,7 @@ func _large_text_owner_is_unrelated(path: String, targets: Dictionary) -> bool:
 	var needles := _stream_needles(targets)
 	if needles.is_empty():
 		_discovery_fault(too_large, Errors.DISCOVERY_SUB_OWNER_TOO_LARGE)
+		_fault_details["detail"] = "non_ascii_target" if not targets.is_empty() else "no_targets"
 		return false
 	var keep := 2
 	for needle in needles:
@@ -571,6 +578,7 @@ func _large_text_owner_is_unrelated(path: String, targets: Dictionary) -> bool:
 	if not cleared:
 		if _fault.is_empty():
 			_discovery_fault(may_refer, Errors.DISCOVERY_SUB_OWNER_TOO_LARGE)
+			_fault_details["detail"] = _stream_refusal
 		return false
 	# Rechecked by `_large_owners_unchanged`: by content, then by size and
 	# modified time once nothing can suspend before the disk effect.
@@ -581,6 +589,7 @@ func _large_text_owner_is_unrelated(path: String, targets: Dictionary) -> bool:
 ## False when a piece names a target or might, with no fault, and when the read
 ## fails or the request stops, with that fault recorded.
 func _stream_names_no_target(file: FileAccess, length: int, needles: PackedStringArray, keep: int, digest: HashingContext) -> bool:
+	_started_stream = true
 	var tail := ""
 	var raw_tail := ""
 	while file.get_position() < length:
@@ -592,18 +601,21 @@ func _stream_names_no_target(file: FileAccess, length: int, needles: PackedStrin
 		# multi-byte character cannot hide or invent an ASCII match. A NUL would
 		# end the decoded text early; no script or text resource contains one.
 		if part.find(0) >= 0:
+			_stream_refusal = "nul_byte"
 			return false
 		digest.update(part)
 		var decoded := part.get_string_from_ascii()
 		var raw := raw_tail + decoded
 		for ambiguous: String in STREAM_AMBIGUOUS:
 			if raw.contains(ambiguous):
+				_stream_refusal = "ambiguous_character"
 				return false
 		raw_tail = raw.right(2)
 		var text := tail + decoded.to_lower()
 		var checked := 0
 		for needle in needles:
 			if text.contains(needle):
+				_stream_refusal = "uid_match" if needle.begins_with("uid://") else "name_match"
 				return false
 			checked += 1
 			if checked % 32 == 0 and not await _yield_if_needed():
@@ -1065,6 +1077,8 @@ func _discovery_fault(message: String, sub_code: String) -> void:
 func _expiry_fault(message: String) -> void:
 	var cancelled := _stop_sub_code == Errors.DISCOVERY_SUB_CANCELLED
 	_discovery_fault(message, Errors.DISCOVERY_SUB_CANCELLED if cancelled else Errors.DISCOVERY_SUB_EXPIRED)
+	if not cancelled:
+		_fault_details["detail"] = "stream_started" if _started_stream else "no_stream"
 
 
 ## A request refusal found by a helper: `_fault_result()` returns it through

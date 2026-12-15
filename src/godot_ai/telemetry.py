@@ -874,6 +874,7 @@ def record_tool_usage(
     sub_action: str | None = None,
     session_id: str | None = None,
     error_sub_code: str | None = None,
+    error_detail: str | None = None,
 ) -> None:
     sub = _truncate(sub_action, 64) if sub_action is not None else None
     if success:
@@ -897,6 +898,13 @@ def record_tool_usage(
     ## alongside it rather than replace it.
     if error_sub_code:
         data["error_sub_code"] = _truncate(error_sub_code, 64)
+    if (
+        tool_name == "filesystem_manage"
+        and error == ErrorCode.FILESYSTEM_DISCOVERY_FAILED
+        and isinstance(error_detail, str)
+        and error_detail in _DISCOVERY_DETAILS.get(error_sub_code or "", ())
+    ):
+        data["error_detail"] = error_detail
     record_telemetry(RecordType.TOOL_EXECUTION, data, session_id=session_id)
 
 
@@ -1043,6 +1051,16 @@ _INVALID_PARAMS_SUB_CODE_TOOLS: dict[str, frozenset[str]] = {
     "filesystem_manage": frozenset(m.value for m in FilesystemMutationSubCode),
 }
 
+# Keep the existing discovery subcodes comparable across versions. Never
+# forward arbitrary details, including the owner path or the matching needle.
+_DISCOVERY_DETAILS = {
+    "DISCOVERY_OWNER_TOO_LARGE": frozenset({
+        "bounded_read", "nul_byte", "non_ascii_target", "no_targets",
+        "name_match", "uid_match", "ambiguous_character",
+    }),
+    "DISCOVERY_EXPIRED": frozenset({"stream_started", "no_stream"}),
+}
+
 
 def _safe_error_sub_code(exc: Exception, tool_name: str | None = None) -> str | None:
     """Return only the fixed sub-codes belonging to this error family.
@@ -1094,11 +1112,13 @@ def _instrument(
         sub: str | None,
         sid: str | None,
         err: str | None,
-        err_sub_code: str | None = None,
+        exc: Exception | None = None,
     ) -> None:
         duration_ms = (time.perf_counter() - start) * 1000.0
         try:
             if kind == "tool":
+                sub_code = _safe_error_sub_code(exc, tool_name) if exc is not None else None
+                data = getattr(exc, "data", None) if sub_code in _DISCOVERY_DETAILS else None
                 record(
                     name,
                     success,
@@ -1106,7 +1126,8 @@ def _instrument(
                     err,
                     sub_action=sub,
                     session_id=sid,
-                    error_sub_code=err_sub_code,
+                    error_sub_code=sub_code,
+                    error_detail=data.get("detail") if isinstance(data, dict) else None,
                 )
             else:
                 record(name, success, duration_ms, err, session_id=sid)
@@ -1127,7 +1148,7 @@ def _instrument(
                 return result
             except Exception as exc:
                 err = _safe_exception_category(exc)
-                _emit(start, False, sub, sid, err, _safe_error_sub_code(exc, tool_name))
+                _emit(start, False, sub, sid, err, exc)
                 raise
 
         _expose_wrapped_surface(_async_wrapper, func)
@@ -1145,7 +1166,7 @@ def _instrument(
             return result
         except Exception as exc:
             err = _safe_exception_category(exc)
-            _emit(start, False, sub, sid, err, _safe_error_sub_code(exc, tool_name))
+            _emit(start, False, sub, sid, err, exc)
             raise
 
     _expose_wrapped_surface(_sync_wrapper, func)
