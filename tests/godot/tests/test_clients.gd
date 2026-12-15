@@ -3860,6 +3860,71 @@ func test_opencode_ambiguous_alternate_removal_preserves_both_tiers() -> void:
 			assert_eq(_read_text(other), second)
 
 
+func test_opencode_stray_enabled_is_ignored_when_disabled_is_set() -> void:
+	var path := _scratch_dir.path_join("stray/opencode.json")
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var client := _make_opencode_shape_client(PackedStringArray([path, path + "c"]))
+	_write_text(path, JSON.stringify({"mcp": {"servers": {"godot-ai": {
+		"type": "local", "command": ["godot-ai", "attach"], "disabled": true, "enabled": "x",
+	}}}}))
+	var result := McpJsonStrategy.configure(client, "godot-ai", "http://unused", _test_attach_launch())
+	assert_eq(result.get("status"), "ok", str(result))
+	var entry: Dictionary = JSON.parse_string(_read_text(path)).mcp.servers["godot-ai"]
+	assert_eq(entry.get("disabled"), true)
+	assert_false(entry.has("enabled"))
+
+
+func test_opencode_refused_migration_does_not_block_post_update_startup() -> void:
+	var client := McpClientRegistry.get_by_id("opencode")
+	var saved := {}
+	for key in ["config_file_env", "path_template", "config_merge_path_templates"]:
+		saved[key] = client.get(key)
+	var path := _scratch_dir.path_join("opencode_repin/opencode.json")
+	var other := path + "c"
+	client.config_file_env = ""
+	client.path_template = {"unix": path, "windows": path}
+	client.config_merge_path_templates = {"unix": PackedStringArray([path, other]), "windows": PackedStringArray([path, other])}
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var context := {"plugin_version": "opencode-repin-new", "server_url": "http://127.0.0.1:8000/mcp", "project_roots": PackedStringArray()}
+	var launch := _test_attach_launch()
+	launch["args"] = Array(launch.args).map(func(arg): return str(arg).replace("godot-ai==3.0.7", "godot-ai==4.0.0"))
+	var cache_key := McpClientConfigurator._attach_launch_cache_key(context)
+	McpClientConfigurator._attach_launch_cache_mutex.lock()
+	McpClientConfigurator._attach_launch_cache[cache_key] = launch
+	McpClientConfigurator._attach_launch_cache_mutex.unlock()
+	var owner = load("res://addons/godot_ai/utils/client_job_owner.gd").new()
+	var probes: Array[Dictionary] = [{"id": "opencode", "cli_path": ""}]
+	var old := McpJsonStrategy.build_entry(client, context.server_url, {}, _test_attach_launch(), true)
+	var active := JSON.stringify({"mcp": {"servers": {"godot-ai": McpJsonStrategy.build_entry(client, context.server_url, {}, _test_attach_launch())}}})
+	var legacy := JSON.stringify({"mcp": {"godot-ai": old}})
+	var malformed := old.duplicate(true)
+	malformed["enabled"] = "false"
+	var cases := [
+		[JSON.stringify({"mcp": {"godot-ai": malformed}}), "", false],
+		[legacy.replace('"godot-ai":', '"godot\\u002dai":'), active, false],
+		[legacy, "", true],
+	]
+	for case in cases:
+		_remove_if_exists(other)
+		_write_text(path, case[0])
+		if case[1] != "":
+			_write_text(other, case[1])
+		var result: Dictionary = owner._run_post_update_repin(probes, context, "opencode-repin-old", "", true, 1)
+		assert_true(bool(result.get("ok", false)), str(result))
+		assert_eq(result.get("repinned_ids"), ["opencode"] if case[2] else [], str(result))
+		assert_eq(result.get("foreign_ids"), [] if case[2] else ["opencode"], str(result))
+		if not case[2]:
+			assert_eq(_read_text(path), case[0])
+	owner.free()
+	McpClientConfigurator._attach_launch_cache_mutex.lock()
+	McpClientConfigurator._attach_launch_cache.erase(cache_key)
+	McpClientConfigurator._attach_launch_cache_mutex.unlock()
+	for key in saved:
+		client.set(key, saved[key])
+	_remove_if_exists(path)
+	_remove_if_exists(other)
+
+
 func test_opencode_v2_merged_configure_migrates_legacy_tier() -> void:
 	var json_path := _scratch_dir.path_join("opencode_merge/opencode.json")
 	var jsonc_path := _scratch_dir.path_join("opencode_merge/opencode.jsonc")

@@ -415,6 +415,8 @@ static func _check_status_merged(
 			details["owned"] = false
 		elif details.get("status") == McpClient.Status.CONFIGURED:
 			details["owned"] = true
+		if _migration_refused(client, tiers, effective_path, effective, alternate_path, server_name, legacy_shape):
+			details["owned"] = false
 		details["status"] = McpClient.Status.CONFIGURED_MISMATCH
 		details["error_msg"] = _alternate_shape_migration_message(client, alternate_path, canonical_path)
 		return details
@@ -433,6 +435,8 @@ static func _check_status_merged(
 		if alternate_has_comments:
 			## Configure cannot migrate a commented tier; route the post-update
 			## repin to the soft foreign path instead of a startup-blocking error.
+			details["owned"] = false
+		if _migration_refused(client, tiers, alternate_entry_path, alternate_entry, alternate_path, server_name, legacy_shape):
 			details["owned"] = false
 		details["status"] = McpClient.Status.CONFIGURED_MISMATCH
 		details["error_msg"] = _alternate_shape_migration_message(client, alternate_path, canonical_path)
@@ -473,7 +477,10 @@ static func _check_status_merged(
 	var disabled_error := _disabled_entry_error(client, tiers, server_name, effective, effective_path)
 	if not disabled_error.is_empty():
 		return {"status": McpClient.Status.CONFIGURED_MISMATCH, "error_msg": disabled_error}
-	return _entry_status_details(client, effective, server_url, launch, legacy_shape)
+	var entry_details := _entry_status_details(client, effective, server_url, launch, legacy_shape)
+	if not legacy_shape and _invalid_legacy_toggle(client, effective):
+		entry_details["owned"] = false
+	return entry_details
 
 
 static func _entry_status_details(
@@ -796,7 +803,33 @@ static func _invalid_legacy_toggle(client: McpClient, entry: Variant) -> bool:
 		return false
 	for key in client.command_legacy_field_migrations:
 		var spec: Dictionary = client.command_legacy_field_migrations[key]
+		## A value already in the new field wins, so the old one is never read.
+		if entry.has(spec.get("target", "")):
+			continue
 		if spec.get("invert", false) and entry.has(key) and not entry[key] is bool:
+			return true
+	return false
+
+
+## Whether Configure would refuse the entry it is asked to migrate. Status
+## reports such an entry as not ours, so the post-update repin skips it instead
+## of blocking startup on the refusal.
+static func _migration_refused(
+	client: McpClient, tiers: Array, target_path: String, existing: Variant,
+	alternate_path: PackedStringArray, server_name: String, legacy_shape: bool,
+) -> bool:
+	if not legacy_shape and _invalid_legacy_toggle(client, existing):
+		return true
+	if alternate_path.is_empty():
+		return false
+	for tier in tiers:
+		if str(tier["path"]) == target_path:
+			continue
+		var holder := _walk_path(tier["data"], alternate_path)
+		if not (holder is Dictionary and holder.has(server_name)):
+			continue
+		var updated := _text_remove_server_entry(str(tier["original_text"]), alternate_path, server_name)
+		if not _removed_entry(updated, alternate_path, server_name):
 			return true
 	return false
 
