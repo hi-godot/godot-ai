@@ -131,13 +131,11 @@ to this editor's debugger: one started with project_run, or one launched with
         Functions, servers, render passes and monitors cover the whole
         capture; last_frames=N limits frame_times, visual times and per-frame
         rows to the newest N frames of each stream. per_frame=True adds
-        per-frame timing rows, paged by per_frame_offset/per_frame_limit
-        (max 2000); follow per_frame_page.next_offset for the rest. Render
-        times are keyed by the renderer's own frame counter, not the process
-        frame: the two drift apart for good whenever a frame draws nothing
-        (low-processor mode, a minimized window), so a row's script and
-        render times can come from different moments, and a row may carry
-        only one of them."""
+        rows grouped by stream, scripts first and visual second. Each
+        stream has its own frame counter. A live page with requires_stop
+        means more rows exist. Stop the capture, read again from offset 0,
+        then follow per_frame_page.next_offset using the same last_frames
+        and per_frame_limit (max 2000)."""
 
 
 def register_game_tools(mcp: FastMCP) -> None:

@@ -340,6 +340,12 @@ func test_create_scene_embeds_and_preserves_uid() -> void:
 
 # ----- inherit_scene (validation only — the native success path runs in a separate editor) -----
 
+func test_saved_nan_does_not_block_inheritance() -> void:
+	var base := "res://Base.tscn"
+	assert_eq(SceneHandler._changed_embedded({"sentinel": NAN}, {"sentinel": NAN}, base, {}), "")
+	assert_eq(SceneHandler._changed_embedded({"sentinel": NAN}, {"sentinel": 1.0}, base, {}), base)
+
+
 func test_inherit_scene_validates_paths() -> void:
 	var path := "res://tests/_mcp_inherited_scene.tscn"
 	assert_is_error(_handler.inherit_scene({"path": path}), ErrorCodes.MISSING_REQUIRED_PARAM)

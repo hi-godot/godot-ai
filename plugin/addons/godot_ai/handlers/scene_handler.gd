@@ -398,6 +398,8 @@ static func _changed_embedded(disk: Variant, live: Variant, owner: String, seen:
 			if not changed.is_empty():
 				return changed
 		return ""
+	if disk is float and is_nan(disk) and is_nan(live):
+		return ""
 	return "" if disk == live else owner
 
 

@@ -250,7 +250,7 @@ func _reply_monitor_names() -> void:
 	var names: Array = Performance.get_custom_monitor_names().map(func(n): return str(n))
 	_last_monitor_names_reply = names
 	if EngineDebugger.is_active():
-		EngineDebugger.send_message("mcp:monitor_names_response", [names])
+		EngineDebugger.send_message("mcp:monitor_names_response", [names, OS.get_processor_count()])
 
 
 ## #859: answer from the debugger capture without awaiting a game frame. The

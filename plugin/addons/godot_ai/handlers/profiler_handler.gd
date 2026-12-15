@@ -161,9 +161,6 @@ class Capture extends RefCounted:
 	var render_frame := PackedFloat64Array()
 	var cpu_ms := Series.new()
 	var gpu_ms := Series.new()
-	## Frame numbers present in both streams, ascending, so per_frame_page()
-	## can count and seek the merged rows without walking them.
-	var shared_frames := PackedFloat64Array()
 	## Script functions, one slot each in first-seen order, keyed by signature
 	## ("script::line::function", or "sig_<id>" when the game never announced
 	## it), not by the game's id: the game restarts its ids whenever its
@@ -187,9 +184,7 @@ class Capture extends RefCounted:
 	## Custom monitor name -> Series, named as each sample arrives (the names
 	## travel with the sample: the custom set can change mid-capture).
 	var custom_series := {}
-	## Custom values that arrived before any names matched them (a sample that
-	## lands before the game helper answers profiler_start's request), by
-	## position -> Series, until adopt_custom_names() names them.
+	## Names announced later may describe a different layout of the same width.
 	var custom_unnamed := {}
 	var _unnamed_width := 0
 	var unresolved: Array[Series] = []
@@ -227,7 +222,6 @@ class Capture extends RefCounted:
 		process_ms.add(process_s * 1000.0)
 		physics_ms.add(physics_s * 1000.0)
 		script_ms.add(script_s * 1000.0)
-		_note_shared(frame, render_frame)
 		if script_frames() >= MAX_FRAMES:
 			truncated = true
 		return true
@@ -323,7 +317,6 @@ class Capture extends RefCounted:
 		render_frame.append(frame)
 		cpu_ms.add(v.cpu_ms)
 		gpu_ms.add(v.gpu_ms)
-		_note_shared(frame, timing_frame)
 		if render_frames() >= MAX_FRAMES:
 			truncated = true
 		for path in v.areas:
@@ -334,13 +327,6 @@ class Capture extends RefCounted:
 				areas[path] = acc
 			acc[0] += area[0]
 			acc[1] += area[1]
-
-	## Records `frame` as shared when the other stream already has it. Each
-	## shared frame is found once, by whichever stream delivers it second.
-	func _note_shared(frame: float, other: PackedFloat64Array) -> void:
-		var at := other.bsearch(frame)
-		if at < other.size() and other[at] == frame:
-			shared_frames.insert(shared_frames.bsearch(frame), frame)
 
 	## `raw` holds the built-in monitors in Performance.Monitor order, then the
 	## custom ones in the order `names` lists them.
@@ -360,9 +346,7 @@ class Capture extends RefCounted:
 		var named := names.size() == count
 		# Once the layout changes, later names cannot identify those columns.
 		if not custom_unnamed.is_empty() and count != _unnamed_width:
-			for series in custom_unnamed.values():
-				unresolved.append(series)
-			custom_unnamed.clear()
+			finish_unnamed_layout()
 		if count > 0 and not named:
 			_unnamed_width = count
 		for i in maxi(count, 0):
@@ -379,21 +363,12 @@ class Capture extends RefCounted:
 		if monitor_frames >= MAX_MONITOR_FRAMES:
 			truncated = true
 
-	## Names the custom values that arrived before their names, once names
-	## for that many monitors arrive.
-	func adopt_custom_names(names: Array) -> void:
-		if custom_unnamed.is_empty() or names.size() != _unnamed_width:
-			return
-		for i in custom_unnamed:
-			var early: Series = custom_unnamed[i]
-			var name := str(names[i])
-			var series: Series = custom_series.get(name)
-			if series == null:
-				custom_series[name] = early
-			else:
-				for v in early.values:
-					series.add(v)
+	## Retain unidentified columns under placeholders across layout changes.
+	func finish_unnamed_layout() -> void:
+		for series in custom_unnamed.values():
+			unresolved.append(series)
 		custom_unnamed.clear()
+
 
 	## Reservoir sampling: keeps a uniform sample of every frame the function
 	## ran in. `seen` counts frames including this one.
@@ -458,6 +433,7 @@ var _slot_by_id := {}
 ## so if that answer was lost they name the capture's functions; see _gate.
 var _held_signatures := {}
 var _custom_monitor_names: Array = []
+var _game_threads := 0
 var _hardware := {}
 
 
@@ -504,28 +480,21 @@ func profiler_start(params: Dictionary) -> Dictionary:
 		render_floor = maxf(render_floor, _capture.render_frame[_capture.render_frame.size() - 1])
 	if _capturing and not same_game:
 		_toggle(false)
-	elif _capturing and same_game:
-		## The new start switches its own profilers off and on; ones the new
-		## selection leaves out are switched off here, or nothing would.
-		for stream in NATIVE_STREAMS:
-			if stream in _profilers and stream not in profilers:
-				_send(NATIVE_STREAMS[stream], false)
 	_disconnect()
 	_reset()
 	## The old capture's render frames on this same running game: its last
 	## cached profile can be re-sent after the restart.
 	if same_game:
 		_render_floor = render_floor
-	_session = target.session
-	_debugger = target.debugger
-	_debugger.connect("debug_data", _on_debug_data)
-	if _session.has_signal("stopped"):
-		_session.stopped.connect(_on_session_stopped)
+	_connect_target(target)
+	# A previous plugin may have left streams running. The new start
+	# already sends an off request for every stream in its selection.
+	_stop_marked_streams(profilers)
 	_profilers = profilers
 	_capturing = true
 	_started_msec = Time.get_ticks_msec()
 	_toggle(true, [max_functions, include_native])
-	if "monitors" in _profilers:
+	if "monitors" in _profilers or "scripts" in _profilers:
 		_request_monitor_names()
 	return {"data": _status_data().merged({"restarted": restarted})}
 
@@ -574,6 +543,8 @@ func profiler_get(params: Dictionary) -> Dictionary:
 		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
 			"Invalid sort_by '%s' — use one of %s" % [sort_by, VALID_SORT_KEYS])
 	_check_session()
+	if _capturing and per_frame and page_offset > 0:
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "per_frame_offset must be 0 during capture. Stop and read from offset 0 for stable pagination.")
 	var data := _status_data()
 	data["frame_times"] = summarize_timing(_capture, last_frames)
 	data["frame_cap"] = frame_cap(
@@ -591,6 +562,9 @@ func profiler_get(params: Dictionary) -> Dictionary:
 	data["hardware"] = _hardware
 	if per_frame:
 		var page := per_frame_page(_capture, last_frames, page_offset, page_limit)
+		page["requires_stop"] = _capturing and page.next_offset != null
+		if _capturing:
+			page.next_offset = null
 		data["per_frame"] = page.rows
 		page.erase("rows")
 		data["per_frame_page"] = page
@@ -624,7 +598,7 @@ func _on_debug_data(msg: String, data: Array) -> void:
 				_slot_by_id[int(data[1])] = _capture.slot_for(str(data[0]))
 		"servers:profile_frame":
 			if "scripts" in _profilers:
-				if is_impossible_servers_frame(data):
+				if is_impossible_servers_frame(data, _game_threads):
 					_dropped_frames += 1
 				else:
 					_capture.add_servers_raw(data, _slot_by_id)
@@ -641,8 +615,10 @@ func _on_debug_data(msg: String, data: Array) -> void:
 			_set_hardware(data)
 		"performance:profile_names", "mcp:monitor_names_response":
 			if data.size() >= 1 and data[0] is Array:
+				_capture.finish_unnamed_layout()
 				_custom_monitor_names = (data[0] as Array).map(func(n): return str(n))
-				_capture.adopt_custom_names(_custom_monitor_names)
+				if msg == "mcp:monitor_names_response" and data.size() > 1 and data[1] is int:
+					_game_threads = data[1]
 		"performance:profile_frame":
 			if "monitors" in _profilers:
 				## Names travel with the frame: the custom set can change mid-capture.
@@ -771,18 +747,34 @@ func _stop_untracked_profilers() -> bool:
 	var debugger: Object = target.debugger
 	if debugger == null or not debugger.has_meta(PROFILERS_ON_META):
 		return false
-	## The streams that capture switched on (an older plugin stored `true`).
-	var streams: Variant = debugger.get_meta(PROFILERS_ON_META)
+	if target.session == null or not target.session.is_active():
+		_mark_profilers_on(debugger, false)
+		return false
+	_disconnect()
+	_connect_target(target)
+	_stop_marked_streams([])
+	_drain_replies()
+	return true
+
+
+func _connect_target(target: Dictionary) -> void:
+	_session = target.session
+	_debugger = target.debugger
+	_debugger.connect("debug_data", _on_debug_data)
+	if _session.has_signal("stopped"):
+		_session.stopped.connect(_on_session_stopped)
+
+
+func _stop_marked_streams(restarting: Array) -> void:
+	if not _debugger.has_meta(PROFILERS_ON_META):
+		return
+	var streams: Variant = _debugger.get_meta(PROFILERS_ON_META)
 	if not streams is Array:
 		streams = NATIVE_STREAMS.keys()
-	_mark_profilers_on(debugger, false)
-	var session: Object = target.session
-	if session == null or not session.is_active():
-		return false
+	_mark_profilers_on(_debugger, false)
 	for stream in streams:
-		if NATIVE_STREAMS.has(stream):
-			session.toggle_profiler(NATIVE_STREAMS[stream], false, [])
-	return true
+		if NATIVE_STREAMS.has(stream) and stream not in restarting:
+			_send(NATIVE_STREAMS[stream], false)
 
 
 ## Marks the game's debugger node with the game-side profilers a capture of
@@ -807,6 +799,10 @@ func _finish() -> void:
 	_capturing = false
 	_stopped_msec = Time.get_ticks_msec()
 	_mark_profilers_on(_debugger, false)
+	_drain_replies()
+
+
+func _drain_replies() -> void:
 	if _owed_totals + _owed_infos == 0 or _owed_session != _session:
 		_end_drain()
 	else:
@@ -842,6 +838,7 @@ func _disconnect() -> void:
 func _reset() -> void:
 	_capture = Capture.new()
 	_custom_monitor_names = []
+	_game_threads = 0
 	_hardware = {}
 	_game_exited = false
 	_dropped_frames = 0
@@ -1008,10 +1005,9 @@ static func monitor_names() -> Array:
 ## can legitimately push it past the frame time; it cannot pass frame time
 ## times the threads able to run at once. Seen on a real project: one frame
 ## claiming 33 s of script time inside a ~50 ms frame, which skewed every
-## average. The core count is the editor's: a remote game on a bigger machine
-## gets a slightly tighter bound.
-static func is_impossible_servers_frame(raw: Array, threads: int = OS.get_processor_count()) -> bool:
-	return raw.size() >= 7 and float(raw[5]) > float(raw[1]) * maxi(threads, 1)
+## average. Without a reply from the game, we cannot infer its CPU count.
+static func is_impossible_servers_frame(raw: Array, threads: int) -> bool:
+	return threads > 0 and raw.size() >= 7 and float(raw[5]) > float(raw[1]) * threads
 
 
 ## ServersDebugger::ServersProfilerFrame::serialize layout: six scalars,
@@ -1286,58 +1282,33 @@ static func summarize_monitors(capture: Capture, custom_offset: int = 0) -> Dict
 	return out
 
 
-## One page of per-frame rows over the newest `last_frames` rows of each
-## stream (all at 0): one row per frame number, ascending. Render times are
-## keyed by the RenderingServer's profile frame, which can trail the process
-## frame, so a frame number may carry only script times or only render times.
-## Counting and seeking use binary searches over the frame columns and the
-## shared frames, so the cost is the page's rows, not the capture's.
+## The engine counts process ticks and rendered frames independently. List
+## the selected script rows first, then visual rows, preserving both clocks.
 static func per_frame_page(capture: Capture, last_frames: int, offset: int, limit: int) -> Dictionary:
-	var tf := capture.timing_frame
-	var rf := capture.render_frame
-	var shared := capture.shared_frames
-	var ts := _tail_start(tf.size(), last_frames)
-	var rs := _tail_start(rf.size(), last_frames)
-	## A shared frame is in both tails when it is at or past both first frames.
-	var shared_start := shared.size()
-	if ts < tf.size() and rs < rf.size():
-		shared_start = shared.bsearch(maxf(tf[ts], rf[rs]))
-	var total := (tf.size() - ts) + (rf.size() - rs) - (shared.size() - shared_start)
+	var ts := _tail_start(capture.script_frames(), last_frames)
+	var rs := _tail_start(capture.render_frames(), last_frames)
+	var scripts := capture.script_frames() - ts
+	var total := scripts + capture.render_frames() - rs
 	var rows := []
-	if offset < total:
-		## Seek the smallest frame number with more than `offset` rows at or
-		## before it.
-		var lo := minf(tf[ts] if ts < tf.size() else INF, rf[rs] if rs < rf.size() else INF)
-		var hi := maxf(tf[tf.size() - 1] if ts < tf.size() else -INF, rf[rf.size() - 1] if rs < rf.size() else -INF)
-		while lo < hi:
-			var mid := floorf((lo + hi) / 2.0)
-			var at_or_before := maxi(0, tf.bsearch(mid, false) - ts) + maxi(0, rf.bsearch(mid, false) - rs) \
-				- maxi(0, shared.bsearch(mid, false) - shared_start)
-			if at_or_before > offset:
-				hi = mid
-			else:
-				lo = mid + 1.0
-		var ti := maxi(ts, tf.bsearch(lo))
-		var ri := maxi(rs, rf.bsearch(lo))
-		while rows.size() < limit and (ti < tf.size() or ri < rf.size()):
-			var take_t := ti < tf.size() and (ri >= rf.size() or tf[ti] <= rf[ri])
-			var take_r := ri < rf.size() and (ti >= tf.size() or rf[ri] <= tf[ti])
-			var row := {"frame": int(tf[ti] if take_t else rf[ri])}
-			if take_t:
-				row["frame_ms"] = snappedf(capture.frame_ms.values[ti], 0.001)
-				row["process_ms"] = snappedf(capture.process_ms.values[ti], 0.001)
-				row["physics_ms"] = snappedf(capture.physics_ms.values[ti], 0.001)
-				row["script_ms"] = snappedf(capture.script_ms.values[ti], 0.001)
-				ti += 1
-			if take_r:
-				row["cpu_render_ms"] = snappedf(capture.cpu_ms.values[ri], 0.001)
-				row["gpu_render_ms"] = snappedf(capture.gpu_ms.values[ri], 0.001)
-				ri += 1
-			rows.append(row)
-	var next: Variant = null
-	if offset + rows.size() < total:
-		next = offset + rows.size()
-	return {"rows": rows, "offset": offset, "limit": limit, "total": total, "next_offset": next}
+	for pos in range(offset, mini(offset + limit, total)):
+		if pos < scripts:
+			var i := ts + pos
+			rows.append({
+				"stream": "scripts", "frame": int(capture.timing_frame[i]),
+				"frame_ms": snappedf(capture.frame_ms.values[i], 0.001),
+				"process_ms": snappedf(capture.process_ms.values[i], 0.001),
+				"physics_ms": snappedf(capture.physics_ms.values[i], 0.001),
+				"script_ms": snappedf(capture.script_ms.values[i], 0.001),
+			})
+		else:
+			var i := rs + pos - scripts
+			rows.append({
+				"stream": "visual", "frame": int(capture.render_frame[i]),
+				"cpu_render_ms": snappedf(capture.cpu_ms.values[i], 0.001),
+				"gpu_render_ms": snappedf(capture.gpu_ms.values[i], 0.001),
+			})
+	var next := offset + rows.size()
+	return {"rows": rows, "offset": offset, "limit": limit, "total": total, "next_offset": next if next < total else null}
 
 
 static func _tail_start(size: int, count: int) -> int:
