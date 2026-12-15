@@ -33,8 +33,10 @@ Ops:
   • selection_set(paths)
         Replace the selection with the given list of scene paths.
   • monitors_get(monitors=None)
-        Performance singleton values (FPS, memory, draw calls, etc.). Pass
-        a list of monitor names to filter; None returns everything.
+        Performance singleton values (FPS, memory, draw calls, etc.) of the
+        editor process itself, not the running game: for the game's numbers
+        use game_manage profiler_start / profiler_get. Pass a list of monitor
+        names to filter; None returns everything.
   • quit()
         Gracefully quit the Godot editor on next frame.
   • logs_clear(clear_debugger_errors=False)

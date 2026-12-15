@@ -404,6 +404,20 @@ func test_eval_liveness_probe_reports_loop_beacon() -> void:
 	helper.free()
 
 
+func test_monitor_names_request_replies_with_the_custom_monitors() -> void:
+	## The profiler asks when a capture starts, since the engine announces
+	## custom monitor names only when the set changes.
+	var helper: Node = GameHelper.new()
+	var id := "godot_ai_test/profiler_names"
+	Performance.add_custom_monitor(id, func(): return 1)
+	assert_true(helper._on_debug_message("mcp:monitor_names", []),
+		"the helper should capture the monitor names request")
+	Performance.remove_custom_monitor(id)
+	assert_true(id in helper._last_monitor_names_reply,
+		"the reply should list the custom monitor (got %s)" % [helper._last_monitor_names_reply])
+	helper.free()
+
+
 func test_debug_status_probe_reports_tick_counter() -> void:
 	var helper: Node = GameHelper.new()
 	helper._mcp_runtime_process_ticks = 7

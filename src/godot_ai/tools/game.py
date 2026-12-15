@@ -78,7 +78,66 @@ Ops:
         basis. Action-based input is focus-independent, so it works on a
         backgrounded game window. Cannot run inside batch_execute.
   - input_state(actions=None)
-        Read current action pressed states. Empty actions = all project actions."""
+        Read current action pressed states. Empty actions = all project actions.
+
+Performance profiling of the running game (what the editor's Profiler,
+Visual Profiler and Monitors panels show). For the editor process's own
+FPS/memory use editor_manage monitors_get instead. Works on any game attached
+to this editor's debugger: one started with project_run, or one launched with
+--remote-debug while Debug > Keep Debug Server Open is on.
+  - profiler_start(profilers=["scripts", "visual", "monitors"],
+                   max_functions=128, include_native=False)
+        Turn on the game's built-in profilers and record their frames.
+        "scripts": per-function self/total time and calls, plus frame,
+        process, physics and script time. "visual": CPU and GPU time per
+        render pass. "monitors": the Performance monitors (FPS, memory,
+        objects, draw calls) the game sends about once a second.
+        max_functions (16..512) is how many of each frame's slowest functions
+        the game reports. Calling it again restarts the capture, drops frames
+        still in flight from the old one and switches off profilers the new
+        selection leaves out. A capture ends by itself
+        (truncated=true) after 36000 frames or 3600 monitor samples.
+        The game-side profilers are the ones the editor's Profiler and
+        Visual Profiler panels use: start sets the panel's max-functions
+        value, and stop (or a capture ending) switches the panels' profilers
+        off too. Refused with EVAL_GAME_NOT_READY (sub_code
+        GAME_NOT_READY_BREAK) while the game is paused at a debugger break.
+  - profiler_stop()
+        Turn the game-side profilers off. Captured data stays readable.
+  - profiler_status()
+        Whether a capture is running, its duration and frame counts, plus:
+        dropped_frames (frames claiming impossible script time), truncated,
+        game_exited, scripts_interrupted (something else, such as the
+        editor's Profiler panel, switched the script profiler off mid-
+        capture), start_marker_lost (streams whose start answer from the game
+        never came, so a few frames from before the start may be included)
+        and, while the game sits at a debugger break, game_paused
+        {sub_code, message}: no frames arrive until it resumes.
+  - profiler_get(top_n=20, sort_by="self", last_frames=0, per_frame=False,
+                 per_frame_offset=0, per_frame_limit=500,
+                 custom_monitors_offset=0)
+        Aggregate the capture (while running or after stop), with the
+        profiler_status fields: frame_times (frame/process/physics/script
+        stats: count, avg, min, p50, p90, p99, max, in ms), functions (the
+        top_n, max 200, script functions by "self", "total" or "calls", with
+        totals, per-frame averages and medians), servers (ms per frame per
+        server step), visual (render cpu_ms/gpu_ms stats and the 200 most
+        expensive passes and categories), monitors and custom_monitors (stats
+        plus last value; custom monitor IDs stay apart from built-in names;
+        200 custom monitors per reply in name order, paged by
+        custom_monitors_offset with custom_monitors_page.next_offset),
+        hardware, and frame_cap (capped=true when frames sat at the vsync
+        interval; max_fps never counts, as frame time excludes its delay).
+        Functions, servers, render passes and monitors cover the whole
+        capture; last_frames=N limits frame_times, visual times and per-frame
+        rows to the newest N frames of each stream. per_frame=True adds
+        per-frame timing rows, paged by per_frame_offset/per_frame_limit
+        (max 2000); follow per_frame_page.next_offset for the rest. Render
+        times are keyed by the renderer's own frame counter, not the process
+        frame: the two drift apart for good whenever a frame draws nothing
+        (low-processor mode, a minimized window), so a row's script and
+        render times can come from different moments, and a row may carry
+        only one of them."""
 
 
 def register_game_tools(mcp: FastMCP) -> None:
@@ -101,6 +160,10 @@ def register_game_tools(mcp: FastMCP) -> None:
             "input_action": game_handlers.game_input_action,
             "input_sequence": game_handlers.game_input_sequence,
             "input_state": game_handlers.game_input_state,
+            "profiler_start": game_handlers.game_profiler_start,
+            "profiler_stop": game_handlers.game_profiler_stop,
+            "profiler_status": game_handlers.game_profiler_status,
+            "profiler_get": game_handlers.game_profiler_get,
         },
         read_resource_forms={
             "get_scene_tree": None,
@@ -117,5 +180,9 @@ def register_game_tools(mcp: FastMCP) -> None:
             "input_action": None,
             "input_sequence": None,
             "input_state": None,
+            "profiler_start": None,
+            "profiler_stop": None,
+            "profiler_status": None,
+            "profiler_get": None,
         },
     )

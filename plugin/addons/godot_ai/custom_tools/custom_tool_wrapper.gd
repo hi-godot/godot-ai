@@ -27,6 +27,15 @@ func quiesce_for_script_swap() -> Dictionary:
 		return {"ok": false, "error": "Custom tool '%s' still owns active work." % _spec.name}
 	return {"ok": true}
 
+
+## The dispatcher calls this before releasing the tool (editor exit, plugin
+## disable, hot-update reload); it reaches the addon's handler only if that
+## handler was materialized and defines on_teardown().
+func on_teardown() -> void:
+	if _handler_instance != null and is_instance_valid(_handler_instance) \
+			and _handler_instance.has_method("on_teardown"):
+		_handler_instance.call("on_teardown")
+
 ## Invoked by dispatcher._call_handler as .call(params) — SINGLE ARG.
 ## Internally splits into (clean_params, ctx) for the addon handler.
 func invoke(params: Dictionary) -> Dictionary:

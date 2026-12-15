@@ -90,6 +90,26 @@ func test_wrapper_requires_explicit_drain_contract_after_instantiation() -> void
 	assert_false(wrapper.quiesce_for_script_swap().ok)
 
 
+class TeardownTool:
+	extends RefCounted
+	var teardowns := 0
+	func on_teardown() -> void:
+		teardowns += 1
+
+
+func test_wrapper_forwards_teardown_to_the_addon_handler() -> void:
+	## The dispatcher calls on_teardown() on the cached wrapper; the documented
+	## contract is that the addon's own handler gets it.
+	var wrapper := CustomToolWrapper.new(_make_spec(), _make_locator())
+	wrapper.on_teardown()  # nothing materialized yet: a no-op
+	wrapper._handler_instance = RefCounted.new()
+	wrapper.on_teardown()  # a handler without the hook is left alone
+	var handler := TeardownTool.new()
+	wrapper._handler_instance = handler
+	wrapper.on_teardown()
+	assert_eq(handler.teardowns, 1)
+
+
 func test_spec_validate_accepts_valid_spec() -> void:
 	assert_eq(_make_spec().validate().size(), 0, "valid spec must produce no errors")
 

@@ -159,6 +159,23 @@ errors, confirm the `_mcp_game_helper` autoload and start a fresh play cycle.
 See [playtesting](TOOLS.md#run-the-game-and-diagnose-errors) and the
 [archived capture troubleshooting guide](https://github.com/hi-godot/godot-ai/blob/91231285bbfdfd9a882288fdfa1b322f45352130/docs/screenshot-testing.md).
 
+## Profiling a running game
+
+`game_manage` records what the editor's Profiler, Visual Profiler and
+Monitors panels show for the game attached to the debugger:
+
+1. Start the game with `project_run`, then call
+   `game_manage(op="profiler_start")`.
+2. Play the part you want to measure, then call `profiler_stop`.
+3. Read the results with `profiler_get`. Use `last_frames` to look at the
+   newest frames only and `per_frame=true` for frame-by-frame rows.
+
+Check `frame_cap.capped` before reading frame times: with vsync on, frame time
+measures the wait for the screen, not the game. A capture shares the game-side
+profilers with the editor's panels, so leave those panels alone while it runs.
+A game paused at a debugger break records nothing; `profiler_status` reports it
+as `game_paused`. The op descriptions list every result field and limit.
+
 ## Vision routing
 
 For text-only clients, open **Clients & Tools → Settings → Vision Routing**.

@@ -27,7 +27,7 @@ The inventory covers all built-in groups. You can disable groups or install
 
 <!-- BEGIN generated inventory -->
 
-**47 tools** (19 named, 28 grouped) · **205 operations** · **21 resources**
+**47 tools** (19 named, 28 grouped) · **209 operations** · **21 resources**
 
 ## Named tools
 
@@ -67,7 +67,7 @@ The inventory covers all built-in groups. You can disable groups or install
 | `custom_manage` | `invoke`, `list` |
 | `editor_manage` | `game_eval`, `logs_clear`, `monitors_get`, `quit`, `selection_get`, `selection_set`, `state`, `viewport_overlays_get` |
 | `filesystem_manage` | `import_get`, `import_set`, `move`, `read_text`, `reimport`, `remove`, `rename`, `scan`, `search`, `write_text` |
-| `game_manage` | `debug_status`, `get_node_info`, `get_scene_tree`, `get_ui_elements`, `input_action`, `input_gamepad`, `input_key`, `input_mouse`, `input_sequence`, `input_state`, `next_frame`, `resume`, `suspend`, `type_text` |
+| `game_manage` | `debug_status`, `get_node_info`, `get_scene_tree`, `get_ui_elements`, `input_action`, `input_gamepad`, `input_key`, `input_mouse`, `input_sequence`, `input_state`, `next_frame`, `profiler_get`, `profiler_start`, `profiler_status`, `profiler_stop`, `resume`, `suspend`, `type_text` |
 | `gridmap_manage` | `gridmap_clear`, `gridmap_fill`, `gridmap_get_used_cells`, `gridmap_list_library_items`, `gridmap_set_item` |
 | `input_map_manage` | `add_action`, `bind_event`, `ensure_action`, `ensure_binding`, `list`, `remove_action` |
 | `material_manage` | `apply_preset`, `apply_to_node`, `assign`, `create`, `get`, `inspect_surfaces`, `list`, `set_param`, `set_shader_param`, `shader_create`, `shader_get`, `shader_patch`, `shader_validate`, `visual_shader_create_graph`, `visual_shader_edit`, `visual_shader_get`, `visual_shader_node_catalog` |
