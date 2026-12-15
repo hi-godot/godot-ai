@@ -456,6 +456,21 @@ func test_eval_resume_follows_the_request_after_rebinding() -> void:
 	assert_eq(other.sent, [], "a missing session never falls back to the bound game")
 
 
+func test_eval_probe_follows_the_request_after_rebinding() -> void:
+	## A parked game reports its error only when probed, so a probe sent to the
+	## newly bound game would leave the original one parked.
+	var plugin := _TwoGamePlugin.new()
+	var original := _BreakRecordingSession.new()
+	var other := _BreakRecordingSession.new()
+	plugin.sessions = {0: original, 1: other}
+	plugin._game_session_id = 1
+	plugin._pending["probe"] = {"connection": null, "session_id": 0}
+	plugin._on_eval_probe_tick("probe")
+	plugin._clear_pending("probe")
+	assert_eq(original.sent, ["mcp:eval_check"])
+	assert_eq(other.sent, [])
+
+
 func test_send_eval_pre_compile_error_replies_immediately() -> void:
 	## A parse error must be caught in the editor: reload() of the exact
 	## wrapper source fails here, the request is answered with

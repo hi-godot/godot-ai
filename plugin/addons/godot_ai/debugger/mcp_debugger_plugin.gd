@@ -1812,7 +1812,9 @@ func _arm_eval_probe(request_id: String) -> void:
 func _on_eval_probe_tick(request_id: String) -> void:
 	if not _pending.has(request_id):
 		return  ## resolved — stop probing
-	var session: EditorDebuggerSession = _game_session()
+	## Follow the request, not the current binding: a game parked at the eval's
+	## break reports the error only in answer to this probe (#1355).
+	var session = _eval_session(int(_pending[request_id].get("session_id", -1)))
 	if session != null and session.is_active():
 		session.send_message("mcp:eval_check", [request_id])
 	_arm_eval_probe(request_id)
