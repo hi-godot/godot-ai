@@ -10,6 +10,7 @@ var prefix: String
 var calls := 0
 var teardown_calls := 0
 var on_teardown_calls := 0
+var during_teardown: Callable
 
 
 func _init(fixture_prefix: String = "") -> void:
@@ -36,3 +37,5 @@ func quiesce_for_script_swap() -> Dictionary:
 
 func on_teardown() -> void:
 	on_teardown_calls += 1
+	if on_teardown_calls == 1 and during_teardown.is_valid():
+		during_teardown.call()
