@@ -444,6 +444,24 @@ func test_authenticated_connection_reports_version_to_episode_owner() -> void:
 	plugin.free()
 
 
+func test_planned_plugin_exit_does_not_report_endpoint_loss() -> void:
+	var plugin := Plugin.new()
+	var manager := _manual_lifecycle()
+	_ready_adopted(manager)
+	var cleared: Array[String] = []
+	manager.transport_cleared.connect(func(reason: String) -> void: cleared.append(reason))
+	var connection := McpConnection.new()
+	connection._handshake_complete = true
+	connection.connection_state_changed.connect(plugin._on_connection_state_changed)
+	plugin._lifecycle = manager
+	plugin._connection = connection
+	plugin._exit_tree()
+	assert_false(connection._handshake_complete, "Plugin still closes the authenticated socket")
+	assert_eq(cleared, ["adopted server left running"], "Only the exit policy clears transport")
+	assert_eq(manager.episode_snapshot().state, Lifecycle.DORMANT)
+	plugin.free()
+
+
 func test_authenticated_disconnect_becomes_blocked_episode() -> void:
 	var plugin := Plugin.new()
 	var manager := _manual_lifecycle()

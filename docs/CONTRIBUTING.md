@@ -134,6 +134,7 @@ are maintained by their authors; compatibility below is reported by the addon.
 | [Godot AI Animation Toolkit](https://github.com/michaltomczykowski/godot-ai-animation-toolkit) | Author character animations and attach props to animated skeleton bones. | Godot 4.7.2, Godot AI 4.4.2 or later stable. |
 | [Godot AI Audio Toolkit](https://github.com/michaltomczykowski/godot-ai-audio-toolkit) | Trim and fade PCM WAV clips, find loop points, and author adaptive music with native interactive audio streams. | Godot 4.7.2, Godot AI 4.4.2, Python 3.11–3.14. |
 | [Godot AI 3D Level Tools](https://github.com/michaltomczykowski/godot-ai-3d-level-tools) | Align modular rooms and props by their markers and find mesh surfaces missing lightmap UV2 or normals. | Godot 4.7.2, Godot AI 4.4.2. |
+| [Godot AI Gameplay Toolkit](https://github.com/michaltomczykowski/godot-ai-gameplay-toolkit) | Configure 2D and 3D physics bodies and named collision layers, and set up 3D follow cameras with smoothing and collision avoidance. | Godot 4.7.2, Godot AI 4.6.1 or 4.6.2. |
 
 Use `custom_manage` with `op="list"` to discover enabled custom tools in your
 project. An addon may also expose selected operations as named `custom_*` tools.

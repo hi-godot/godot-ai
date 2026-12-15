@@ -75,8 +75,7 @@ func create_environment(params: Dictionary) -> Dictionary:
 	var sky_material: ProceduralSkyMaterial = null
 	if want_sky:
 		sky_material = ProceduralSkyMaterial.new()
-		sky = Sky.new()
-		sky.sky_material = sky_material
+		sky = _create_sky(sky_material)
 		env.background_mode = Environment.BG_SKY
 		env.sky = sky
 	else:
@@ -99,6 +98,21 @@ func create_environment(params: Dictionary) -> Dictionary:
 	if not resource_path.is_empty():
 		return _save_environment(env, sky, sky_material, resource_path, overwrite, preset)
 	return _assign_environment(env, sky, sky_material, node_path, preset)
+
+
+static func _create_sky(material: ProceduralSkyMaterial) -> Sky:
+	var sky := Sky.new()
+	sky.sky_material = material
+	# Godot 4.7.2 GLES3 queues this sky for texture allocation. Releasing it
+	# before the draw leaks both radiance textures on file saves and errors.
+	if DisplayServer.get_name() != "headless" and RenderingServer.get_current_rendering_method() == "gl_compatibility":
+		RenderingServer.request_frame_drawn_callback(_release_after_draw.bind(sky))
+	return sky
+
+
+static func _release_after_draw(_sky: Sky) -> void:
+	# The one-shot callback's bound argument owns the reference until draw.
+	pass
 
 
 static func _apply_preset(env: Environment, sky_material: ProceduralSkyMaterial, preset: String) -> void:

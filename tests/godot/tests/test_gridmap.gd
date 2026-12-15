@@ -306,17 +306,90 @@ func test_gridmap_list_library_items_empty_without_library() -> void:
 	assert_eq(result.data.library, "")
 
 
-func test_gridmap_orientation_out_of_range() -> void:
-	var ctx := _create_gridmap("_McpGridMapOrientation")
+func _assert_cell(gm: GridMap, pos: Vector3i, item: int, orientation: int) -> void:
+	assert_eq(gm.get_cell_item(pos), item)
+	assert_eq(gm.get_cell_item_orientation(pos), orientation)
+
+
+func test_gridmap_valid_orientations_and_default() -> void:
+	var ctx := _create_gridmap("_McpGridMapOrientation", true)
 	if ctx.is_empty():
 		skip("No scene open")
 		return
-	var path: String = ctx.path
+	var gm: GridMap = ctx.node
+	var history := _undo_redo.get_history_undo_redo(_undo_redo.get_object_history_id(gm))
+	gm.set_cell_item(Vector3i.ZERO, 0, 9)
 
-	var result := _gridmap_handler.set_item({
-		"path": path, "item": 1, "map_x": 0, "map_y": 0, "map_z": 0, "orientation": 25,
-	})
-	assert_is_error(result, ErrorCodes.VALUE_OUT_OF_RANGE)
+	for options in [{}, {"orientation": 0}, {"orientation": 23}]:
+		var expected: int = options.get("orientation", 0)
+		var params := {"path": ctx.path, "item": 5}
+		params.merge(options)
+		var placed := _gridmap_handler.set_item(params)
+		assert_has_key(placed, "data")
+		assert_true(placed.data.undoable)
+		assert_eq(placed.data.orientation, expected)
+		_assert_cell(gm, Vector3i.ZERO, 5, expected)
+		assert_eq(gm.get_orthogonal_index_from_basis(gm.get_cell_item_basis(Vector3i.ZERO)), expected)
+		assert_true(editor_undo(_undo_redo), "undo set_item")
+		_assert_cell(gm, Vector3i.ZERO, 0, 9)
+		assert_true(editor_redo(_undo_redo), "redo set_item")
+		_assert_cell(gm, Vector3i.ZERO, 5, expected)
+		assert_true(editor_undo(_undo_redo), "restore the seed before fill")
+
+		var version := history.get_version()
+		params.rect_w = 2
+		var filled := _gridmap_handler.fill(params)
+		assert_has_key(filled, "data")
+		assert_true(filled.data.undoable)
+		assert_eq(filled.data.cells_filled, 2)
+		assert_eq(history.get_version(), version + 1, "fill should be one scene action")
+		for pos in [Vector3i.ZERO, Vector3i.RIGHT]:
+			_assert_cell(gm, pos, 5, expected)
+		assert_true(editor_undo(_undo_redo), "undo fill")
+		_assert_cell(gm, Vector3i.ZERO, 0, 9)
+		_assert_cell(gm, Vector3i.RIGHT, -1, -1)
+		assert_true(editor_redo(_undo_redo), "redo fill")
+		for pos in [Vector3i.ZERO, Vector3i.RIGHT]:
+			_assert_cell(gm, pos, 5, expected)
+		assert_true(editor_undo(_undo_redo), "restore the mixed region for the next case")
+
+
+func test_gridmap_set_item_orientation_out_of_range() -> void:
+	_check_rejected_orientations(_gridmap_handler.set_item, {"map_x": 0, "map_y": 0, "map_z": 0})
+
+
+func test_gridmap_fill_orientation_out_of_range() -> void:
+	_check_rejected_orientations(_gridmap_handler.fill, {"rect_w": 2, "rect_h": 1, "rect_d": 1})
+
+
+func _check_rejected_orientations(write: Callable, params: Dictionary) -> void:
+	var ctx := _create_gridmap("_McpGridMapRejected", true)
+	if ctx.is_empty():
+		skip("No scene open")
+		return
+	var gm: GridMap = ctx.node
+	var seeded := _gridmap_handler.set_item({"path": ctx.path, "item": 0, "orientation": 9})
+	assert_has_key(seeded, "data")
+	assert_true(seeded.data.undoable)
+	_assert_cell(gm, Vector3i.ZERO, 0, 9)
+	_assert_cell(gm, Vector3i.RIGHT, -1, -1)
+	var history := _undo_redo.get_history_undo_redo(_undo_redo.get_object_history_id(gm))
+	var version := history.get_version()
+	params.path = ctx.path
+	params.item = 5
+	for orientation in [24, -1, 25]:
+		params.orientation = orientation
+		var result: Dictionary = write.call(params)
+		assert_is_error(result, ErrorCodes.VALUE_OUT_OF_RANGE,
+			"Expected VALUE_OUT_OF_RANGE for orientation %d, got %s" % [orientation, result])
+		assert_contains(result.get("error", {}).get("message", ""), "0..23")
+		assert_eq(history.get_version(), version, "refusal must leave history unchanged")
+		_assert_cell(gm, Vector3i.ZERO, 0, 9)
+		_assert_cell(gm, Vector3i.RIGHT, -1, -1)
+
+	assert_true(editor_undo(_undo_redo), "the seed should still be the next undo")
+	_assert_cell(gm, Vector3i.ZERO, -1, -1)
+	_assert_cell(gm, Vector3i.RIGHT, -1, -1)
 
 
 func test_gridmap_wrong_type_returns_error() -> void:

@@ -1509,6 +1509,10 @@ func _exit_tree() -> void:
 	# Stop inbound work first so _process can't enqueue new commands or
 	# null-deref log_buffer on the next tick mid-teardown.
 	if _connection:
+		# A planned close emits the same signal as a lost socket. Keep the
+		# lifecycle's authenticated transport for the attach lease check below.
+		if _connection.connection_state_changed.is_connected(_on_connection_state_changed):
+			_connection.connection_state_changed.disconnect(_on_connection_state_changed)
 		_connection.teardown()
 
 	if _vision_routing:
