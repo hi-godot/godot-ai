@@ -1122,6 +1122,27 @@ func test_mutation_large_text_owner_uid_reference_fails_closed() -> void:
 
 ## An ext_resource holds both the UID and the path; only a name without the UID
 ## may count as a loose name match (#1359).
+func test_mutation_large_text_owner_later_uid_beats_earlier_name() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".gd"
+	var owner := MUTATION_ROOT + "_large_text_owner.gd"
+	_mutation_write(source, "extends RefCounted\n")
+	EditorInterface.get_resource_filesystem().update_file(source)
+	var uid := ResourceLoader.get_resource_uid(source)
+	assert_true(uid != ResourceUID.INVALID_ID, "fixture script must have a UID")
+	var lead := "@tool\nextends RefCounted\n# %s\n" % source
+	# Split the UID itself across the next chunk boundary as well.
+	var padding := Mutation.STREAM_CHUNK_BYTES - lead.length() - 6
+	_mutation_large_owner(owner, lead, padding, "# %s\n" % ResourceUID.id_to_text(uid))
+	await _mutation_settle()
+	var result: Dictionary = await Mutation.new().run({"path": source, "permanent": true}, "remove")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
+	assert_eq(result.error.data.detail, "uid_match")
+	assert_true(FileAccess.file_exists(source))
+	_mutation_drop_owner(owner)
+
+
 func test_mutation_large_text_owner_uid_and_name_is_a_uid_match() -> void:
 	_mutation_cleanup()
 	var source := MUTATION_ROOT + ".gd"

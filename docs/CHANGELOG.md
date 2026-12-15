@@ -25,7 +25,9 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
   the same editor. The caller decides whether to retry.
 - Game commands, screenshots and file operations report more specific
   reasons for failures, including timeouts and oversized files that may
-  reference a target.
+  reference a target. When a large file contains both a matching filename
+  and a matching UID, the scan now reports the UID match even if it
+  finds the filename first.
 - [Telemetry](TELEMETRY.md) now covers blocked server starts, update
   attempts, the server HTTP port and attach startup failures. The existing
   opt-out applies.

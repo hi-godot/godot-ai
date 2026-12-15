@@ -603,6 +603,10 @@ func _large_text_owner_is_unrelated(path: String, targets: Dictionary, removed: 
 ## file is only read and digested.
 func _stream_names_no_target(file: FileAccess, length: int, needles: PackedStringArray, keep: int, digest: HashingContext) -> bool:
 	_started_stream = true
+	# UIDs precede filenames in needles. After a loose hit only the UID
+	# prefix can improve the diagnosis, even in a later chunk.
+	var name_match := ""
+	var has_uids := not needles.is_empty() and needles[0].begins_with("uid://")
 	var tail := ""
 	var raw_tail := ""
 	while file.get_position() < length:
@@ -631,16 +635,27 @@ func _stream_names_no_target(file: FileAccess, length: int, needles: PackedStrin
 		var text := tail + decoded.to_lower()
 		var checked := 0
 		for needle in needles:
+			if not name_match.is_empty() and not needle.begins_with("uid://"):
+				break
 			if text.contains(needle):
-				_stream_match = needle
-				_stream_refusal = "uid_match" if needle.begins_with("uid://") else "name_match"
-				return false
+				if needle.begins_with("uid://"):
+					_stream_match = needle
+					_stream_refusal = "uid_match"
+					return false
+				name_match = needle
+				break
 			checked += 1
 			if checked % 32 == 0 and not await _yield_if_needed():
 				return false
+		if not has_uids and not name_match.is_empty():
+			break
 		tail = text.right(keep)
 		if not await _yield_if_needed():
 			return false
+	if not name_match.is_empty():
+		_stream_match = name_match
+		_stream_refusal = "name_match"
+		return false
 	return true
 
 
