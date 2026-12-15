@@ -13,6 +13,13 @@ If the app was already running, refresh its MCP connections or reopen it.
 | A Windows app starts the server but Godot cannot find it | [Check for a packaged client](port-conflicts.md#windows-a-packaged-ai-client-hides-the-record). |
 | Linux sandbox or remote client | [Linux](steam-capability-directory.md) · [Flatpak](#linux-flatpak-editors-and-flatpak-clients) · [SSH and containers](#agents-on-another-machine-or-in-a-container) |
 
+## OpenCode
+
+If Godot AI can’t detect the OpenCode version, it uses an existing
+`mcp.servers` map first, then a legacy `mcp` map. With neither present,
+it writes the OpenCode 2 format. If you use an older version, make its
+CLI available to the editor before configuring a new file.
+
 ## Automatic repair
 
 The Settings tab has a **Keep this project's clients up to date** switch,

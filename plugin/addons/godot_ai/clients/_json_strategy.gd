@@ -62,6 +62,8 @@ static func configure(
 		existing = alternate_entry
 	if legacy_shape and alternate_entry != null:
 		return {"status": "error", "message": _v1_existing_v2_error(client, alternate_holder, server_name)}
+	if not legacy_shape and _invalid_legacy_toggle(client, existing):
+		return _toggle_error(path)
 	if alternate_entry != null:
 		var foreign_error := _foreign_alternate_error(client, alternate_entry, alternate_path)
 		if not foreign_error.is_empty():
@@ -174,6 +176,8 @@ static func _configure_merged(
 			alternate_entry = (alternate_holder as Dictionary).get(server_name, null)
 	if existing == null:
 		existing = alternate_entry
+	if not legacy_shape and _invalid_legacy_toggle(client, existing):
+		return _toggle_error(str(tier["path"]))
 	if legacy_shape and gated and not alternate_path.is_empty():
 		for other_tier in tiers:
 			var v2_error := _v1_existing_v2_error(
@@ -212,12 +216,13 @@ static func _configure_merged(
 				return {"status": "error", "message": foreign_error}
 			var original_text := str(other["original_text"])
 			var updated := _text_remove_server_entry(original_text, alternate_path, server_name)
-			if updated != original_text:
-				writes.append({
-					"path": str(other["path"]),
-					"text": updated,
-					"original_text": original_text,
-				})
+			if not _removed_entry(updated, alternate_path, server_name):
+				return _ambiguous_key_error(str(other["path"]), server_name)
+			writes.append({
+				"path": str(other["path"]),
+				"text": updated,
+				"original_text": original_text,
+			})
 
 	var path := str(tier["path"])
 	# F5: refuse to re-serialize a tier whose parsed integers above 2^53 would
@@ -410,6 +415,8 @@ static func _check_status_merged(
 			details["owned"] = false
 		elif details.get("status") == McpClient.Status.CONFIGURED:
 			details["owned"] = true
+		if _migration_refused(client, tiers, effective_path, effective, alternate_path, server_name, legacy_shape):
+			details["owned"] = false
 		details["status"] = McpClient.Status.CONFIGURED_MISMATCH
 		details["error_msg"] = _alternate_shape_migration_message(client, alternate_path, canonical_path)
 		return details
@@ -428,6 +435,8 @@ static func _check_status_merged(
 		if alternate_has_comments:
 			## Configure cannot migrate a commented tier; route the post-update
 			## repin to the soft foreign path instead of a startup-blocking error.
+			details["owned"] = false
+		if _migration_refused(client, tiers, alternate_entry_path, alternate_entry, alternate_path, server_name, legacy_shape):
 			details["owned"] = false
 		details["status"] = McpClient.Status.CONFIGURED_MISMATCH
 		details["error_msg"] = _alternate_shape_migration_message(client, alternate_path, canonical_path)
@@ -468,7 +477,10 @@ static func _check_status_merged(
 	var disabled_error := _disabled_entry_error(client, tiers, server_name, effective, effective_path)
 	if not disabled_error.is_empty():
 		return {"status": McpClient.Status.CONFIGURED_MISMATCH, "error_msg": disabled_error}
-	return _entry_status_details(client, effective, server_url, launch, legacy_shape)
+	var entry_details := _entry_status_details(client, effective, server_url, launch, legacy_shape)
+	if not legacy_shape and _invalid_legacy_toggle(client, effective):
+		entry_details["owned"] = false
+	return entry_details
 
 
 static func _entry_status_details(
@@ -597,6 +609,8 @@ static func _remove_merged(
 			# IEEE-754 exact-int range that `_narrow_integral_numbers` cannot
 			# round-trip) keep their original literals.
 			updated = _text_remove_server_entry(updated, key_path, server_name)
+			if gated and not tier.get("had_comments", false) and not _removed_entry(updated, key_path, server_name):
+				return _ambiguous_key_error(str(tier["path"]), server_name)
 		if not owns_entry:
 			continue  # entry not in this tier; never scan a tier we would not change
 		if bool(tier.get("had_comments", false)):
@@ -784,6 +798,46 @@ static func _launch_argv(launch: Dictionary) -> Array:
 	return argv
 
 
+static func _invalid_legacy_toggle(client: McpClient, entry: Variant) -> bool:
+	if not entry is Dictionary:
+		return false
+	for key in client.command_legacy_field_migrations:
+		var spec: Dictionary = client.command_legacy_field_migrations[key]
+		## A value already in the new field wins, so the old one is never read.
+		if entry.has(spec.get("target", "")):
+			continue
+		if spec.get("invert", false) and entry.has(key) and not entry[key] is bool:
+			return true
+	return false
+
+
+## Whether Configure would refuse the entry it is asked to migrate. Status
+## reports such an entry as not ours, so the post-update repin skips it instead
+## of blocking startup on the refusal.
+static func _migration_refused(
+	client: McpClient, tiers: Array, target_path: String, existing: Variant,
+	alternate_path: PackedStringArray, server_name: String, legacy_shape: bool,
+) -> bool:
+	if not legacy_shape and _invalid_legacy_toggle(client, existing):
+		return true
+	if alternate_path.is_empty():
+		return false
+	for tier in tiers:
+		if str(tier["path"]) == target_path:
+			continue
+		var holder := _walk_path(tier["data"], alternate_path)
+		if not (holder is Dictionary and holder.has(server_name)):
+			continue
+		var updated := _text_remove_server_entry(str(tier["original_text"]), alternate_path, server_name)
+		if not _removed_entry(updated, alternate_path, server_name):
+			return true
+	return false
+
+
+static func _toggle_error(path: String) -> Dictionary:
+	return {"status": "error", "message": "Expected a boolean enabled setting in %s. Correct it before configuring." % path}
+
+
 static func _apply_legacy_field_migrations(entry: Dictionary, migrations: Variant) -> void:
 	if not (migrations is Dictionary):
 		return
@@ -797,7 +851,7 @@ static func _apply_legacy_field_migrations(entry: Dictionary, migrations: Varian
 		if target.is_empty() or entry.has(target):
 			continue
 		var value: Variant = entry[String(old_key)]
-		entry[target] = (not bool(value)) if bool(spec.get("invert", false)) else value
+		entry[target] = (not value) if bool(spec.get("invert", false)) else value
 
 
 static func _remove_legacy_env_keys(entry: Dictionary, legacy_keys: PackedStringArray) -> void:
@@ -1616,6 +1670,20 @@ static func _has_lossy_numbers(value: Variant) -> bool:
 				if _has_lossy_numbers(value[i]):
 					return true
 	return false
+
+
+## An escaped key can evade the text scanner and a duplicate can survive it.
+## Verify the parsed result before committing any file in the transaction.
+static func _removed_entry(text: String, path: PackedStringArray, server_name: String) -> bool:
+	var json := JSON.new()
+	if json.parse(text.trim_prefix("\uFEFF")) != OK or not json.data is Dictionary:
+		return false
+	var holder := _walk_path(json.data, path)
+	return holder is Dictionary and not holder.has(server_name)
+
+
+static func _ambiguous_key_error(path: String, server_name: String) -> Dictionary:
+	return {"status": "error", "message": "Cannot safely remove %s from %s. Check for duplicate or escaped keys." % [server_name, path]}
 
 
 ## Token-preserving entry removal. Walks the JSON text with a brace-balanced
