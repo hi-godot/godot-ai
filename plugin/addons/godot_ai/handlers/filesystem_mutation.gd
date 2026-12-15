@@ -225,7 +225,9 @@ func _run(params: Dictionary, operation: String) -> Dictionary:
 			if extension not in ["res", "scn"]:
 				# An owner that names no target cannot refer to one, so it need
 				# not block the mutation (#1120). One that does is still refused.
-				if not await _large_text_owner_is_unrelated(path, targets):
+				# A removal ignores references inside what it removes, as below.
+				var removed: bool = operation == "remove" and targets.has(path)
+				if not await _large_text_owner_is_unrelated(path, targets, removed):
 					return _fault_result()
 			else:
 				hits = await _large_owner_references(path, targets)
@@ -535,8 +537,9 @@ func _large_owner_references(path: String, targets: Dictionary) -> Array[Diction
 ## literal ends in it) or its `uid://` text. Empty when a name is not ASCII,
 ## because the stream compares bytes and cannot fold other letters' case.
 ## UIDs come first: a real reference usually holds both, and `name_match` should
-## mean that only the looser name was found (#1359).
-func _stream_needles(targets: Dictionary) -> PackedStringArray:
+## mean that only the looser name was found (#1359). The owner's own UID is left
+## out: a scene's header holds it, and a move preserves it.
+func _stream_needles(owner: String, targets: Dictionary) -> PackedStringArray:
 	var uids := PackedStringArray()
 	var needles: Dictionary = {}
 	for target: String in targets:
@@ -545,7 +548,7 @@ func _stream_needles(targets: Dictionary) -> PackedStringArray:
 			return PackedStringArray()
 		needles[name] = true
 		var uid: int = targets[target].uid
-		if uid != ResourceUID.INVALID_ID:
+		if uid != ResourceUID.INVALID_ID and target != owner:
 			uids.append(ResourceUID.id_to_text(uid).to_lower())
 	uids.append_array(PackedStringArray(needles.keys()))
 	return uids
@@ -553,12 +556,13 @@ func _stream_needles(targets: Dictionary) -> PackedStringArray:
 
 ## True when an owner over MAX_FILE_BYTES provably names no target, read in
 ## STREAM_CHUNK_BYTES pieces. False with a fault otherwise: the owner names a
-## target (or might), it cannot be read, or the request stopped.
-func _large_text_owner_is_unrelated(path: String, targets: Dictionary) -> bool:
+## target (or might), it cannot be read, or the request stopped. An owner that
+## is itself `removed` is only fingerprinted, whatever it names.
+func _large_text_owner_is_unrelated(path: String, targets: Dictionary, removed: bool) -> bool:
 	var too_large := "Cannot safely read owner %s (exceeds %d bytes)" % [path, MAX_FILE_BYTES]
 	var may_refer := "Cannot safely read owner %s (exceeds %d bytes and may refer to the target)" % [path, MAX_FILE_BYTES]
-	var needles := _stream_needles(targets)
-	if needles.is_empty():
+	var needles := PackedStringArray() if removed else _stream_needles(path, targets)
+	if needles.is_empty() and not removed:
 		_discovery_fault(too_large, Errors.DISCOVERY_SUB_OWNER_TOO_LARGE)
 		_fault_details["detail"] = "non_ascii_target" if not targets.is_empty() else "no_targets"
 		return false
@@ -584,9 +588,8 @@ func _large_text_owner_is_unrelated(path: String, targets: Dictionary) -> bool:
 	if not cleared:
 		if _fault.is_empty():
 			_discovery_fault(may_refer, Errors.DISCOVERY_SUB_OWNER_TOO_LARGE)
-			# A scene's own header holds its UID, which is not a reference to it.
-			# In a folder, a match on a sibling target still is one.
-			var own_match := targets.has(path) and _stream_match in _stream_needles({path: targets[path]})
+			# In a folder, a match on a sibling target is not the owner's own.
+			var own_match := targets.has(path) and _stream_match == path.get_file().to_lower()
 			_fault_details["detail"] = "self_match" if own_match else _stream_refusal
 		return false
 	# Rechecked by `_large_owners_unchanged`: by content, then by size and
@@ -596,7 +599,8 @@ func _large_text_owner_is_unrelated(path: String, targets: Dictionary) -> bool:
 
 
 ## False when a piece names a target or might, with no fault, and when the read
-## fails or the request stops, with that fault recorded.
+## fails or the request stops, with that fault recorded. With no needles the
+## file is only read and digested.
 func _stream_names_no_target(file: FileAccess, length: int, needles: PackedStringArray, keep: int, digest: HashingContext) -> bool:
 	_started_stream = true
 	var tail := ""
@@ -606,13 +610,17 @@ func _stream_names_no_target(file: FileAccess, length: int, needles: PackedStrin
 		if part.is_empty():
 			_discovery_fault("Short read while inspecting %s" % file.get_path(), Errors.DISCOVERY_SUB_OWNER_UNREADABLE)
 			return false
+		digest.update(part)
+		if needles.is_empty():
+			if not await _yield_if_needed():
+				return false
+			continue
 		# Latin-1 keeps every ASCII byte in place, so a piece boundary inside a
 		# multi-byte character cannot hide or invent an ASCII match. A NUL would
 		# end the decoded text early; no script or text resource contains one.
 		if part.find(0) >= 0:
 			_stream_refusal = "nul_byte"
 			return false
-		digest.update(part)
 		var decoded := part.get_string_from_ascii()
 		var raw := raw_tail + decoded
 		for ambiguous: String in STREAM_AMBIGUOUS:
