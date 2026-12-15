@@ -456,6 +456,118 @@ func test_disconnect_undo_preserves_runtime_only_connection() -> void:
 	tgt.free()
 
 
+func _assert_connection(event: Signal, expected: Callable, flags: int) -> void:
+	# is_connected() alone also accepts a plain callable for a wrapped one.
+	for conn in event.get_connections():
+		var actual: Callable = conn.callable
+		if actual.get_object() != expected.get_object() or actual.get_method() != expected.get_method():
+			continue
+		assert_eq(actual.get_bound_arguments(), expected.get_bound_arguments())
+		assert_eq(actual.get_unbound_arguments_count(), expected.get_unbound_arguments_count())
+		assert_eq(actual, expected)
+		assert_eq(conn.flags, flags)
+		return
+	assert_true(false, "Missing connection to %s" % expected)
+
+
+func test_find_connection_rejects_ambiguous_binds_but_prefers_exact_match() -> void:
+	# Godot treats these binds as the same connection, so supply the rows directly.
+	var requested := Callable(track(Label.new()), "set_text")
+	var connections: Array[Dictionary] = [
+		{"callable": requested.bind("first"), "flags": 0},
+		{"callable": requested.bind("second"), "flags": Object.CONNECT_PERSIST},
+	]
+	assert_true(SignalHandler._find_connection(connections, requested).is_empty())
+
+	var exact := {"callable": requested, "flags": Object.CONNECT_ONE_SHOT}
+	connections.append(exact)
+	assert_eq(SignalHandler._find_connection(connections, requested), exact)
+
+
+func test_disconnect_undo_restores_bound_connection() -> void:
+	var scene_root := EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		skip("No scene root — is a scene open?")
+		return
+
+	var button := Button.new()
+	var label := Label.new()
+	var other := Label.new()
+	var source_path := _add_control("_McpTestStart", button)
+	var target_path := _add_control("_McpTestStatus", label)
+	_add_control("_McpTestOther", other)
+
+	# Put another target with the same method first to catch method-only matches.
+	var unrelated := Callable(other, "set_text").bind("other")
+	assert_eq(button.pressed.connect(unrelated), OK)
+	_assert_connection(button.pressed, unrelated, 0)
+	var baseline := PackedScene.new()
+	assert_eq(baseline.pack(scene_root), OK)
+	var before := baseline.get_state().get_connection_count()
+
+	var bound := Callable(label, "set_text").bind("saved")
+	assert_eq(button.pressed.connect(bound, Object.CONNECT_PERSIST), OK)
+	_assert_connection(button.pressed, bound, Object.CONNECT_PERSIST)
+	var result := _handler.disconnect_signal({
+		"path": source_path, "signal": "pressed", "target": target_path, "method": "set_text",
+	})
+	assert_eq(result.get("data", {}), {
+		"source": source_path, "signal": "pressed", "target": target_path,
+		"method": "set_text", "undoable": true,
+	})
+	if not result.has("data"):
+		return
+	assert_false(button.pressed.is_connected(bound))
+	_assert_connection(button.pressed, unrelated, 0)
+
+	assert_true(editor_undo(_undo_redo), "undo disconnect should succeed")
+	_assert_connection(button.pressed, bound, Object.CONNECT_PERSIST)
+	_assert_connection(button.pressed, unrelated, 0)
+
+	var packed := PackedScene.new()
+	assert_eq(packed.pack(scene_root), OK)
+	assert_eq(packed.get_state().get_connection_count(), before + 1)
+	var copy := track(packed.instantiate()) as Node
+	var saved_button := copy.get_node("_McpTestStart") as Button
+	var saved_label := copy.get_node("_McpTestStatus") as Label
+	assert_eq(saved_label.text, "")
+	saved_button.pressed.emit()
+	assert_eq(saved_label.text, "saved")
+
+	assert_true(editor_redo(_undo_redo), "redo disconnect should succeed")
+	assert_false(button.pressed.is_connected(bound))
+	_assert_connection(button.pressed, unrelated, 0)
+	assert_true(editor_undo(_undo_redo), "cleanup should undo the disconnect")
+
+
+func test_disconnect_undo_restores_runtime_only_unbind() -> void:
+	var scene_root := EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		skip("No scene root — is a scene open?")
+		return
+
+	var button := Button.new()
+	var label := Label.new()
+	var source_path := _add_control("_McpTestToggle", button)
+	var target_path := _add_control("_McpTestIndicator", label)
+	var unbound := Callable(label, "hide").unbind(1)
+	assert_eq(button.toggled.connect(unbound), OK)
+	_assert_connection(button.toggled, unbound, 0)
+
+	var result := _handler.disconnect_signal({
+		"path": source_path, "signal": "toggled", "target": target_path, "method": "hide",
+	})
+	assert_true(result.get("data", {}).get("undoable", false))
+	if not result.has("data"):
+		return
+	assert_false(button.toggled.is_connected(unbound))
+	assert_true(editor_undo(_undo_redo), "undo disconnect should succeed")
+	_assert_connection(button.toggled, unbound, 0)
+	assert_true(editor_redo(_undo_redo), "redo disconnect should succeed")
+	assert_false(button.toggled.is_connected(unbound))
+	assert_true(editor_undo(_undo_redo), "cleanup should undo the disconnect")
+
+
 func test_list_signals_rejects_non_string_path() -> void:
 	## Parity with connect/disconnect: the typed `path: String` local used
 	## to hard-error on a non-string, crashing the handler mid-call.
