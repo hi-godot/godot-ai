@@ -16,8 +16,7 @@ const EvalScript := preload("res://addons/godot_ai/utils/eval_script.gd")
 
 ## GDScript::reload reports each parse error through the engine's error output
 ## under its own name, with the script's line as a separate argument. The
-## script's path is engine-assigned here (no resource path to match), so the
-## function name is the filter.
+## in-memory wrapper has an engine-assigned path based on its instance ID.
 const RELOAD_ERROR_CALLER := "GDScript::reload"
 
 
@@ -60,20 +59,26 @@ static func compile(code: String, run_fn: String) -> Dictionary:
 	OS.add_logger(tap)
 	var result: int = probe.reload()
 	OS.remove_logger(tap)
-	return _report(result, tap.entries)
+	return _report(result, tap.entries, "gdscript://%d.gd" % probe.get_instance_id())
 
 
 ## Keep only what the reload itself reported, once each, with line numbers
 ## shifted from the generated wrapper back to the caller's code.
-static func _report(result: int, entries: Array[Dictionary]) -> Dictionary:
+static func _report(result: int, entries: Array[Dictionary], wrapper_path: String) -> Dictionary:
 	if result == OK:
 		return {"ok": true}
 	var errors := PackedStringArray()
 	for entry in entries:
 		if entry["function"] != RELOAD_ERROR_CALLER:
 			continue
-		var caller_line := int(entry["line"]) - EvalScript.CALLER_FIRST_LINE + 1
-		var text := "line %d: %s" % [caller_line, entry["message"]]
+		var line := int(entry["line"])
+		var file := str(entry["file"])
+		var prefix := ""
+		if file != wrapper_path:
+			prefix = file + ": "
+		elif line > 0:
+			line -= EvalScript.CALLER_FIRST_LINE - 1
+		var text := "%sline %d: %s" % [prefix, line, entry["message"]]
 		if not errors.has(text):
 			errors.append(text)
 	return {"ok": false, "errors": errors}
