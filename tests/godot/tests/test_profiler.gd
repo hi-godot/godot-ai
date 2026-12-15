@@ -1061,3 +1061,63 @@ func test_each_frame_costs_little_to_record() -> void:
 	_handler._capturing = false
 	assert_eq(_handler._capture.script_frames(), 300)
 	assert_true(per_frame_ms < 0.5, "recording one 128-function frame took %.3f ms" % per_frame_ms)
+
+
+func test_stop_then_start_discards_cached_frame_until_game_exit() -> void:
+	var started := _start_capture(["visual"])
+	var session: Object = started[0]
+	var debugger: Node = started[1]
+	for i in 2:
+		debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])
+	debugger.emit_signal("debug_data", "visual:profile_frame", _visual_frame(10))
+	_handler.profiler_stop({})
+	debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])
+	_handler.profiler_start({"profilers": ["visual"]})
+	for i in 2:
+		debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])
+	debugger.emit_signal("debug_data", "visual:profile_frame", _visual_frame(10))
+	debugger.emit_signal("debug_data", "visual:profile_frame", _visual_frame(11))
+	var data: Dictionary = _handler.profiler_get({"per_frame": true}).data
+	assert_eq(data.per_frame.map(func(r): return r.frame), [11])
+	_handler.profiler_stop({})
+	debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])
+	session.emit_signal("stopped")
+	_handler.profiler_start({"profilers": ["visual"]})
+	for i in 2:
+		debugger.emit_signal("debug_data", "visual:hardware_info", ["cpu", "gpu"])
+	debugger.emit_signal("debug_data", "visual:profile_frame", _visual_frame(1))
+	assert_eq(_handler.profiler_status({}).data.frames.visual, 1)
+	_handler.on_teardown()
+
+
+func test_monitor_layout_changes_keep_unidentified_columns_separate() -> void:
+	var capture := ProfilerHandler.Capture.new()
+	capture.add_monitor_frame([], [10, 11], 0)
+	capture.add_monitor_frame([], [20], 0)
+	capture.adopt_custom_names(["custom_0"])
+	var summary := ProfilerHandler.summarize_monitors(capture)
+	assert_eq(summary.custom_page.total, 3)
+	assert_eq(summary.custom["custom_0"].count, 1)
+	assert_eq(summary.custom["custom_0"].last, 20.0)
+
+
+func test_signature_without_accepted_frame_is_excluded() -> void:
+	var debugger: Node = _start_capture(["scripts"])[1]
+	debugger.emit_signal("debug_data", "servers:profile_total", [])
+	debugger.emit_signal("debug_data", "servers:function_signature", ["res://a.gd::1::used", 0])
+	debugger.emit_signal("debug_data", "servers:profile_frame", _one_function_frame(1, 0))
+	debugger.emit_signal("debug_data", "servers:function_signature", ["res://a.gd::2::unused", 1])
+	var rows: Array = _handler.profiler_get({}).data.functions
+	assert_eq(rows.size(), 1)
+	assert_eq(rows[0].frames_seen, 1)
+	_handler.on_teardown()
+
+
+func test_stop_with_no_further_packets_disconnects_after_timeout() -> void:
+	var debugger: Node = _start_capture(["scripts"])[1]
+	debugger.emit_signal("debug_data", "servers:profile_total", [])
+	_handler.profiler_stop({})
+	_handler._owed_since_msec -= ProfilerHandler.START_MARKER_TIMEOUT_MSEC + 1
+	_handler.profiler_status({})
+	assert_false(debugger.is_connected("debug_data", _handler._on_debug_data))
+	_handler.on_teardown()

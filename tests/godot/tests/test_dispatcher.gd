@@ -839,3 +839,28 @@ func test_live_dispatcher_materializes_every_lazy_command() -> void:
 		handlers_seen[_live_dispatcher._lazy_commands[command]["handler"]] = true
 	assert_eq(handlers_seen.size(), specs.size(),
 		"every declared lazy handler must be reachable through at least one command")
+
+
+func test_unregister_hook_can_unregister_itself_once() -> void:
+	var d := _make_lazy_dispatcher()
+	d.dispatch_direct("lazy_echo", {"value": 1})
+	var instance = d._lazy_handler_cache["fixture"]
+	instance.during_teardown = d.unregister.bind("lazy_echo", "fixture")
+	d.unregister("lazy_echo", "fixture")
+	assert_eq(instance.on_teardown_calls, 1)
+
+
+func test_release_hook_can_unregister_a_sibling_once() -> void:
+	var d := _make_lazy_dispatcher()
+	d.register_lazy_handler("other", _LAZY_FIXTURE_PATH, [])
+	d.register_lazy("other_echo", "other", &"echo")
+	d.dispatch_direct("lazy_echo", {"value": 1})
+	d.dispatch_direct("other_echo", {"value": 1})
+	var first = d._lazy_handler_cache["fixture"]
+	var second = d._lazy_handler_cache["other"]
+	first.during_teardown = d.unregister.bind("other_echo", "other")
+	second.during_teardown = d.unregister.bind("lazy_echo", "fixture")
+	d.release_after_teardown()
+	assert_eq(first.on_teardown_calls, 1)
+	assert_eq(second.on_teardown_calls, 1)
+	assert_true(d._lazy_handler_cache.is_empty())

@@ -95,10 +95,10 @@ func unregister(command_name: String, handler_key: String) -> void:
 	## The handler is released here (a custom tool unregistered or replaced),
 	## so it gets the same on_teardown() call as at editor exit.
 	var instance: Variant = _lazy_handler_cache.get(handler_key)
-	if is_instance_valid(instance) and instance.has_method("on_teardown"):
-		instance.call("on_teardown")
 	_lazy_handler_cache.erase(handler_key)
 	_lazy_handler_specs.erase(handler_key)
+	if is_instance_valid(instance) and instance.has_method("on_teardown"):
+		instance.call("on_teardown")
 
 ## Synchronously realize handler-owned work before any add-on script can be
 ## replaced. A handler that cannot prove quiescence keeps the dispatcher live
@@ -152,8 +152,11 @@ func release_after_teardown() -> void:
 	## turns on the game's profilers) gets one call to switch it off and drop
 	## its signal connections before it is released, on editor exit, plugin
 	## disable and hot-update reload alike.
-	for handler_key in _lazy_handler_cache:
-		var instance: Variant = _lazy_handler_cache[handler_key]
+	# A hook can unregister itself or another addon. Detach the entire
+	# batch before calling out so each materialized handler runs once.
+	var instances := _lazy_handler_cache.values()
+	_lazy_handler_cache.clear()
+	for instance in instances:
 		if is_instance_valid(instance) and instance.has_method("on_teardown"):
 			instance.call("on_teardown")
 	_handlers.clear()

@@ -192,6 +192,7 @@ class Capture extends RefCounted:
 	## position -> Series, until adopt_custom_names() names them.
 	var custom_unnamed := {}
 	var _unnamed_width := 0
+	var unresolved: Array[Series] = []
 	var monitor_frames := 0
 	var truncated := false
 	var _rng := RandomNumberGenerator.new()
@@ -357,6 +358,11 @@ class Capture extends RefCounted:
 				series.add(float(raw[i]))
 		var count := raw.size() - builtin_count
 		var named := names.size() == count
+		# Once the layout changes, later names cannot identify those columns.
+		if not custom_unnamed.is_empty() and count != _unnamed_width:
+			for series in custom_unnamed.values():
+				unresolved.append(series)
+			custom_unnamed.clear()
 		if count > 0 and not named:
 			_unnamed_width = count
 		for i in maxi(count, 0):
@@ -416,6 +422,7 @@ var _capturing := false
 var _profilers: Array[String] = []
 var _started_msec := 0
 var _stopped_msec := 0
+var _stop_timer: SceneTreeTimer
 var _game_exited := false
 var _dropped_frames := 0
 ## The game answers every toggle, in order on the one stream it sends
@@ -487,13 +494,13 @@ func profiler_start(params: Dictionary) -> Dictionary:
 		return _paused_error()
 
 	var restarted := _capturing
-	var same_game: bool = _capturing and target.session == _session
+	var same_game: bool = target.session == _session
 	var render_floor := _render_floor
 	if not _capture.render_frame.is_empty():
 		render_floor = maxf(render_floor, _capture.render_frame[_capture.render_frame.size() - 1])
 	if _capturing and not same_game:
 		_toggle(false)
-	elif same_game:
+	elif _capturing and same_game:
 		## The new start switches its own profilers off and on; ones the new
 		## selection leaves out are switched off here, or nothing would.
 		for stream in NATIVE_STREAMS:
@@ -671,9 +678,7 @@ func _gate(msg: String, data: Array) -> bool:
 			used = true
 	if not _capturing:
 		if _owed_totals + _owed_infos == 0 or _overdue():
-			_owed_totals = 0
-			_owed_infos = 0
-			_disconnect()
+			_end_drain()
 		return true
 	return used
 
@@ -790,13 +795,32 @@ func _finish() -> void:
 	_stopped_msec = Time.get_ticks_msec()
 	_mark_profilers_on(_debugger, false)
 	if _owed_totals + _owed_infos == 0 or _owed_session != _session:
-		_disconnect()
+		_end_drain()
+	else:
+		# A game at a debugger break might never send another packet.
+		_stop_timer = (Engine.get_main_loop() as SceneTree).create_timer(START_MARKER_TIMEOUT_MSEC / 1000.0)
+		_stop_timer.timeout.connect(_end_drain)
 
 
-func _disconnect() -> void:
+func _end_drain() -> void:
+	_owed_totals = 0
+	_owed_infos = 0
+	_disconnect_stream()
+
+
+func _disconnect_stream() -> void:
+	if _stop_timer != null and _stop_timer.timeout.is_connected(_end_drain):
+		_stop_timer.timeout.disconnect(_end_drain)
+	_stop_timer = null
 	if _debugger != null and is_instance_valid(_debugger) and _debugger.is_connected("debug_data", _on_debug_data):
 		_debugger.disconnect("debug_data", _on_debug_data)
 	_debugger = null
+
+
+# Keep the stopped signal until the game exits, even between captures.
+# Godot can reuse the debugger tab for a new game with frame numbers from zero.
+func _disconnect() -> void:
+	_disconnect_stream()
 	if _session != null and is_instance_valid(_session) and _session.has_signal("stopped") \
 			and _session.stopped.is_connected(_on_session_stopped):
 		_session.stopped.disconnect(_on_session_stopped)
@@ -819,6 +843,8 @@ func _reset() -> void:
 ## keep the data, so a later profiler_get still reads it. The session's
 ## `stopped` signal ends it on time; the poll covers a missed signal.
 func _check_session() -> void:
+	if not _capturing and _stop_timer != null and _overdue():
+		_end_drain()
 	if _capturing and (_session == null or not is_instance_valid(_session) or not _session.is_active()):
 		_on_session_stopped()
 
@@ -831,6 +857,8 @@ func _on_session_stopped() -> void:
 	_owed_totals = 0
 	_owed_infos = 0
 	_disconnect()
+	_session = null
+	_owed_session = null
 
 
 func _status_data() -> Dictionary:
@@ -1115,7 +1143,7 @@ static func summarize_functions(capture: Capture, top_n: int, sort_by: String) -
 	var cutoff: Variant = sorted[maxi(count - top_n, 0)]
 	var slots := []
 	for slot in count:
-		if column[slot] >= cutoff:
+		if capture.fn_seen[slot] > 0 and column[slot] >= cutoff:
 			slots.append(slot)
 	slots.sort_custom(func(a, b): return column[a] > column[b] or (column[a] == column[b] and a < b))
 	var rows := []
@@ -1213,10 +1241,12 @@ static func summarize_monitors(capture: Capture, custom_offset: int = 0) -> Dict
 		s["last"] = series.last()
 		out.builtin[builtin_names[index]] = s
 	var custom: Dictionary = capture.custom_series.duplicate()
-	for i in capture.custom_unnamed:
-		var name := "custom_%d" % i
-		if not custom.has(name):
-			custom[name] = capture.custom_unnamed[i]
+	var next_id := 0
+	for series in capture.unresolved + capture.custom_unnamed.values():
+		while custom.has("custom_%d" % next_id):
+			next_id += 1
+		custom["custom_%d" % next_id] = series
+		next_id += 1
 	var names_sorted := custom.keys()
 	names_sorted.sort()
 	var page := names_sorted.slice(custom_offset, custom_offset + MAX_CUSTOM_MONITORS)
