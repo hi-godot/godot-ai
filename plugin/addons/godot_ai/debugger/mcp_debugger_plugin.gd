@@ -52,7 +52,7 @@ const GAME_READY_WAIT_SEC := 20.0
 ## before the eval still has the 3s grace to register; if it needs longer, the
 ## user gets a fast, clear "is it running?" rather than a 15s hang.
 const EVAL_READY_WAIT_SEC := 3.0
-## game_status state -> EVAL_GAME_NOT_READY sub-code, for replies built by
+## game_status state -> readiness sub-code, for eval and game replies built by
 ## `_explain_not_live`. A state missing here replies without a sub-code.
 const NOT_LIVE_SUB_CODES := {
 	"not_live": ErrorCodes.GAME_NOT_READY_SUB_NOT_LIVE,
@@ -750,7 +750,7 @@ func _explain_not_live(status: Dictionary, code: String = ErrorCodes.INTERNAL_ER
 			message = "The game is not running. Start the project and retry the game-side tool."
 		_:
 			message = "The game-side tool could not confirm the game is live (status=%s). Check logs_read(source='editor', include_details=true) and retry." % state
-	if code == ErrorCodes.EVAL_GAME_NOT_READY and NOT_LIVE_SUB_CODES.has(state):
+	if NOT_LIVE_SUB_CODES.has(state):
 		data["sub_code"] = NOT_LIVE_SUB_CODES[state]
 	var err := ErrorCodes.make(code, message)
 	var inner: Dictionary = err.get("error", {})
@@ -1070,7 +1070,7 @@ func _send_take_screenshot(
 ) -> void:
 	var session: EditorDebuggerSession = _game_session()
 	if session == null:
-		_send_error(connection, request_id, ErrorCodes.INTERNAL_ERROR,
+		_send_game_failure(connection, request_id, ErrorCodes.GAME_NOT_READY_SUB_SESSION_GONE,
 			"No active debugger session — is the game actually running and started from this editor?")
 		return
 
@@ -1182,7 +1182,7 @@ func _on_screenshot_error(data: Array) -> void:
 	var connection: McpConnection = pending.connection
 	if connection == null or not is_instance_valid(connection):
 		return
-	_send_error(connection, request_id, ErrorCodes.INTERNAL_ERROR, message)
+	_send_game_failure(connection, request_id, ErrorCodes.GAME_FAILURE_SUB_REPORTED, message)
 
 
 ## #777: the 8s reply timer fired — the screenshot request reached (or should
@@ -1215,6 +1215,12 @@ func _on_timeout(request_id: String) -> void:
 
 func _send_error(connection: McpConnection, request_id: String, code: String, message: String) -> void:
 	_send_error_response(connection, request_id, ErrorCodes.make(code, message))
+
+
+func _send_game_failure(connection: McpConnection, request_id: String, sub_code: String, message: String) -> void:
+	var err := ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, message)
+	err.error["data"] = {"sub_code": sub_code}
+	_send_error_response(connection, request_id, err)
 
 
 ## Every EVAL_GAME_NOT_READY reply names its cause in `error.data.sub_code`,
@@ -1905,7 +1911,7 @@ func _begin_game_debug_control(
 			return
 	var session := _game_session()
 	if session == null:
-		_send_error(connection, request_id, ErrorCodes.INTERNAL_ERROR,
+		_send_game_failure(connection, request_id, ErrorCodes.GAME_NOT_READY_SUB_SESSION_GONE,
 			"No active debugger session — is the game actually running?")
 		return
 	var timer := tree.create_timer(timeout_sec)
@@ -1919,6 +1925,7 @@ func _begin_game_debug_control(
 			var err := ErrorCodes.make(ErrorCodes.INTERNAL_ERROR,
 				"Game debug action '%s' timed out after %.0fs" % [action, timeout_sec])
 			err["error"]["data"] = {
+				"sub_code": ErrorCodes.GAME_FAILURE_SUB_CONTROL_TIMEOUT,
 				"action": action,
 				"state_before": pending_entry.get("state_before", {}),
 				"state_after": pending_entry.get("state_after", {}),
@@ -2014,6 +2021,7 @@ func _handle_game_debug_before(
 		var err := ErrorCodes.make(ErrorCodes.INTERNAL_ERROR,
 			"No active debugger path accepted the native game runtime action")
 		err["error"]["data"] = {
+			"sub_code": ErrorCodes.GAME_FAILURE_SUB_CONTROL_UNAVAILABLE,
 			"action": action,
 			"reason": control.get("reason", "runtime_control_unavailable"),
 			"focus_handoff": focus_handoff,
@@ -2066,6 +2074,7 @@ func _handle_game_debug_verify(
 			var err := ErrorCodes.make(ErrorCodes.INTERNAL_ERROR,
 				"Game debug action '%s' violated its verification contract" % action)
 			err["error"]["data"] = {
+				"sub_code": ErrorCodes.GAME_FAILURE_SUB_CONTROL_VERIFICATION,
 				"action": action,
 				"reason": verdict.get("reason", "verification_failed"),
 				"ticks_advanced": verdict.get("ticks_advanced", -1),
@@ -2250,7 +2259,7 @@ func _send_game_command(
 ) -> void:
 	var session: EditorDebuggerSession = _game_session()
 	if session == null:
-		_send_error(connection, request_id, ErrorCodes.INTERNAL_ERROR,
+		_send_game_failure(connection, request_id, ErrorCodes.GAME_NOT_READY_SUB_SESSION_GONE,
 			"No active debugger session — is the game actually running?")
 		return
 
@@ -2263,7 +2272,7 @@ func _send_game_command(
 		var conn: McpConnection = pending_entry.connection
 		if conn == null or not is_instance_valid(conn):
 			return
-		_send_error(conn, request_id, ErrorCodes.INTERNAL_ERROR,
+		_send_game_failure(conn, request_id, ErrorCodes.GAME_FAILURE_SUB_COMMAND_TIMEOUT,
 			"Game command '%s' timed out after %.0fs" % [op, timeout_sec])
 		if _log_buffer:
 			_log_buffer.log("[debug] !! game_command timeout (%s)" % request_id)
@@ -2316,6 +2325,6 @@ func _on_game_command_error(data: Array) -> void:
 	var connection: McpConnection = pending_entry.connection
 	if connection == null or not is_instance_valid(connection):
 		return
-	_send_error(connection, request_id, ErrorCodes.INTERNAL_ERROR, message)
+	_send_game_failure(connection, request_id, ErrorCodes.GAME_FAILURE_SUB_REPORTED, message)
 	if _log_buffer:
 		_log_buffer.log("[debug] <- mcp:game_command_error (%s): %s" % [request_id, message])

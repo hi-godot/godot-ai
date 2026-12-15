@@ -167,6 +167,35 @@ class TestTelemetryToolSync:
         assert "secret-project" not in str(rec.data)
         assert "game_status" not in str(rec.data)
 
+    @pytest.mark.parametrize(
+        ("tool", "cause", "expected"),
+        [
+            ("game_manage", "GAME_COMMAND_TIMEOUT", True),
+            ("game_manage", "GAME_CONTROL_TIMEOUT", True),
+            ("editor_screenshot", "GAME_REPORTED_ERROR", True),
+            ("editor_screenshot", "GAME_NOT_READY_BREAK", True),
+            ("game_manage", "res://private.gd", False),
+            ("game_manage", "EDITOR_PLAYING", False),
+            ("node_manage", "GAME_COMMAND_TIMEOUT", False),
+        ],
+    )
+    def test_game_internal_error_subcodes(self, isolated_collector, tool, cause, expected):
+        _, sent = isolated_collector
+
+        @tel.telemetry_tool(tool)
+        def fail():
+            raise GodotCommandError(
+                code="INTERNAL_ERROR", message="res://private.gd",
+                data={"sub_code": cause, "reason": "res://private.gd"},
+            )
+
+        with pytest.raises(GodotCommandError):
+            fail()
+        _wait_for(sent, 1)
+        assert sent[0].data["error"] == "INTERNAL_ERROR"
+        assert sent[0].data.get("error_sub_code") == (cause if expected else None)
+        assert "private.gd" not in str(sent[0].data)
+
     def test_game_not_ready_drops_other_families_sub_codes(self, isolated_collector) -> None:
         _, sent = isolated_collector
 

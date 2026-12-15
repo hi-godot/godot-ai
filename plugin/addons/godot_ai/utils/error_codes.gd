@@ -253,6 +253,13 @@ const GAME_NOT_READY_SUB_LIVENESS_TIMEOUT := "GAME_NOT_READY_LIVENESS_TIMEOUT"
 ## The helper answered, but reported that its main loop is not advancing.
 const GAME_NOT_READY_SUB_LOOP_STALLED := "GAME_NOT_READY_LOOP_STALLED"
 
+## Additional causes for game-side INTERNAL_ERROR replies.
+const GAME_FAILURE_SUB_COMMAND_TIMEOUT := "GAME_COMMAND_TIMEOUT"
+const GAME_FAILURE_SUB_CONTROL_TIMEOUT := "GAME_CONTROL_TIMEOUT"
+const GAME_FAILURE_SUB_REPORTED := "GAME_REPORTED_ERROR"
+const GAME_FAILURE_SUB_CONTROL_UNAVAILABLE := "GAME_CONTROL_UNAVAILABLE"
+const GAME_FAILURE_SUB_CONTROL_VERIFICATION := "GAME_CONTROL_VERIFICATION_FAILED"
+
 ## Terminal code for a test run that hit its between-test abort ceiling
 ## before finishing. error.data carries the partial summary; full partial
 ## results stay retrievable via get_test_results.

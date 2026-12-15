@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from godot_ai.protocol.errors import GameNotReadySubCode
+from godot_ai.protocol.errors import GameFailureSubCode, GameNotReadySubCode
 
 PLUGIN = Path(__file__).resolve().parents[2] / "plugin" / "addons" / "godot_ai"
 ERROR_CODES_GD = PLUGIN / "utils" / "error_codes.gd"
@@ -55,10 +55,19 @@ def test_top_level_code_is_only_set_through_sub_code_paths() -> None:
     lines = [line.strip() for line in text.splitlines() if code in line]
     assert lines, "expected the debugger plugin to reply EVAL_GAME_NOT_READY"
     for line in lines:
-        assert line.startswith("_explain_not_live(") or line == (
-            "if code == ErrorCodes.EVAL_GAME_NOT_READY and NOT_LIVE_SUB_CODES.has(state):"
-        ), line
+        assert line.startswith("_explain_not_live("), line
     assert "ErrorCodes.make(EVAL_GAME_NOT_READY" not in text
+
+
+def test_game_failures_have_matching_fixed_codes() -> None:
+    text = ERROR_CODES_GD.read_text(encoding="utf-8")
+    constants = dict(re.findall(r'const (GAME_FAILURE_SUB_\w+) := "(\w+)"', text))
+    assert set(constants.values()) == {m.value for m in GameFailureSubCode}
+    source = DEBUGGER_GD.read_text(encoding="utf-8")
+    assert set(re.findall(r"ErrorCodes\.(GAME_FAILURE_SUB_\w+)", source)) == set(constants)
+    # The only bare sends left here are faults in the editor itself.
+    for line in re.findall(r"_send_error\([^\n]+ErrorCodes.INTERNAL_ERROR,\s*([^\n]+)", source):
+        assert line.startswith(('"Editor main loop', '"Invalid game debug control phase')), line
 
 
 def test_every_sub_code_is_emitted_and_every_emission_is_known() -> None:
