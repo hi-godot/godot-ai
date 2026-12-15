@@ -1056,7 +1056,7 @@ _INVALID_PARAMS_SUB_CODE_TOOLS: dict[str, frozenset[str]] = {
 _DISCOVERY_DETAILS = {
     "DISCOVERY_OWNER_TOO_LARGE": frozenset({
         "bounded_read", "nul_byte", "non_ascii_target", "no_targets",
-        "name_match", "uid_match", "ambiguous_character",
+        "name_match", "uid_match", "self_match", "ambiguous_character",
     }),
     "DISCOVERY_EXPIRED": frozenset({"stream_started", "no_stream"}),
 }

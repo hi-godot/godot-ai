@@ -126,8 +126,8 @@ class TestTelemetryToolSync:
         [
             ("DISCOVERY_OWNER_TOO_LARGE", reason, True)
             for reason in (
-                "name_match", "uid_match", "non_ascii_target", "ambiguous_character",
-                "bounded_read", "nul_byte", "no_targets",
+                "name_match", "uid_match", "self_match", "non_ascii_target",
+                "ambiguous_character", "bounded_read", "nul_byte", "no_targets",
             )
         ] + [
             ("DISCOVERY_EXPIRED", "stream_started", True),

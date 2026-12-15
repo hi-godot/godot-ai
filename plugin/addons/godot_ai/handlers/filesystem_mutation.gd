@@ -532,7 +532,10 @@ func _large_owner_references(path: String, targets: Dictionary) -> Array[Diction
 ## report must contain: a target's file name (an absolute or relative path
 ## literal ends in it) or its `uid://` text. Empty when a name is not ASCII,
 ## because the stream compares bytes and cannot fold other letters' case.
+## UIDs come first: a real reference usually holds both, and `name_match` should
+## mean that only the looser name was found (#1359).
 func _stream_needles(targets: Dictionary) -> PackedStringArray:
+	var uids := PackedStringArray()
 	var needles: Dictionary = {}
 	for target: String in targets:
 		var name := target.get_file().to_lower()
@@ -541,8 +544,9 @@ func _stream_needles(targets: Dictionary) -> PackedStringArray:
 		needles[name] = true
 		var uid: int = targets[target].uid
 		if uid != ResourceUID.INVALID_ID:
-			needles[ResourceUID.id_to_text(uid).to_lower()] = true
-	return PackedStringArray(needles.keys())
+			uids.append(ResourceUID.id_to_text(uid).to_lower())
+	uids.append_array(PackedStringArray(needles.keys()))
+	return uids
 
 
 ## True when an owner over MAX_FILE_BYTES provably names no target, read in
@@ -578,7 +582,9 @@ func _large_text_owner_is_unrelated(path: String, targets: Dictionary) -> bool:
 	if not cleared:
 		if _fault.is_empty():
 			_discovery_fault(may_refer, Errors.DISCOVERY_SUB_OWNER_TOO_LARGE)
-			_fault_details["detail"] = _stream_refusal
+			# A scene's own header holds its UID, which is not a reference to it.
+			var own_match := targets.has(path) and _stream_refusal in ["name_match", "uid_match"]
+			_fault_details["detail"] = "self_match" if own_match else _stream_refusal
 		return false
 	# Rechecked by `_large_owners_unchanged`: by content, then by size and
 	# modified time once nothing can suspend before the disk effect.
