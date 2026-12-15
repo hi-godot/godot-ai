@@ -1233,7 +1233,25 @@ func test_eval_with_no_tracked_run_names_the_missing_run() -> void:
 	conn.free()
 
 
-func test_explain_not_live_names_each_state_for_game_not_ready_only() -> void:
+func test_game_failures_keep_their_code_and_report_the_cause() -> void:
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	plugin._send_game_command(null, "get_ui_elements", {}, "gone", conn, 1.0)
+	plugin._send_take_screenshot(null, "shot", 128, conn, 1.0)
+	for rid in ["command", "capture"]:
+		plugin._pending[rid] = {"connection": conn}
+	plugin._on_game_command_error(["command", "bad target"])
+	plugin._on_screenshot_error(["capture", "no frame"])
+	assert_eq(conn.captured.size(), 4)
+	for i in conn.captured.size():
+		var err: Dictionary = conn.captured[i].payload.error
+		assert_eq(err.code, ErrorCodes.INTERNAL_ERROR)
+		assert_eq(err.data.sub_code, "GAME_NOT_READY_SESSION_GONE" if i < 2 else "GAME_REPORTED_ERROR")
+	assert_eq(conn.captured[2].payload.error.message, "bad target")
+	conn.free()
+
+
+func test_explain_not_live_names_each_state_for_eval_and_game_tools() -> void:
 	var plugin := McpDebuggerPlugin.new()
 	var expected := {
 		"not_live": ErrorCodes.GAME_NOT_READY_SUB_NOT_LIVE,
@@ -1246,8 +1264,8 @@ func test_explain_not_live_names_each_state_for_game_not_ready_only() -> void:
 		var err := plugin._explain_not_live({"status": state}, ErrorCodes.EVAL_GAME_NOT_READY)
 		assert_eq(err.error.data.sub_code, expected[state], state)
 		var other := plugin._explain_not_live({"status": state}, ErrorCodes.INTERNAL_ERROR)
-		assert_false(other.error.data.has("sub_code"),
-			"other codes built from the same status carry no game-not-ready sub-code")
+		assert_eq(other.error.code, ErrorCodes.INTERNAL_ERROR)
+		assert_eq(other.error.data.sub_code, expected[state], state)
 	var unknown := plugin._explain_not_live({"status": "live"}, ErrorCodes.EVAL_GAME_NOT_READY)
 	assert_false(unknown.error.data.has("sub_code"), "an unmapped state stays a bare code")
 

@@ -60,6 +60,7 @@ from godot_ai.protocol.errors import (
     ErrorCode,
     FilesystemDiscoverySubCode,
     FilesystemMutationSubCode,
+    GameFailureSubCode,
     GameNotReadySubCode,
 )
 
@@ -1062,6 +1063,8 @@ def _safe_error_sub_code(exc: Exception, tool_name: str | None = None) -> str | 
         allowed = {m.value for m in FilesystemDiscoverySubCode}
     elif code == ErrorCode.EVAL_GAME_NOT_READY:
         allowed = {m.value for m in GameNotReadySubCode}
+    elif code == ErrorCode.INTERNAL_ERROR and tool_name in {"game_manage", "editor_screenshot"}:
+        allowed = {m.value for m in GameNotReadySubCode} | {m.value for m in GameFailureSubCode}
     elif code == ErrorCode.INVALID_PARAMS and tool_name in _INVALID_PARAMS_SUB_CODE_TOOLS:
         allowed = _INVALID_PARAMS_SUB_CODE_TOOLS[tool_name]
     else:

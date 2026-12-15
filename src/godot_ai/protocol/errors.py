@@ -167,6 +167,16 @@ class GameNotReadySubCode(StrEnum):
     GAME_NOT_READY_LOOP_STALLED = "GAME_NOT_READY_LOOP_STALLED"
 
 
+class GameFailureSubCode(StrEnum):
+    """Additional INTERNAL_ERROR causes for game commands and capture."""
+
+    GAME_COMMAND_TIMEOUT = "GAME_COMMAND_TIMEOUT"
+    GAME_CONTROL_TIMEOUT = "GAME_CONTROL_TIMEOUT"
+    GAME_REPORTED_ERROR = "GAME_REPORTED_ERROR"
+    GAME_CONTROL_UNAVAILABLE = "GAME_CONTROL_UNAVAILABLE"
+    GAME_CONTROL_VERIFICATION_FAILED = "GAME_CONTROL_VERIFICATION_FAILED"
+
+
 class FilesystemMutationSubCode(StrEnum):
     """#1120: sub-codes carried in ``error.data.sub_code`` on the INVALID_PARAMS
     refusals of ``filesystem_manage`` move/rename/remove.
