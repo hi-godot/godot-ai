@@ -5,6 +5,31 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](releasing.md).
 
+## 4.6.2 (2026-12-15)
+
+### Fixed
+
+- If a game evaluation fails while you switch editors, Godot AI resumes
+  the debugger session that received the request. Compile errors in
+  dependencies keep their original file and line numbers.
+- Large scenes can now be moved or renamed without their own UID
+  blocking the operation. Removing a file or folder ignores references
+  inside the files being removed. References from outside still count.
+- OpenCode configuration now stops before writing if a legacy setting
+  is malformed or an old entry cannot be removed safely.
+
+### Changed
+
+- When a node or property is missing, or the editor confirms it is busy
+  importing or playing, selected errors now suggest a read-only check in
+  the same editor. The caller decides whether to retry.
+- Game commands, screenshots and file operations report more specific
+  reasons for failures, including timeouts and oversized files that may
+  reference a target.
+- [Telemetry](TELEMETRY.md) now covers blocked server starts, update
+  attempts, the server HTTP port and attach startup failures. The existing
+  opt-out applies.
+
 ## 4.6.1 (2026-12-13)
 
 ### Fixed
