@@ -3818,6 +3818,48 @@ func test_opencode_manual_target_uses_configure_shape() -> void:
 	assert_eq(entry.get("protocol"), "legacy", "manual instructions must match Configure's V2 shape")
 
 
+func test_opencode_migration_refuses_non_boolean_enabled_before_writing() -> void:
+	var path := _scratch_dir.path_join("malformed/opencode.json")
+	var other := path + "c"
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	for paths in [PackedStringArray([path]), PackedStringArray([path, other])]:
+		var client := _make_opencode_shape_client(paths)
+		for value in ["false", 0, null]:
+			var original := JSON.stringify({"mcp": {"godot-ai": {
+				"type": "local", "command": ["godot-ai", "attach"], "enabled": value,
+			}}})
+			_write_text(path, original)
+			var result := McpJsonStrategy.configure(client, "godot-ai", "http://unused", _test_attach_launch())
+			assert_eq(result.get("status"), "error", str(result))
+			assert_true("enabled" in str(result.get("message")), str(result))
+			assert_eq(_read_text(path), original)
+			assert_false(FileAccess.file_exists(other))
+
+
+func test_opencode_ambiguous_alternate_removal_preserves_both_tiers() -> void:
+	var path := _scratch_dir.path_join("ambiguous/opencode.json")
+	var other := path + "c"
+	var client := _make_opencode_shape_client(PackedStringArray([path, other]))
+	McpClientVersionGate.set_version_for_test("2.4.3")
+	var entry := '{"type":"local","command":["godot-ai","attach","--port","8000"]}'
+	var active := '{"mcp":{"servers":{"godot-ai":%s}}}' % entry
+	for keys in ['"godot\\u002dai":%s' % entry, '"godot-ai":%s,"godot-ai":%s' % [entry, entry]]:
+		var legacy := '{"mcp":{%s}}' % keys
+		for reverse in [false, true]:
+			var first := active if reverse else legacy
+			var second := legacy if reverse else active
+			_write_text(path, first)
+			_write_text(other, second)
+			var result := McpJsonStrategy.configure(client, "godot-ai", "http://unused", _test_attach_launch())
+			assert_eq(result.get("status"), "error", str(result))
+			assert_eq(_read_text(path), first)
+			assert_eq(_read_text(other), second)
+			var removed := McpJsonStrategy.remove(client, "godot-ai")
+			assert_eq(removed.get("status"), "error", str(removed))
+			assert_eq(_read_text(path), first)
+			assert_eq(_read_text(other), second)
+
+
 func test_opencode_v2_merged_configure_migrates_legacy_tier() -> void:
 	var json_path := _scratch_dir.path_join("opencode_merge/opencode.json")
 	var jsonc_path := _scratch_dir.path_join("opencode_merge/opencode.jsonc")
