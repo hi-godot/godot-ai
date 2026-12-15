@@ -29,9 +29,12 @@ Ops:
         Create a native inherited .tscn from a saved .tscn base. Save All
         first. Any edit in global undo history this session, including Inspector
         edits to external resources, blocks inherit even after undo or Save All.
-        In that case, Save All, then restart the editor.
+        Save embedded edits to their owning scene or a separate copy and
+        verify them on disk before restarting. To clear global history,
+        use Save All, then restart the editor.
         The destination must be a fresh res:// .tscn in an existing directory.
-        Creating the file is not undoable.
+        Avoid concurrent writers. A file created between the final check
+        and rename can be replaced. Creating the file is not undoable.
   • instantiate(scene_path, parent_path="", name="", scene_file="", space="local",
                 position?, rotation_degrees?, scale?)
         Place a linked .tscn instance under parent_path (default: edited root).

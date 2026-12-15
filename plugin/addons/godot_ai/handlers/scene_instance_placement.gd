@@ -46,6 +46,10 @@ static func load_checked(source: String, edited: String, cache_mode: ResourceLoa
 			active_scenes[path] = true
 			pending.append({"path": path, "phase": ScanPhase.DONE})
 			pending.append({"path": path, "phase": ScanPhase.PLACEHOLDERS})
+		elif cache_mode == ResourceLoader.CACHE_MODE_IGNORE and path.get_extension().to_lower() in ["tres", "res"]:
+			# IGNORE on a scene still reuses cached external resources.
+			if ResourceLoader.load(path, "", cache_mode) == null:
+				return ErrorCodes.make(ErrorCodes.RESOURCE_NOT_FOUND, "Failed to load scene dependency: %s" % path)
 		for dependency in ResourceLoader.get_dependencies(path):
 			var reference := dependency.get_slice("::", 0)
 			if reference.begins_with("uid://") and edited_uid != ResourceUID.INVALID_ID and ResourceUID.text_to_id(reference) == edited_uid:

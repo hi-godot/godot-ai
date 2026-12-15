@@ -121,11 +121,18 @@ Use the tool form for reads pinned to a specific `session_id`.
 ### Inherit a saved scene
 
 `scene_manage(op="inherit", params={"base_path": "res://Door.tscn", "path": "res://LockedDoor.tscn"})`
-creates and opens a new scene. Save All first. Any edit in global undo history
-this session, including Inspector edits to external resources, blocks inheritance
-even after undo or Save All. In that case, Save All, then restart the editor.
-If an embedded resource differs from disk, preserve that edit before retrying.
-Saving a scene that instances the base may leave the base file unchanged.
+creates and opens a new scene. Save All first. Saving a scene that instances
+the base can leave changes to the base's embedded resources only in memory.
+Before closing the editor, save those edits to the owning scene or a separate
+copy and verify them on disk.
+
+Any edit in global undo history this session, including Inspector edits to
+external resources, blocks inheritance even after undo or Save All. Once
+you've preserved your edits, use Save All, then restart the editor.
+
+Choose a new path that no other process is writing. The editor checks for
+an existing file before renaming the staged scene. It can replace a file
+another process creates between those two steps.
 
 ### Place a scene in world space
 

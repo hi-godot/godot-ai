@@ -266,17 +266,25 @@ async def test_inheritance_rejects_broken_base_without_dialog(tmp_path: Path, mo
     project = tmp_path / "project"
     async with _backend() as (client, http_port, ws_port):
         _write_level(project, http_port, ws_port)
+        material = project / "Material.tres"
+        valid = '[gd_resource type="CanvasItemMaterial" format=3]\n\n[resource]\nblend_mode = 1\n'
+        material.write_text(valid, encoding="utf-8")
         # A valid cached copy must not hide an invalid file on disk.
         with (project / "addons/test_ports/ports.gd").open("a", encoding="utf-8") as bootstrap:
             bootstrap.write(f'\nvar _retained_base := preload("{BASE}")\n')
+            bootstrap.write('var _retained_material := preload("res://Material.tres")\n')
         async with _editor(client, godot, project, tmp_path / "broken.log") as (tool, session):
             await _open(tool, LEVEL)
             initial = await _probe_scene_edit(project, session)
             assert initial["dialogs"] == []
+            material.write_text(valid.replace("blend_mode = 1", "blend_mode ="), encoding="utf-8")
             for content in (
                 '[gd_scene format=3]\n[node name="Incomplete"',
                 '[gd_scene format=3]\n[ext_resource type="PackedScene" path="res://Missing.tscn" '
                 'id="1"]\n[node name="Broken" instance=ExtResource("1")]\n',
+                '[gd_scene format=3]\n[ext_resource type="CanvasItemMaterial" '
+                'path="res://Material.tres" id="1"]\n[node name="DoorBase" type="Node2D"]\n'
+                'material = ExtResource("1")\n',
             ):
                 (project / BASE.removeprefix("res://")).write_text(content, encoding="utf-8")
                 error = await _inherit(tool, BASE, DERIVED, error="RESOURCE_NOT_FOUND")
@@ -287,9 +295,15 @@ async def test_inheritance_rejects_broken_base_without_dialog(tmp_path: Path, mo
                 assert tabs["scenes"] == [LEVEL] and tabs["current_scene"] == LEVEL, tabs
                 assert not (project / DERIVED.removeprefix("res://")).exists()
 
+            material.write_text(valid, encoding="utf-8")
+            created = await _inherit(tool, BASE, DERIVED)
+            assert created["base_path"] == BASE and created["path"] == DERIVED
+            _assert_immediate_base(project / DERIVED.removeprefix("res://"), BASE)
 
+
+@pytest.mark.parametrize("as_key", [False, True])
 async def test_inheritance_preserves_scene_pinned_edit_after_save_all(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, as_key: bool
 ) -> None:
     godot = godot_bin_or_skip()
     _isolate_editor(monkeypatch, tmp_path / "profile", godot)
@@ -298,6 +312,14 @@ async def test_inheritance_preserves_scene_pinned_edit_after_save_all(
 
     async with _backend() as (client, http_port, ws_port):
         base, level = _write_level(project, http_port, ws_port)
+        if as_key:
+            base.write_text(
+                base.read_text(encoding="utf-8").replace(
+                    'shape = SubResource("RectangleShape2D_base")',
+                    'metadata/shape_index = {SubResource("RectangleShape2D_base"): true}',
+                ),
+                encoding="utf-8",
+            )
         (project / "Intermediate.tscn").write_text(
             "[gd_scene format=3]\n\n"
             f'[ext_resource type="PackedScene" path="{CLOSED_BASE}" id="1"]\n\n'

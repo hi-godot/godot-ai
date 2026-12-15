@@ -319,7 +319,7 @@ static func _inherit_preflight(base_path: String, path: String, tabs: SceneTabs,
 		var tab := unsaved[0] if not unsaved[0].is_empty() else "untitled scene"
 		return _inherit_unsaved_error("The editor has unsaved scene changes (%s). Use Save All first." % tab)
 	if tabs.global_history_may_be_unsaved():
-		return _inherit_unsaved_error("Any edit in global undo history this session, including Inspector edits to external resources, blocks inherit until the editor restarts. Save All, then restart the editor.")
+		return _inherit_unsaved_error("Any edit in global undo history this session, including Inspector edits to external resources, blocks inherit until the editor restarts. Save embedded edits to their owning scene or a separate copy and verify them on disk. Save All, then restart the editor.")
 	return {}
 
 
@@ -330,7 +330,7 @@ static func _inherit_unsaved_error(message: String) -> Dictionary:
 
 
 static func _inherit_destination_exists(path: String, details: Dictionary = {}) -> Dictionary:
-	var exists := ErrorCodes.make(ErrorCodes.INVALID_PARAMS, "Destination already exists: %s. Choose a new path." % path)
+	var exists := ErrorCodes.make(ErrorCodes.INVALID_PARAMS, "Destination already exists: %s. Choose a new path that no other process is writing. A file created between the final check and rename can be replaced." % path)
 	exists.error["data"] = details.merged({"reason": "destination_exists"}, true)
 	return exists
 
@@ -384,9 +384,17 @@ static func _changed_embedded(disk: Variant, live: Variant, owner: String, seen:
 		if disk.size() != live.size():
 			return owner
 		for key in (disk.keys() if disk is Dictionary else range(disk.size())):
-			if disk is Dictionary and not live.has(key):
-				return owner
-			var changed := _changed_embedded(disk[key], live[key], owner, seen)
+			var live_key: Variant = key
+			if disk is Dictionary:
+				# The disk copy and cache use distinct Resource objects for the same key.
+				if key is Resource and not live.has(key) and not key.resource_path.is_empty():
+					live_key = ResourceLoader.get_cached_ref(key.resource_path)
+				if not live.has(live_key):
+					return owner
+				var key_change := _changed_embedded(key, live_key, owner, seen)
+				if not key_change.is_empty():
+					return key_change
+			var changed := _changed_embedded(disk[key], live[live_key], owner, seen)
 			if not changed.is_empty():
 				return changed
 		return ""

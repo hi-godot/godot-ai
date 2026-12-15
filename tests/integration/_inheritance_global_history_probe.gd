@@ -11,6 +11,8 @@ func _process(_delta: float) -> void:
 	var root := EditorInterface.get_edited_scene_root()
 	var collider := root.get_node("DoorBase/Body/Shape") as CollisionShape2D
 	var shape := collider.shape as RectangleShape2D
+	if collider.has_meta("shape_index"):
+		shape = collider.get_meta("shape_index").keys()[0]
 	var undo := get_undo_redo()
 	var history := undo.get_history_undo_redo(EditorUndoRedoManager.GLOBAL_HISTORY)
 	if action == "edit_shape" or action == "edit_shape_in_level":

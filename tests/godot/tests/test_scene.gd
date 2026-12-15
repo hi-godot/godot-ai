@@ -385,6 +385,7 @@ func test_inherit_scene_refuses_global_history_without_dirty_tabs() -> void:
 	assert_is_error(refused, ErrorCodes.INVALID_PARAMS)
 	assert_contains(refused.error.message, "global undo history")
 	assert_contains(refused.error.message, "Inspector edits to external resources")
+	assert_contains(refused.error.message, "verify them on disk")
 	assert_contains(refused.error.message, "Save All, then restart the editor")
 	assert_eq(refused.error.data.reason, "editor_unsaved")
 	assert_true(tabs.switched.is_empty())
