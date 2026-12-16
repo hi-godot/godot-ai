@@ -1010,21 +1010,33 @@ func _game_input_state(params: Dictionary) -> Dictionary:
 ## timeline in one call and drives it game-side, applying each step's action on
 ## its scheduled frame, then replies once (deferred). Frame count (not ms) is
 ## the timing basis: it's what reproduces identically across runs.
+##
+## `timing` picks the frame unit for both at_frame and settle_frames (#1363).
+## "process" (default) counts rendered frames, so a hold's length in physics
+## ticks depends on the display rate. "physics" counts physics ticks, which run
+## at physics_ticks_per_second whatever the render rate, so gameplay read in
+## _physics_process sees the same hold on every machine.
 
 ## Hard caps mirrored by the server-side schema (see game handlers). The game
 ## side re-checks them so a malformed direct message can't park the coroutine
 ## on an unbounded await; the server rejects the same cases up front with a
 ## clearer error.
 ##
-## The frame cap bounds the sequence in *frames*, which is a wall-clock time
-## only at a given FPS: 600 frames is ~10s at 60fps but longer under load or on
-## a throttled runner. It is not sized to the ~30s deferred budget
+## The frame cap bounds the sequence in *frames* of the selected unit, which is
+## a wall-clock time only at a given rate: 600 frames is ~10s at 60fps (or 60
+## physics ticks per second) but longer under load, on a throttled runner, or
+## below 20 ticks per second. It is not sized to the ~30s deferred budget
 ## (editor_handler.INPUT_SEQUENCE_TIMEOUT_SEC) — the two are independent
 ## safeguards. If a genuinely slow run exceeds the budget, the dispatcher
 ## returns a clean DEFERRED_TIMEOUT rather than hanging, so the cap can stay a
 ## simple frame count.
 const MAX_SEQUENCE_STEPS := 256
 const MAX_SEQUENCE_FRAMES := 600
+const SEQUENCE_TIMINGS := ["process", "physics"]
+
+## Emitted deferred from inside a physics tick, so it fires after that tick's
+## _physics_process pass (see _await_physics_tick).
+signal _physics_tick_finished
 
 ## Testing seam: the last input_sequence reply (response or error), recorded
 ## before the EngineDebugger channel (inactive in the editor-side test
@@ -1037,13 +1049,15 @@ var _last_game_command_reply: Dictionary = {}
 ## in one call — the editor test runner invokes tests synchronously and never
 ## pumps `process_frame`, so a real frame-await would suspend and record zero
 ## assertions. Timing itself (one frame per step) is engine-guaranteed; this
-## seam covers the scheduling/application/reply logic layered on top.
+## seam covers the scheduling/application/reply logic layered on top. It
+## replaces the wait for both timings; the real physics wait is covered by
+## tests/integration/test_game_input_sequence_physics.py.
 var _frame_waiter: Callable = Callable()
 
 
 ## Validate + normalize an input_sequence request. Pure (no engine state), so
 ## the ordering/cap/shape rules are unit-testable without a running game.
-## Returns {"error": String} or {"steps": Array, "end_frame": int}.
+## Returns {"error": String} or {"steps": Array, "end_frame": int, "timing": String}.
 func _plan_input_sequence(params: Dictionary) -> Dictionary:
 	var raw_steps: Variant = params.get("steps", null)
 	if not (raw_steps is Array):
@@ -1067,6 +1081,9 @@ func _plan_input_sequence(params: Dictionary) -> Dictionary:
 	var settle_frames := int(settle_raw)
 	if settle_frames < 0:
 		return {"error": "settle_frames must be >= 0"}
+	var timing_raw: Variant = params.get("timing", "process")
+	if not (timing_raw is String) or not SEQUENCE_TIMINGS.has(timing_raw):
+		return {"error": "timing must be \"process\" or \"physics\""}
 
 	var normalized: Array = []
 	var prev_frame := -1
@@ -1103,11 +1120,12 @@ func _plan_input_sequence(params: Dictionary) -> Dictionary:
 	var end_frame: int = int(normalized[-1]["at_frame"]) + settle_frames
 	if end_frame > MAX_SEQUENCE_FRAMES:
 		return {"error": "sequence spans %d frames, exceeds cap of %d" % [end_frame, MAX_SEQUENCE_FRAMES]}
-	return {"steps": normalized, "end_frame": end_frame}
+	return {"steps": normalized, "end_frame": end_frame, "timing": timing_raw}
 
 
 ## Async: apply each step's action on its scheduled frame, awaiting one
-## process_frame per frame, then reply (deferred). Bails out before applying
+## process frame or one physics tick per frame (see `timing`), then reply
+## (deferred). Bails out before applying
 ## anything if the plan is invalid or any action is unknown to the running
 ## game's InputMap — a half-applied timeline leaves inputs in an undefined
 ## state, so it's all-or-nothing on the pre-checks.
@@ -1119,6 +1137,7 @@ func _run_input_sequence(request_id: String, params: Dictionary) -> void:
 
 	var steps: Array = plan["steps"]
 	var end_frame: int = plan["end_frame"]
+	var timing: String = plan["timing"]
 
 	## Resolve action names against the *game's* InputMap up front — the server
 	## can't see it, so this is the first place unknown actions surface.
@@ -1143,6 +1162,8 @@ func _run_input_sequence(request_id: String, params: Dictionary) -> void:
 		if f < end_frame:
 			if _frame_waiter.is_valid():
 				await _frame_waiter.call()
+			elif timing == "physics":
+				await _await_physics_tick(tree)
 			else:
 				await tree.process_frame
 
@@ -1150,9 +1171,23 @@ func _run_input_sequence(request_id: String, params: Dictionary) -> void:
 		"completed": true,
 		"steps_applied": applied.size(),
 		"frames_elapsed": end_frame,
+		"timing": timing,
 		"applied": applied,
 		"actions_pressed_at_end": _actions_pressed_at_end(steps),
 	})
+
+
+## Wait until one whole physics tick has run. physics_frame fires at the start
+## of a tick, before its _physics_process calls; the deferred emit is flushed
+## after them. Steps then apply between ticks, as real input does: Input stamps
+## an action change for the next physics frame, so a press applied after tick N
+## is held from tick N+1 and is_action_just_pressed is true on that same tick.
+## Applying inside physics_frame would hold the action in tick N but report
+## just_pressed one tick late.
+func _await_physics_tick(tree: SceneTree) -> void:
+	await tree.physics_frame
+	_physics_tick_finished.emit.call_deferred()
+	await _physics_tick_finished
 
 
 ## Distinct actions the sequence touched that are still held at the end, so the

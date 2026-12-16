@@ -294,8 +294,10 @@ after editing preloaded dependencies.
 ### Test a jump
 
 Once the game is live, call `game_manage` with an action from the project's
-Input Map. This example holds jump for six frames, releases it and waits
-one frame. Send the sequence directly, outside `batch_execute`.
+Input Map. This example holds jump for six physics ticks, releases it and
+waits one tick. Send the sequence directly, outside `batch_execute`.
+`"timing": "physics"` counts physics ticks, so the hold is the same on any
+display; leave it out to count rendered frames.
 
 ```json
 {
@@ -305,7 +307,8 @@ one frame. Send the sequence directly, outside `batch_execute`.
       {"at_frame": 0, "action": "jump", "pressed": true},
       {"at_frame": 6, "action": "jump", "pressed": false}
     ],
-    "settle_frames": 1
+    "settle_frames": 1,
+    "timing": "physics"
   }
 }
 ```

@@ -8,6 +8,7 @@ from godot_ai.handlers.game import (
     INPUT_SEQUENCE_TIMEOUT_SEC,
     MAX_SEQUENCE_FRAMES,
     MAX_SEQUENCE_STEPS,
+    SEQUENCE_TIMINGS,
     _validate_input_sequence,
 )
 from godot_ai.protocol.errors import ErrorCode
@@ -195,3 +196,85 @@ async def test_dispatch_rejects_before_sending():
             _runtime(client), steps=[{"at_frame": -1, "action": "a"}]
         )
     assert client.calls == []  # validation fails fast, nothing hits the wire
+
+
+# ----- timing basis (#1363) -----
+
+
+def test_sequence_timings_are_process_and_physics():
+    assert SEQUENCE_TIMINGS == ("process", "physics")
+
+
+@pytest.mark.parametrize("timing", ["process", "physics"])
+def test_validate_accepts_known_timing(timing):
+    _validate_input_sequence([{"at_frame": 0, "action": "a"}], 0, timing)
+
+
+@pytest.mark.parametrize("bad", ["ms", "", "Physics", None, 1, True])
+def test_validate_rejects_unknown_timing(bad):
+    with pytest.raises(GodotCommandError, match="timing") as exc:
+        _validate_input_sequence([{"at_frame": 0, "action": "a"}], 0, bad)
+    assert exc.value.code == ErrorCode.INVALID_PARAMS
+
+
+def test_validate_physics_keeps_frame_cap():
+    raw = [{"at_frame": MAX_SEQUENCE_FRAMES, "action": "a"}]
+    _validate_input_sequence(raw, 0, "physics")
+    with pytest.raises(GodotCommandError, match="frame cap"):
+        _validate_input_sequence(raw, 1, "physics")
+
+
+def test_validate_physics_keeps_step_cap():
+    steps = [{"at_frame": 0, "action": "a"}] * (MAX_SEQUENCE_STEPS + 1)
+    with pytest.raises(GodotCommandError, match="step cap"):
+        _validate_input_sequence(steps, 0, "physics")
+
+
+@pytest.mark.asyncio
+async def test_dispatch_default_sends_no_timing_key():
+    # A default sequence must send exactly what it did before the option.
+    client = _StubClient()
+    await game_handlers.game_input_sequence(
+        _runtime(client), steps=[{"at_frame": 0, "action": "jump"}], settle_frames=2
+    )
+    assert client.calls[-1]["params"]["params"] == {
+        "steps": [{"at_frame": 0, "action": "jump", "pressed": True, "strength": 1.0}],
+        "settle_frames": 2,
+    }
+
+
+@pytest.mark.asyncio
+async def test_dispatch_physics_forwards_timing_with_wide_timeout():
+    client = _StubClient(result={"completed": True, "timing": "physics", "frames_elapsed": 61})
+    result = await game_handlers.game_input_sequence(
+        _runtime(client),
+        steps=[{"at_frame": 0, "action": "jump"}, {"at_frame": 60, "action": "jump"}],
+        settle_frames=1,
+        timing="physics",
+    )
+    call = client.calls[-1]
+    assert call["params"]["params"]["timing"] == "physics"
+    assert call["timeout"] == INPUT_SEQUENCE_TIMEOUT_SEC
+    assert result["timing"] == "physics"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_physics_rejects_bad_timing_before_sending():
+    client = _StubClient()
+    with pytest.raises(GodotCommandError, match="timing"):
+        await game_handlers.game_input_sequence(
+            _runtime(client), steps=[{"at_frame": 0, "action": "a"}], timing="ms"
+        )
+    assert client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_dispatch_physics_refuses_reply_from_older_plugin():
+    # A plugin without the option ignores the key, runs process frames and
+    # replies without `timing`; the caller must not take that as physics.
+    client = _StubClient(result={"completed": True, "frames_elapsed": 61})
+    with pytest.raises(GodotCommandError, match="does not support timing") as exc:
+        await game_handlers.game_input_sequence(
+            _runtime(client), steps=[{"at_frame": 0, "action": "a"}], timing="physics"
+        )
+    assert exc.value.code == ErrorCode.INVALID_PARAMS

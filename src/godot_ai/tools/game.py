@@ -66,7 +66,7 @@ Ops:
         Send a joypad button or axis event. control: "button" | "axis".
   - input_action(action, pressed=True, strength=1.0)
         Set a project action's pressed state directly in the running game.
-  - input_sequence(steps, settle_frames=0)
+  - input_sequence(steps, settle_frames=0, timing="process")
         Apply a frame-timed action timeline in one call — the frame-accurate,
         multi-step form of input_action. Each step is
         {at_frame, action, pressed=True, strength=1.0}; the game applies each
@@ -74,8 +74,12 @@ Ops:
         replies once. Use this instead of separate input_action calls whenever
         timing matters (jump arcs, combos, walk-into-trigger): per-call network
         latency makes hitting a target frame impossible otherwise. Steps must
-        be ordered by non-decreasing at_frame; frames (not ms) are the timing
-        basis. Action-based input is focus-independent, so it works on a
+        be ordered by non-decreasing at_frame. timing sets the unit of
+        at_frame and settle_frames: "process" counts rendered frames, whose
+        rate depends on the display; "physics" counts physics ticks, which
+        reproduce on any machine, so use it for gameplay read in
+        _physics_process. The reply's frames_elapsed and timing are in that
+        unit. Action-based input is focus-independent, so it works on a
         backgrounded game window. Cannot run inside batch_execute.
   - input_state(actions=None)
         Read current action pressed states. Empty actions = all project actions.
