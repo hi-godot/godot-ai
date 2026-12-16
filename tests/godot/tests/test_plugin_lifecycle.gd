@@ -618,8 +618,9 @@ func test_post_update_replaces_only_older_attach_backends_of_our_major() -> void
 	assert_eq(lifecycle.recover_calls, 1, "the version the update replaced")
 	assert_eq(plugin._auto_recovery_episode, 41,
 		"the replaced episode is marked as recovering without a click (#1435)")
-	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "4.0.0"}))
+	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "4.0.0", "episode_id": 41}))
 	assert_eq(lifecycle.recover_calls, 2, "an older server of our major")
+	assert_eq(plugin._auto_recovery_episode, 41, "still recovering on its own before the refusal")
 	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "9.9.9", "episode_id": 41}))
 	assert_eq(plugin._auto_recovery_episode, 0,
 		"a refused target on the same episode is no longer recovering on its own")
