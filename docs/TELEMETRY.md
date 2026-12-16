@@ -82,8 +82,10 @@ Allowlist (mirrored in `plugin/addons/godot_ai/telemetry.gd` and
     click: replacing the server the update left behind, or re-probing a lost
     connection.
   - `resolved` — how long the block lasted before the editor connected:
-    `under_5s`, `under_30s`, `under_5m`, `over_5m`, or `later_session` when
-    the editor was restarted in between.
+    `under_5s`, `under_30s`, `under_5m` or `over_5m`. `later_session` means
+    the duration is unknown: the record was sent by a different editor
+    process than the one that wrote it, either after a restart or by another
+    open editor, or it was written by a plugin from before this field.
 
   A blocked start usually has no server to
   report through, so the event is held in EditorSettings and sent the next

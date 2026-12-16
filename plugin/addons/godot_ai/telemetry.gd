@@ -110,8 +110,9 @@ const SERVER_START_BLOCKED_REASONS := [
 ]
 
 ## How long a blocked start lasted before the editor connected, as a bucket.
-## "later_session" means the editor was restarted in between, so the time is
-## not known. Twinned with
+## "later_session" means the time is not known: a different editor process
+## sent the record than the one that wrote it (a restart, or another open
+## editor reading the shared setting). Twinned with
 ## ``transport/websocket.py::_SERVER_START_BLOCKED_RESOLVED``.
 const SERVER_START_BLOCKED_RESOLVED := [
 	"under_5s",
