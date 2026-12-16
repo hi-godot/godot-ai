@@ -319,6 +319,49 @@ _SERVER_START_BLOCKED_STATES: frozenset[str] = frozenset(
         "unsupported_config",
     }
 )
+## Twinned with ``telemetry.gd::SERVER_START_BLOCKED_REASONS``; locked by
+## test_telemetry_event_name_parity.py. Anything else is recorded as "other".
+_SERVER_START_BLOCKED_REASONS: frozenset[str] = frozenset(
+    {
+        "capability_dir_unwritable",
+        "effect_overlap",
+        "endpoint_lost",
+        "endpoint_setup_failed",
+        "incompatible",
+        "invalid_effect_result",
+        "invalid_transport",
+        "launch_failed",
+        "launch_gone",
+        "launch_unproven",
+        "listener_tools_missing",
+        "missing_effect_thread",
+        "no_command",
+        "not_configured",
+        "occupied",
+        "port_occupancy_unknown",
+        "port_reserved",
+        "process_authority_mismatch",
+        "process_proof_failed",
+        "proof_failed",
+        "proof_timeout",
+        "replacement_failed",
+        "replacement_launch_exited",
+        "replacement_launch_stalled",
+        "replacement_target_changed",
+        "replacement_unproven",
+        "stale_startup_report",
+        "stop_incomplete",
+        "stop_refused",
+        "unsupported_remote_access",
+        "worker_start_failed",
+        "ws_occupied",
+        "ws_port_mismatch",
+    }
+)
+## Twinned with ``telemetry.gd::SERVER_START_BLOCKED_RESOLVED``.
+_SERVER_START_BLOCKED_RESOLVED: frozenset[str] = frozenset(
+    {"under_5s", "under_30s", "under_5m", "over_5m", "later_session"}
+)
 _VERSION_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 
 
@@ -363,6 +406,19 @@ def _sanitized_plugin_event_data(name: str, data: dict[str, Any]) -> dict[str, A
     elif name == "server_start_blocked":
         state = str(data.get("state", "other"))
         sanitized["state"] = state if state in _SERVER_START_BLOCKED_STATES else "other"
+        ## The fields below arrived with the reason-carrying plugin. An older
+        ## plugin sends only ``state``, and its record keeps only ``state``.
+        if "reason" in data:
+            reason = str(data.get("reason", "other"))
+            sanitized["reason"] = reason if reason in _SERVER_START_BLOCKED_REASONS else "other"
+        for flag in ("after_update", "auto_recovery"):
+            if flag in data:
+                sanitized[flag] = data.get(flag) is True
+        if "resolved" in data:
+            resolved = str(data.get("resolved", "later_session"))
+            sanitized["resolved"] = (
+                resolved if resolved in _SERVER_START_BLOCKED_RESOLVED else "later_session"
+            )
 
     sanitized["event_name"] = name
     return sanitized

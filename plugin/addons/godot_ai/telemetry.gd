@@ -69,6 +69,59 @@ const SERVER_START_BLOCKED_STATES := [
 	"unsupported_config",
 ]
 
+## Why the lifecycle blocked, by ``ServerLifecycleManager`` reason. The state
+## above groups many of these under "crashed", so the reason is what tells a
+## reconnect from a failed launch. Anything else is sent as "other". Twinned
+## with ``transport/websocket.py::_SERVER_START_BLOCKED_REASONS``.
+const SERVER_START_BLOCKED_REASONS := [
+	"capability_dir_unwritable",
+	"effect_overlap",
+	"endpoint_lost",
+	"endpoint_setup_failed",
+	"incompatible",
+	"invalid_effect_result",
+	"invalid_transport",
+	"launch_failed",
+	"launch_gone",
+	"launch_unproven",
+	"listener_tools_missing",
+	"missing_effect_thread",
+	"no_command",
+	"not_configured",
+	"occupied",
+	"port_occupancy_unknown",
+	"port_reserved",
+	"process_authority_mismatch",
+	"process_proof_failed",
+	"proof_failed",
+	"proof_timeout",
+	"replacement_failed",
+	"replacement_launch_exited",
+	"replacement_launch_stalled",
+	"replacement_target_changed",
+	"replacement_unproven",
+	"stale_startup_report",
+	"stop_incomplete",
+	"stop_refused",
+	"unsupported_remote_access",
+	"worker_start_failed",
+	"ws_occupied",
+	"ws_port_mismatch",
+]
+
+## How long a blocked start lasted before the editor connected, as a bucket.
+## "later_session" means the time is not known: a different editor process
+## sent the record than the one that wrote it (a restart, or another open
+## editor reading the shared setting). Twinned with
+## ``transport/websocket.py::_SERVER_START_BLOCKED_RESOLVED``.
+const SERVER_START_BLOCKED_RESOLVED := [
+	"under_5s",
+	"under_30s",
+	"under_5m",
+	"over_5m",
+	"later_session",
+]
+
 
 ## Persist a ``plugin_reload`` event so the re-enabled plugin instance
 ## can emit it once its new WebSocket is up. Static so callers without
@@ -84,18 +137,48 @@ static func record_pending_plugin_reload(source: String) -> void:
 	)
 
 
-## Hold a ``server_start_blocked`` event until an editor connects. Only the
-## state name is kept: no port number, path or message. A later block
-## replaces an earlier one, so at most one event is ever waiting. Writes
-## nothing while telemetry is off.
-static func record_pending_server_start_blocked(state_name: String) -> void:
+## Hold a ``server_start_blocked`` event until an editor connects. Only fixed
+## vocabulary is kept: the state name, the lifecycle reason, and two flags
+## (``after_update``, ``auto_recovery``). No port number, path or message. A
+## later block replaces an earlier one, so at most one event is ever waiting.
+## Writes nothing while telemetry is off.
+##
+## ``blocked_msec`` and ``pid`` stay on this machine. They let the flush say
+## how long the block lasted, and only when the same editor process is still
+## running.
+static func record_pending_server_start_blocked(state_name: String, details: Dictionary = {}) -> void:
 	if not McpSettings.telemetry_enabled():
 		return
 	var settings := EditorInterface.get_editor_settings()
 	if settings == null:
 		return
 	var state := state_name if SERVER_START_BLOCKED_STATES.has(state_name) else "other"
-	settings.set_setting(PENDING_SERVER_START_BLOCKED_KEY, JSON.stringify({"state": state}))
+	var reason := str(details.get("reason", ""))
+	settings.set_setting(PENDING_SERVER_START_BLOCKED_KEY, JSON.stringify({
+		"state": state,
+		"reason": reason if SERVER_START_BLOCKED_REASONS.has(reason) else "other",
+		"after_update": bool(details.get("after_update", false)),
+		"auto_recovery": bool(details.get("auto_recovery", false)),
+		"blocked_msec": Time.get_ticks_msec(),
+		"pid": OS.get_process_id(),
+	}))
+
+
+## The bucket for a block recorded at ``blocked_msec`` by process ``pid`` and
+## resolved at ``now_msec`` in process ``current_pid``. Tick counts restart
+## with the editor, so a different process (or a count that runs backwards)
+## reports "later_session" instead of a made-up duration.
+static func blocked_start_resolved_bucket(blocked_msec: int, pid: int, now_msec: int, current_pid: int) -> String:
+	if pid != current_pid or blocked_msec < 0 or now_msec < blocked_msec:
+		return "later_session"
+	var elapsed := now_msec - blocked_msec
+	if elapsed < 5000:
+		return "under_5s"
+	if elapsed < 30000:
+		return "under_30s"
+	if elapsed < 300000:
+		return "under_5m"
+	return "over_5m"
 
 
 ## Read + clear an EditorSetting JSON-encoded event payload. Returns
@@ -309,12 +392,35 @@ func flush_pending_server_start_blocked() -> void:
 		_clear_pending_server_start_blocked()
 		return
 	var state := str(parsed.get("state", "other"))
+	var reason := str(parsed.get("reason", "other"))
+	## A record written by an older plugin has no timing fields; -1 never
+	## matches a real pid, so it reports "later_session".
+	## The block ended at the first connected attempt. If that send is
+	## refused, the bucket is kept with the record so a later flush does not
+	## measure up to its own, later, time.
+	var resolved := str(parsed.get("resolved", ""))
+	if not SERVER_START_BLOCKED_RESOLVED.has(resolved):
+		resolved = blocked_start_resolved_bucket(
+			int(parsed.get("blocked_msec", -1)),
+			int(parsed.get("pid", -1)),
+			Time.get_ticks_msec(),
+			OS.get_process_id(),
+		)
 	var accepted := bool(_connection.send_event("plugin_event", {
 		"name": "server_start_blocked",
-		"data": {"state": state if SERVER_START_BLOCKED_STATES.has(state) else "other"},
+		"data": {
+			"state": state if SERVER_START_BLOCKED_STATES.has(state) else "other",
+			"reason": reason if SERVER_START_BLOCKED_REASONS.has(reason) else "other",
+			"after_update": bool(parsed.get("after_update", false)),
+			"auto_recovery": bool(parsed.get("auto_recovery", false)),
+			"resolved": resolved,
+		},
 	}))
 	if accepted:
 		_clear_pending_server_start_blocked()
+	elif not parsed.has("resolved"):
+		parsed["resolved"] = resolved
+		settings.set_setting(PENDING_SERVER_START_BLOCKED_KEY, JSON.stringify(parsed))
 
 
 static func _clear_pending_server_start_blocked() -> void:
