@@ -77,6 +77,7 @@ const SERVER_START_BLOCKED_REASONS := [
 	"capability_dir_unwritable",
 	"effect_overlap",
 	"endpoint_lost",
+	"endpoint_setup_failed",
 	"incompatible",
 	"invalid_effect_result",
 	"invalid_transport",
@@ -393,12 +394,17 @@ func flush_pending_server_start_blocked() -> void:
 	var reason := str(parsed.get("reason", "other"))
 	## A record written by an older plugin has no timing fields; -1 never
 	## matches a real pid, so it reports "later_session".
-	var resolved := blocked_start_resolved_bucket(
-		int(parsed.get("blocked_msec", -1)),
-		int(parsed.get("pid", -1)),
-		Time.get_ticks_msec(),
-		OS.get_process_id(),
-	)
+	## The block ended at the first connected attempt. If that send is
+	## refused, the bucket is kept with the record so a later flush does not
+	## measure up to its own, later, time.
+	var resolved := str(parsed.get("resolved", ""))
+	if not SERVER_START_BLOCKED_RESOLVED.has(resolved):
+		resolved = blocked_start_resolved_bucket(
+			int(parsed.get("blocked_msec", -1)),
+			int(parsed.get("pid", -1)),
+			Time.get_ticks_msec(),
+			OS.get_process_id(),
+		)
 	var accepted := bool(_connection.send_event("plugin_event", {
 		"name": "server_start_blocked",
 		"data": {
@@ -411,6 +417,9 @@ func flush_pending_server_start_blocked() -> void:
 	}))
 	if accepted:
 		_clear_pending_server_start_blocked()
+	elif not parsed.has("resolved"):
+		parsed["resolved"] = resolved
+		settings.set_setting(PENDING_SERVER_START_BLOCKED_KEY, JSON.stringify(parsed))
 
 
 static func _clear_pending_server_start_blocked() -> void:

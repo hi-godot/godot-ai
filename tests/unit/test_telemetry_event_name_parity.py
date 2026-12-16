@@ -172,6 +172,15 @@ def test_every_lifecycle_block_reason_is_reportable() -> None:
             re.search(r"TRANSIENT_PROBE_REASONS[^=]*=\s*\[(.*?)\]", source, re.DOTALL).group(1)
         )
     )
+    ## The plugin blocks the lifecycle directly for one more cause.
+    plugin_reasons = set(
+        re.findall(
+            r'_block_without_effect\(\s*"([a-z_]+)"',
+            (TELEMETRY_GD.parent / "plugin.gd").read_text(encoding="utf-8"),
+        )
+    )
+    assert plugin_reasons, "Parsed no block reasons from plugin.gd — regex drift?"
+    reasons |= plugin_reasons
     assert len(reasons) > 20, "Parsed too few lifecycle reasons — regex drift?"
     ## Effect-plumbing reasons that never become a block's reason.
     reasons -= {"unknown", "unknown_effect"}

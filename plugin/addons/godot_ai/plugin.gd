@@ -1845,7 +1845,12 @@ func _report_lifecycle_block(snapshot: Dictionary) -> void:
 	var episode_id := int(snapshot.get("episode_id", 0))
 	Telemetry.record_pending_server_start_blocked(state_name, {
 		"reason": reason,
-		"after_update": not _post_update_replaced_version.is_empty(),
+		## `_post_update_replaced_version` is set only once endpoint setup
+		## succeeds; the outcome record covers a block before that.
+		"after_update": (
+			not _post_update_replaced_version.is_empty()
+			or str(_post_update_outcome.get("outcome", "")) == "success"
+		),
 		"auto_recovery": (
 			(episode_id > 0 and episode_id == _auto_recovery_episode)
 			or bool(snapshot.get("recovery_pending", false))
@@ -1892,6 +1897,7 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 			return
 		if str(snapshot.get("blocked_hint", "")) == ServerLifecycleManager.STALE_PRE_V4_HINT:
 			if _post_update_stale_reprobes_left <= 0:
+				_auto_recovery_episode = 0
 				return
 			if _post_update_stale_reprobes_left == POST_UPDATE_STALE_REPROBE_LIMIT:
 				print(
@@ -1910,9 +1916,15 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 			_post_update_retry_episode = episode_id
 			_auto_recovery_episode = episode_id
 			get_tree().create_timer(1.0).timeout.connect(_reprobe_after_update.bind(episode_id), CONNECT_ONE_SHOT)
+		else:
+			_auto_recovery_episode = 0
 		return
 	var version := str(snapshot.get("conflict_version", ""))
 	if not _update_may_replace(snapshot):
+		## An episode can outlive a change of target: the server now on the
+		## port is one the plugin will not replace, so it is no longer
+		## recovering on its own.
+		_auto_recovery_episode = 0
 		var refusal := "%s:%s" % [version, str(snapshot.get("conflict_instance_id", ""))]
 		if refusal != _post_update_refusal_logged:
 			_post_update_refusal_logged = refusal
@@ -1922,6 +1934,7 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 			)
 		return
 	if _post_update_replacements_left <= 0:
+		_auto_recovery_episode = 0
 		return
 	_post_update_replacements_left -= 1
 	_auto_recovery_episode = int(snapshot.get("episode_id", 0))

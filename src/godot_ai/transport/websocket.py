@@ -326,6 +326,7 @@ _SERVER_START_BLOCKED_REASONS: frozenset[str] = frozenset(
         "capability_dir_unwritable",
         "effect_overlap",
         "endpoint_lost",
+        "endpoint_setup_failed",
         "incompatible",
         "invalid_effect_result",
         "invalid_transport",

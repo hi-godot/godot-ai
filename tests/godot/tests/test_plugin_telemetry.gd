@@ -494,6 +494,58 @@ func test_plugin_marks_an_update_handoff_as_automatic_recovery() -> void:
 	_clear_pending_block()
 
 
+func test_plugin_marks_a_block_before_endpoint_setup_as_after_update() -> void:
+	## The replaced-version marker is set only once endpoint setup succeeds.
+	## A block before that is still the first start after an update.
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	var plugin := PluginScript.new()
+	var settings := EditorInterface.get_editor_settings()
+	plugin._post_update_outcome = {"outcome": "success", "from_version": "4.6.1", "to_version": "4.6.2"}
+
+	plugin._report_lifecycle_block({
+		"episode_state": "BLOCKED", "episode_id": 2, "state": McpServerState.CRASHED,
+		"reason": "endpoint_setup_failed",
+	})
+	var record: Dictionary = JSON.parse_string(str(settings.get_setting(Telemetry.PENDING_SERVER_START_BLOCKED_KEY)))
+
+	assert_eq(record["reason"], "endpoint_setup_failed")
+	assert_true(record["after_update"])
+	assert_false(record["auto_recovery"])
+	plugin.free()
+	_clear_pending_block()
+
+
+func test_blocked_start_keeps_its_bucket_when_the_first_send_is_refused() -> void:
+	## The block ended when the editor first connected. A refused send must
+	## not let a later flush measure up to its own time.
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	var conn := StubConnection.new()
+	conn.is_connected = true
+	var t := Telemetry.new(conn)
+	t._test_set_state(conn, false)
+	var settings := EditorInterface.get_editor_settings()
+	settings.set_setting(Telemetry.PENDING_SERVER_START_BLOCKED_KEY, JSON.stringify({
+		"state": "incompatible", "reason": "incompatible",
+		"blocked_msec": Time.get_ticks_msec(), "pid": OS.get_process_id(),
+	}))
+
+	conn.accepts = false
+	t.flush_pending_server_start_blocked()
+	var held: Dictionary = JSON.parse_string(str(settings.get_setting(Telemetry.PENDING_SERVER_START_BLOCKED_KEY)))
+	assert_eq(held["resolved"], "under_5s", "the bucket is kept with the held record")
+
+	## Make the stored tick count look long past, as a later flush would see.
+	held["blocked_msec"] = -1
+	settings.set_setting(Telemetry.PENDING_SERVER_START_BLOCKED_KEY, JSON.stringify(held))
+	conn.accepts = true
+	t.flush_pending_server_start_blocked()
+
+	assert_eq(conn.sent.size(), 1)
+	assert_eq(conn.sent[0]["data"]["data"]["resolved"], "under_5s")
+
+
 func test_plugin_reports_a_new_reason_under_the_same_state() -> void:
 	## "crashed" covers many reasons; a change of reason is a new block.
 	_enable_telemetry_setting()
