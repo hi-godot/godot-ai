@@ -614,8 +614,10 @@ func test_post_update_replaces_only_older_attach_backends_of_our_major() -> void
 		"episode_state": "BLOCKED", "conflict_port": 8000,
 		"conflict_owner_type": "attach", "conflict_instance_id": "b".repeat(32),
 	}
-	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "4.0.2"}))
+	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "4.0.2", "episode_id": 41}))
 	assert_eq(lifecycle.recover_calls, 1, "the version the update replaced")
+	assert_eq(plugin._auto_recovery_episode, 41,
+		"the replaced episode is marked as recovering without a click (#1435)")
 	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "4.0.0"}))
 	assert_eq(lifecycle.recover_calls, 2, "an older server of our major")
 	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "9.9.9"}))

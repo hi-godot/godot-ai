@@ -159,6 +159,10 @@ var _post_update_banner_versions := {}
 const POST_UPDATE_BANNER_MIN_MSEC := 20000
 var _last_logged_block := ""
 var _last_reported_block_state := ""
+## The blocked episode the plugin is already recovering without a click: a
+## replacement or re-probe after an update. Telemetry reads it so a handoff
+## that resolves itself is not counted as one that needed the user.
+var _auto_recovery_episode := 0
 ## Bounded re-probes while that backend is still binding its port: a port
 ## that is bound but not yet answering status reads as merely occupied.
 const POST_UPDATE_REPROBE_LIMIT := 10
@@ -1819,10 +1823,13 @@ func _on_lifecycle_snapshot_changed(snapshot: Dictionary) -> void:
 	_publish_dock_status_snapshots()
 
 
-## Count a blocked server start in telemetry, once per distinct state. Only
-## the state name leaves the editor. The event waits in EditorSettings until
-## an editor connects, because a blocked start usually has no server to send
-## it through.
+## Count a blocked server start in telemetry, once per distinct state and
+## reason. Only fixed vocabulary leaves the editor: the state, the lifecycle
+## reason, whether this is the start right after an update, and whether the
+## plugin is already recovering on its own (replacing the server the update
+## left behind, or re-probing a lost endpoint). The event waits in
+## EditorSettings until an editor connects, because a blocked start usually
+## has no server to send it through.
 func _report_lifecycle_block(snapshot: Dictionary) -> void:
 	if str(snapshot.get("episode_state", "")) != "BLOCKED":
 		_last_reported_block_state = ""
@@ -1830,10 +1837,20 @@ func _report_lifecycle_block(snapshot: Dictionary) -> void:
 	var state_name := ServerStateScript.name_of(
 		int(snapshot.get("state", ServerStateScript.UNINITIALIZED))
 	)
-	if state_name == _last_reported_block_state:
+	var reason := str(snapshot.get("reason", ""))
+	var block_key := "%s/%s" % [state_name, reason]
+	if block_key == _last_reported_block_state:
 		return
-	_last_reported_block_state = state_name
-	Telemetry.record_pending_server_start_blocked(state_name)
+	_last_reported_block_state = block_key
+	var episode_id := int(snapshot.get("episode_id", 0))
+	Telemetry.record_pending_server_start_blocked(state_name, {
+		"reason": reason,
+		"after_update": not _post_update_replaced_version.is_empty(),
+		"auto_recovery": (
+			(episode_id > 0 and episode_id == _auto_recovery_episode)
+			or bool(snapshot.get("recovery_pending", false))
+		),
+	})
 
 
 ## The dock shows why a server start blocked; the editor log should too, once
@@ -1883,6 +1900,7 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 				)
 			_post_update_stale_reprobes_left -= 1
 			_post_update_retry_episode = episode_id
+			_auto_recovery_episode = episode_id
 			get_tree().create_timer(POST_UPDATE_STALE_REPROBE_SECONDS).timeout.connect(
 				_reprobe_after_update.bind(episode_id), CONNECT_ONE_SHOT
 			)
@@ -1890,6 +1908,7 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 		if _post_update_reprobes_left > 0:
 			_post_update_reprobes_left -= 1
 			_post_update_retry_episode = episode_id
+			_auto_recovery_episode = episode_id
 			get_tree().create_timer(1.0).timeout.connect(_reprobe_after_update.bind(episode_id), CONNECT_ONE_SHOT)
 		return
 	var version := str(snapshot.get("conflict_version", ""))
@@ -1905,6 +1924,7 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 	if _post_update_replacements_left <= 0:
 		return
 	_post_update_replacements_left -= 1
+	_auto_recovery_episode = int(snapshot.get("episode_id", 0))
 	print(
 		"MCP | replacing the v%s server left on port %d by the update"
 		% [version, int(snapshot.get("conflict_port", 0))]

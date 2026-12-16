@@ -20,6 +20,8 @@ from pathlib import Path
 
 from godot_ai.transport.websocket import (
     _PLUGIN_EVENT_NAMES,
+    _SERVER_START_BLOCKED_REASONS,
+    _SERVER_START_BLOCKED_RESOLVED,
     _SERVER_START_BLOCKED_STATES,
     TELEMETRY_OPT_OUT_EVENT,
 )
@@ -129,3 +131,48 @@ def test_server_start_blocked_states_are_real_server_states() -> None:
     state_names = set(re.findall(r':\s*"([a-z_]+)",', SERVER_STATE_GD.read_text(encoding="utf-8")))
     assert state_names, "Parsed no state names from mcp_server_state.gd"
     assert _SERVER_START_BLOCKED_STATES <= state_names
+
+
+LIFECYCLE_GD = TELEMETRY_GD.parent / "utils" / "server_lifecycle.gd"
+
+
+def _parse_gd_list(name: str) -> frozenset[str]:
+    match = re.search(
+        rf"const\s+{name}\s*:=\s*\[(?P<body>.*?)\]",
+        TELEMETRY_GD.read_text(encoding="utf-8"),
+        re.DOTALL,
+    )
+    assert match is not None, f"Could not find {name} in telemetry.gd"
+    names = frozenset(_NAME_RE.findall(match.group("body")))
+    assert names, f"Parsed an empty {name} block — regex drift?"
+    return names
+
+
+def test_server_start_blocked_reasons_match() -> None:
+    """Both sides fold an unknown reason into "other" (#1435)."""
+    assert _parse_gd_list("SERVER_START_BLOCKED_REASONS") == _SERVER_START_BLOCKED_REASONS
+
+
+def test_server_start_blocked_resolved_buckets_match() -> None:
+    assert _parse_gd_list("SERVER_START_BLOCKED_RESOLVED") == _SERVER_START_BLOCKED_RESOLVED
+
+
+def test_every_lifecycle_block_reason_is_reportable() -> None:
+    """A reason the lifecycle can block with but telemetry does not list would
+    be reported as "other", hiding exactly the cause the field exists to show.
+    The lifecycle spells its reasons three ways: a `_block("x", ...)` call, a
+    `"reason": "x"` entry in an effect result, and the fallback of a
+    `get("reason", "x")` read."""
+    source = LIFECYCLE_GD.read_text(encoding="utf-8")
+    reasons = set(re.findall(r'_block(?:_without_effect|_and_reprobe)?\(\s*"([a-z_]+)"', source))
+    reasons |= set(re.findall(r'"reason":\s*"([a-z_]+)"', source))
+    reasons |= set(re.findall(r'get\("reason",\s*"([a-z_]+)"\)', source))
+    reasons |= set(
+        _NAME_RE.findall(
+            re.search(r"TRANSIENT_PROBE_REASONS[^=]*=\s*\[(.*?)\]", source, re.DOTALL).group(1)
+        )
+    )
+    assert len(reasons) > 20, "Parsed too few lifecycle reasons — regex drift?"
+    ## Effect-plumbing reasons that never become a block's reason.
+    reasons -= {"unknown", "unknown_effect"}
+    assert reasons <= _SERVER_START_BLOCKED_REASONS, sorted(reasons - _SERVER_START_BLOCKED_REASONS)

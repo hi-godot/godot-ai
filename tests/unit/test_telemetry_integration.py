@@ -456,6 +456,21 @@ class TestPluginEventAllowlist:
             ("dev_server_toggle", {"action": "restart"}),
             ("server_start_blocked", {"state": "foreign_port", "port": 8642, "message": "x"}),
             ("server_start_blocked", {"state": "C:\\Users\\someone"}),
+            (
+                "server_start_blocked",
+                {
+                    "state": "crashed",
+                    "reason": "endpoint_lost",
+                    "after_update": True,
+                    "auto_recovery": "yes",
+                    "resolved": "under_5s",
+                    "conflict_port": 8642,
+                },
+            ),
+            (
+                "server_start_blocked",
+                {"state": "incompatible", "reason": "/home/someone", "resolved": "3 seconds"},
+            ),
             ("self_update", {"status": "started", "from_version": "4.6.1", "to_version": "4.6.2"}),
         ):
             _run_handle_event(
@@ -467,7 +482,7 @@ class TestPluginEventAllowlist:
                     "data": {"name": name, "data": data},
                 },
             )
-        _wait_for_plugin_events(captured, 5)
+        _wait_for_plugin_events(captured, 7)
 
         plugin_events = [r for r in captured if r.record_type is tel.RecordType.PLUGIN_EVENT]
         assert plugin_events[0].data == {
@@ -488,8 +503,24 @@ class TestPluginEventAllowlist:
             "event_name": "server_start_blocked",
             "state": "other",
         }
-        ## "started" counts an update attempt; it is a status, not "unknown".
+        ## #1435: reason, flags and the resolution bucket are fixed vocabulary.
+        ## A flag must be a real boolean, and nothing else rides along.
         assert plugin_events[4].data == {
+            "event_name": "server_start_blocked",
+            "state": "crashed",
+            "reason": "endpoint_lost",
+            "after_update": True,
+            "auto_recovery": False,
+            "resolved": "under_5s",
+        }
+        assert plugin_events[5].data == {
+            "event_name": "server_start_blocked",
+            "state": "incompatible",
+            "reason": "other",
+            "resolved": "later_session",
+        }
+        ## "started" counts an update attempt; it is a status, not "unknown".
+        assert plugin_events[6].data == {
             "event_name": "self_update",
             "status": "started",
             "from_version": "4.6.1",

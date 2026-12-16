@@ -2,6 +2,7 @@
 extends McpTestSuite
 
 const Telemetry := preload("res://addons/godot_ai/telemetry.gd")
+const PluginScript := preload("res://addons/godot_ai/plugin.gd")
 
 ## Tests for the plugin-side telemetry helper.
 ##
@@ -392,8 +393,13 @@ func test_blocked_start_waits_then_ships_on_connect() -> void:
 
 	assert_eq(conn.sent.size(), 1, "the held event ships on connect")
 	assert_eq(conn.sent[0]["data"]["name"], "server_start_blocked")
-	assert_eq(conn.sent[0]["data"]["data"], {"state": "foreign_port"},
-		"only the state name is sent")
+	assert_eq(conn.sent[0]["data"]["data"], {
+		"state": "foreign_port",
+		"reason": "other",
+		"after_update": false,
+		"auto_recovery": false,
+		"resolved": "under_5s",
+	}, "only fixed vocabulary and flags are sent")
 	t._on_connection_state_changed(true)
 	assert_eq(conn.sent.size(), 1, "the key is cleared, so it is sent once")
 
@@ -412,6 +418,157 @@ func test_blocked_start_keeps_only_the_latest_state() -> void:
 
 	assert_eq(conn.sent.size(), 1, "at most one event is ever waiting")
 	assert_eq(conn.sent[0]["data"]["data"]["state"], "port_excluded")
+
+
+func test_blocked_start_carries_reason_and_recovery_flags() -> void:
+	## #1435: "crashed" groups many causes, and an update handoff the plugin
+	## resolves itself must be told apart from a block that needed the user.
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	var conn := StubConnection.new()
+	conn.is_connected = true
+	var t := Telemetry.new(conn)
+	t._test_set_state(conn, false)
+
+	Telemetry.record_pending_server_start_blocked("incompatible", {
+		"reason": "incompatible",
+		"after_update": true,
+		"auto_recovery": true,
+		"message": "Port 8642 is in use",
+		"conflict_port": 8642,
+	})
+	t.flush_pending_server_start_blocked()
+
+	assert_eq(conn.sent[0]["data"]["data"], {
+		"state": "incompatible",
+		"reason": "incompatible",
+		"after_update": true,
+		"auto_recovery": true,
+		"resolved": "under_5s",
+	}, "extra detail keys never reach the event")
+
+
+func test_plugin_marks_an_update_handoff_as_automatic_recovery() -> void:
+	## #1435: after an update the plugin replaces its own old server without a
+	## click. That block is recorded as recovering on its own; the same state
+	## with no recovery under way is not.
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	var plugin := PluginScript.new()
+	var settings := EditorInterface.get_editor_settings()
+	var blocked := {
+		"episode_state": "BLOCKED", "episode_id": 7,
+		"state": McpServerState.INCOMPATIBLE, "reason": "incompatible",
+	}
+
+	plugin._post_update_replaced_version = "4.6.1"
+	plugin._auto_recovery_episode = 7
+	plugin._report_lifecycle_block(blocked)
+	var handoff: Dictionary = JSON.parse_string(str(settings.get_setting(Telemetry.PENDING_SERVER_START_BLOCKED_KEY)))
+	assert_eq(handoff["state"], "incompatible")
+	assert_eq(handoff["reason"], "incompatible")
+	assert_true(handoff["after_update"])
+	assert_true(handoff["auto_recovery"])
+
+	## Leaving BLOCKED re-arms the report; a later block on another episode,
+	## with no update and no recovery, needs the user.
+	plugin._report_lifecycle_block({"episode_state": "READY"})
+	plugin._post_update_replaced_version = ""
+	plugin._report_lifecycle_block(blocked.merged({"episode_id": 8}, true))
+	var manual: Dictionary = JSON.parse_string(str(settings.get_setting(Telemetry.PENDING_SERVER_START_BLOCKED_KEY)))
+	assert_false(manual["after_update"])
+	assert_false(manual["auto_recovery"])
+
+	## A lost connection the lifecycle is re-probing is also automatic, and
+	## its reason tells it apart from the other causes under "crashed".
+	plugin._report_lifecycle_block({"episode_state": "READY"})
+	plugin._report_lifecycle_block({
+		"episode_state": "BLOCKED", "episode_id": 9, "state": McpServerState.CRASHED,
+		"reason": "endpoint_lost", "recovery_pending": true,
+	})
+	var lost: Dictionary = JSON.parse_string(str(settings.get_setting(Telemetry.PENDING_SERVER_START_BLOCKED_KEY)))
+	assert_eq(lost["state"], "crashed")
+	assert_eq(lost["reason"], "endpoint_lost")
+	assert_true(lost["auto_recovery"])
+	plugin.free()
+	_clear_pending_block()
+
+
+func test_plugin_reports_a_new_reason_under_the_same_state() -> void:
+	## "crashed" covers many reasons; a change of reason is a new block.
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	var plugin := PluginScript.new()
+	var settings := EditorInterface.get_editor_settings()
+	var blocked := {"episode_state": "BLOCKED", "episode_id": 3, "state": McpServerState.CRASHED}
+
+	plugin._report_lifecycle_block(blocked.merged({"reason": "launch_failed"}))
+	plugin._report_lifecycle_block(blocked.merged({"reason": "launch_failed"}))
+	var first: Dictionary = JSON.parse_string(str(settings.get_setting(Telemetry.PENDING_SERVER_START_BLOCKED_KEY)))
+	plugin._report_lifecycle_block(blocked.merged({"reason": "proof_timeout"}))
+	var second: Dictionary = JSON.parse_string(str(settings.get_setting(Telemetry.PENDING_SERVER_START_BLOCKED_KEY)))
+
+	assert_eq(first["reason"], "launch_failed")
+	assert_eq(second["reason"], "proof_timeout")
+	plugin.free()
+	_clear_pending_block()
+
+
+func test_blocked_start_folds_unknown_reasons_into_other() -> void:
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	var conn := StubConnection.new()
+	conn.is_connected = true
+	var t := Telemetry.new(conn)
+	t._test_set_state(conn, false)
+
+	Telemetry.record_pending_server_start_blocked("crashed", {"reason": "C:/Users/someone"})
+	t.flush_pending_server_start_blocked()
+
+	assert_eq(conn.sent[0]["data"]["data"]["reason"], "other")
+
+
+func test_blocked_start_from_an_earlier_editor_run_reports_later_session() -> void:
+	## Tick counts restart with the editor, so a record written by another
+	## process has no usable duration. A record from an older plugin has no
+	## timing fields at all and lands in the same bucket.
+	_enable_telemetry_setting()
+	_clear_pending_block()
+	var conn := StubConnection.new()
+	conn.is_connected = true
+	var t := Telemetry.new(conn)
+	t._test_set_state(conn, false)
+	var settings := EditorInterface.get_editor_settings()
+
+	settings.set_setting(Telemetry.PENDING_SERVER_START_BLOCKED_KEY, JSON.stringify({
+		"state": "crashed", "reason": "endpoint_lost",
+		"blocked_msec": 1, "pid": OS.get_process_id() + 1,
+	}))
+	t.flush_pending_server_start_blocked()
+	settings.set_setting(Telemetry.PENDING_SERVER_START_BLOCKED_KEY, JSON.stringify({"state": "crashed"}))
+	t.flush_pending_server_start_blocked()
+
+	assert_eq(conn.sent.size(), 2)
+	assert_eq(conn.sent[0]["data"]["data"]["resolved"], "later_session")
+	assert_eq(conn.sent[0]["data"]["data"]["reason"], "endpoint_lost")
+	assert_eq(conn.sent[1]["data"]["data"]["resolved"], "later_session")
+	assert_eq(conn.sent[1]["data"]["data"]["reason"], "other")
+
+
+func test_blocked_start_resolved_buckets() -> void:
+	var pid := 4242
+	assert_eq(Telemetry.blocked_start_resolved_bucket(1000, pid, 1000, pid), "under_5s")
+	assert_eq(Telemetry.blocked_start_resolved_bucket(1000, pid, 5999, pid), "under_5s")
+	assert_eq(Telemetry.blocked_start_resolved_bucket(1000, pid, 6000, pid), "under_30s")
+	assert_eq(Telemetry.blocked_start_resolved_bucket(1000, pid, 31000, pid), "under_5m")
+	assert_eq(Telemetry.blocked_start_resolved_bucket(1000, pid, 301000, pid), "over_5m")
+	assert_eq(Telemetry.blocked_start_resolved_bucket(1000, pid, 2000, pid + 1), "later_session",
+		"another process cannot share a tick count")
+	assert_eq(Telemetry.blocked_start_resolved_bucket(5000, pid, 1000, pid), "later_session",
+		"a tick count that runs backwards is not a duration")
+	assert_eq(Telemetry.blocked_start_resolved_bucket(-1, pid, 1000, pid), "later_session")
+	for bucket in ["under_5s", "under_30s", "under_5m", "over_5m", "later_session"]:
+		assert_true(Telemetry.SERVER_START_BLOCKED_RESOLVED.has(bucket))
 
 
 func test_blocked_start_folds_unknown_states_into_other() -> void:

@@ -68,10 +68,24 @@ Allowlist (mirrored in `plugin/addons/godot_ai/telemetry.gd` and
 - `self_update` — `started` is sent immediately when downloading begins.
   The outcome is `success`, `failed_clean` or `failed_mixed`.
 - `dev_server_toggle` — managed server start, restart or stop button activity.
-- `server_start_blocked` — the editor could not start or adopt a server. It
-  carries one field, `state`: `incompatible`, `crashed`, `no_command`,
-  `port_excluded`, `foreign_port`, `unsupported_config` or `other`. No port
-  number, path or message is sent. A blocked start usually has no server to
+- `server_start_blocked` — the editor could not start or adopt a server. Every
+  field is a fixed vocabulary or a flag; no port number, path or message is
+  sent.
+  - `state` — `incompatible`, `crashed`, `no_command`, `port_excluded`,
+    `foreign_port`, `unsupported_config` or `other`. `crashed` groups every
+    cause without its own state, so read it with `reason`.
+  - `reason` — the lifecycle's reason for the block, such as `endpoint_lost`,
+    `launch_failed` or `incompatible`, from the list in
+    `telemetry.gd::SERVER_START_BLOCKED_REASONS`; anything else is `other`.
+  - `after_update` — whether this was the first start after a plugin update.
+  - `auto_recovery` — whether the plugin was already recovering without a
+    click: replacing the server the update left behind, or re-probing a lost
+    connection.
+  - `resolved` — how long the block lasted before the editor connected:
+    `under_5s`, `under_30s`, `under_5m`, `over_5m`, or `later_session` when
+    the editor was restarted in between.
+
+  A blocked start usually has no server to
   report through, so the event is held in EditorSettings and sent the next
   time an editor connects; at most one is ever waiting, and it stays held
   until a connection accepts it. Nothing is held while telemetry is off, and
