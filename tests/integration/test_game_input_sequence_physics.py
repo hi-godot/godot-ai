@@ -6,6 +6,8 @@ with a synchronous waiter. This runs GameHelper in a real main loop instead: a
 rates, with `is_action_just_pressed` on the first held tick and
 `is_action_just_released` on the tick after the last. A default (process)
 sequence at the low rate is the control that shows the check discriminates.
+A sequence started from inside a `_physics_process` callback, as a request the
+debugger delivers mid-script would be, must not count that tick.
 """
 
 from __future__ import annotations
@@ -41,6 +43,9 @@ var first_held := -1
 var last_held := -1
 var just_pressed_tick := -1
 var just_released_tick := -1
+## Called from _physics_process on tick start_tick, before the action is read.
+var on_tick := Callable()
+var start_tick := -1
 
 
 func reset() -> void:
@@ -50,10 +55,14 @@ func reset() -> void:
 	last_held = -1
 	just_pressed_tick = -1
 	just_released_tick = -1
+	on_tick = Callable()
+	start_tick = -1
 
 
 func _physics_process(_delta: float) -> void:
 	tick += 1
+	if tick == start_tick and on_tick.is_valid():
+		on_tick.call()
 	if Input.is_action_pressed(action):
 		held += 1
 		if first_held < 0:
@@ -103,6 +112,7 @@ func _run_all() -> void:
 	var fast := await _run_case("physics", 240)
 	var slow := await _run_case("physics", 30)
 	var control := await _run_case("", 30)
+	var in_tick := await _run_case_from_physics_callback(240)
 
 	for r in [fast, slow]:
 		var label := "physics@%dfps" % r.fps
@@ -134,7 +144,18 @@ func _run_all() -> void:
 			% control.held,
 	)
 
-	for r in [fast, slow, control]:
+	## Started inside tick 5's _physics_process: step 0 waits for that tick to
+	## end, so the hold is ticks 6 through 65.
+	_check(in_tick.reply_kind == "response", "in-tick: reply %s" % in_tick.reply)
+	_check(in_tick.held == HOLD, "in-tick: held for %d ticks, want %d" % [in_tick.held, HOLD])
+	_check(in_tick.first_held == 6, "in-tick: first held tick %d, want 6" % in_tick.first_held)
+	_check(
+		in_tick.just_pressed_tick == 6 and in_tick.just_released_tick == in_tick.last_held + 1,
+		"in-tick: just_pressed %d, just_released %d, last held %d"
+			% [in_tick.just_pressed_tick, in_tick.just_released_tick, in_tick.last_held],
+	)
+
+	for r in [fast, slow, control, in_tick]:
 		print(("RUN timing=%s fps=%d held=%d first=%d last=%d"
 			+ " just_pressed=%d just_released=%d frames=%d ticks=%d")
 			% [r.timing, r.fps, r.held, r.first_held, r.last_held, r.just_pressed_tick,
@@ -145,6 +166,35 @@ func _run_all() -> void:
 	else:
 		print("INPUT_SEQUENCE_PHYSICS_FAIL: %d" % _failures.size())
 		quit(1)
+
+
+func _run_case_from_physics_callback(fps: int) -> Dictionary:
+	Engine.max_fps = fps
+	for i in 10:
+		await process_frame
+	_probe.reset()
+	_helper._last_game_command_reply = {}
+	var params := {
+		"steps": [
+			{"at_frame": 0, "action": ACTION, "pressed": true},
+			{"at_frame": HOLD, "action": ACTION, "pressed": false},
+		],
+		"settle_frames": 1,
+		"timing": "physics",
+	}
+	_probe.start_tick = 5
+	_probe.on_tick = func() -> void: _helper._run_input_sequence("req-in-tick", params)
+	var frames_before := Engine.get_process_frames()
+	var ticks_before := Engine.get_physics_frames()
+	var guard := 0
+	while _helper._last_game_command_reply.is_empty() and guard < 600:
+		await physics_frame
+		guard += 1
+	var frames := Engine.get_process_frames() - frames_before
+	var ticks := Engine.get_physics_frames() - ticks_before
+	for i in 3:
+		await physics_frame
+	return _case_result(fps, frames, ticks)
 
 
 func _run_case(timing: String, fps: int) -> Dictionary:
@@ -168,6 +218,10 @@ func _run_case(timing: String, fps: int) -> Dictionary:
 	var ticks := Engine.get_physics_frames() - ticks_before
 	for i in 3:
 		await physics_frame
+	return _case_result(fps, frames, ticks)
+
+
+func _case_result(fps: int, frames: int, ticks: int) -> Dictionary:
 	var reply: Dictionary = _helper._last_game_command_reply
 	var result: Dictionary = reply.get("result", {})
 	return {

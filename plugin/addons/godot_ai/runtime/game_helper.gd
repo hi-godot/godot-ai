@@ -1151,6 +1151,13 @@ func _run_input_sequence(request_id: String, params: Dictionary) -> void:
 		_reply_input_sequence_error(request_id, "No SceneTree available for input sequence")
 		return
 
+	## The debugger also delivers messages mid-script (EngineDebugger line_poll),
+	## so a request can arrive inside a physics tick. Step 0 applied there would
+	## be held for the rest of that tick as well. Start at the tick's end, the
+	## same between-ticks point every later step uses.
+	if timing == "physics" and not _frame_waiter.is_valid() and Engine.is_in_physics_frame():
+		await _await_current_physics_tick_end()
+
 	var applied: Array = []
 	var step_i := 0
 	for f in range(0, end_frame + 1):
@@ -1186,6 +1193,13 @@ func _run_input_sequence(request_id: String, params: Dictionary) -> void:
 ## just_pressed one tick late.
 func _await_physics_tick(tree: SceneTree) -> void:
 	await tree.physics_frame
+	await _await_current_physics_tick_end()
+
+
+## Called inside a physics tick: the deferred emit is flushed after the tick's
+## _physics_process pass (SceneTree::physics_process flushes the MessageQueue
+## after processing).
+func _await_current_physics_tick_end() -> void:
 	_physics_tick_finished.emit.call_deferred()
 	await _physics_tick_finished
 
