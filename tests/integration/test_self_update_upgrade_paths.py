@@ -806,6 +806,10 @@ func _process(_delta: float) -> void:
 \t\tget_tree().quit(41)
 \t\treturn
 \tif not _clicked:
+\t\t## Final v3 replaces add-on files in place, and Windows refuses to replace
+\t\t## one the editor's startup scan still has open. Click once the scan is done.
+\t\tif EditorInterface.get_resource_filesystem().is_scanning():
+\t\t\treturn
 \t\tvar old_plugin := DriverSupport.find_godot_ai_plugin()
 \t\tif old_plugin == null:
 \t\t\treturn
@@ -1112,6 +1116,10 @@ func _process(_delta: float) -> void:
 \t\tget_tree().quit(41)
 \t\treturn
 \tif not _clicked:
+\t\t## Final v3 replaces add-on files in place, and Windows refuses to replace
+\t\t## one the editor's startup scan still has open. Click once the scan is done.
+\t\tif EditorInterface.get_resource_filesystem().is_scanning():
+\t\t\treturn
 \t\tvar old_plugin := DriverSupport.find_godot_ai_plugin()
 \t\tif old_plugin == null:
 \t\t\treturn
