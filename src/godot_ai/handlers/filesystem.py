@@ -91,12 +91,14 @@ _reorganize_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.Weak
 
 @asynccontextmanager
 async def _reorganize_turn(runtime: DirectRuntime) -> AsyncIterator[None]:
-    key = runtime.active_session_id
-    if key is None:
-        # No editor is selected, so there is no queue to join. Waiting here
-        # would give one time to become active and receive this call.
+    session = runtime.get_active_session()
+    if session is None:
+        # No editor is selected, or the selected one is not connected, so
+        # there is no queue to join. Waiting here would delay the refusal
+        # and give an editor time to connect and receive this call.
         yield
         return
+    key = session.session_id
     lock = _reorganize_locks.get(key)
     if lock is None:
         lock = _reorganize_locks[key] = asyncio.Lock()

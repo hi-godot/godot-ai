@@ -4062,12 +4062,18 @@ class _SlowReorganizeClient(StubClient):
             self.running -= 1
 
 
+def _connected(*session_ids):
+    registry = SessionRegistry()
+    for session_id in session_ids:
+        registry.register(_make_session(session_id))
+    return registry
+
+
 async def test_parallel_filesystem_reorganize_calls_wait_their_turn():
     # The plugin refuses a second mutation with MUTATION_BUSY (#1439), so the
     # server sends one at a time per editor.
     client = _SlowReorganizeClient()
-    registry = SessionRegistry()
-    runtime = DirectRuntime(registry=registry, client=client, session_id="editor-a")
+    runtime = DirectRuntime(registry=_connected("editor-a"), client=client, session_id="editor-a")
     calls = [
         asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://a.txt")),
         asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://b.txt")),
@@ -4087,7 +4093,7 @@ async def test_parallel_filesystem_reorganize_calls_wait_their_turn():
 
 async def test_filesystem_reorganize_queue_is_per_editor():
     client = _SlowReorganizeClient()
-    registry = SessionRegistry()
+    registry = _connected("editor-a", "editor-b")
     first = DirectRuntime(registry=registry, client=client, session_id="editor-a")
     second = DirectRuntime(registry=registry, client=client, session_id="editor-b")
     calls = [
@@ -4105,7 +4111,7 @@ async def test_filesystem_reorganize_call_is_sent_when_its_turn_never_comes(monk
     # A bounded wait: the plugin then answers for the call, as it did before.
     monkeypatch.setattr(filesystem_handlers, "_REORGANIZE_QUEUE_SECONDS", 0.01)
     client = _SlowReorganizeClient()
-    runtime = DirectRuntime(registry=SessionRegistry(), client=client, session_id="editor-a")
+    runtime = DirectRuntime(registry=_connected("editor-a"), client=client, session_id="editor-a")
     calls = [
         asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://a.txt")),
         asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://b.txt")),
@@ -4135,9 +4141,29 @@ async def test_filesystem_reorganize_call_without_an_editor_does_not_wait():
     await asyncio.gather(*calls)
 
 
+async def test_filesystem_reorganize_call_for_a_disconnected_editor_does_not_wait():
+    # Naming an editor that is not connected must reach the disconnected
+    # answer at once, not wait behind a call the editor left unfinished.
+    client = _SlowReorganizeClient()
+    registry = _connected("editor-a")
+    runtime = DirectRuntime(registry=registry, client=client, session_id="editor-a")
+    held = asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://a.txt"))
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert client.running == 1
+    registry.unregister("editor-a")
+    late = DirectRuntime(registry=registry, client=client, session_id="editor-a")
+    call = asyncio.create_task(filesystem_handlers.filesystem_remove(late, path="res://b.txt"))
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert client.running == 2
+    client.release.set()
+    await asyncio.gather(held, call)
+
+
 async def test_cancelled_filesystem_reorganize_call_is_never_sent():
     client = _SlowReorganizeClient()
-    runtime = DirectRuntime(registry=SessionRegistry(), client=client, session_id="editor-a")
+    runtime = DirectRuntime(registry=_connected("editor-a"), client=client, session_id="editor-a")
     first = asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://a.txt"))
     waiting = asyncio.create_task(
         filesystem_handlers.filesystem_remove(runtime, path="res://b.txt")
