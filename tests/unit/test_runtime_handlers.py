@@ -4118,6 +4118,46 @@ async def test_filesystem_reorganize_call_is_sent_when_its_turn_never_comes(monk
     await filesystem_handlers.filesystem_remove(runtime, path="res://c.txt")
 
 
+async def test_filesystem_reorganize_call_without_an_editor_does_not_wait():
+    # A call that starts with no editor selected must not sit in a queue
+    # while one becomes active: it would then be sent there.
+    client = _SlowReorganizeClient()
+    runtime = DirectRuntime(registry=SessionRegistry(), client=client)
+    assert runtime.active_session_id is None
+    calls = [
+        asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://a.txt")),
+        asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://b.txt")),
+    ]
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert client.running == 2
+    client.release.set()
+    await asyncio.gather(*calls)
+
+
+async def test_cancelled_filesystem_reorganize_call_is_never_sent():
+    client = _SlowReorganizeClient()
+    runtime = DirectRuntime(registry=SessionRegistry(), client=client, session_id="editor-a")
+    first = asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://a.txt"))
+    waiting = asyncio.create_task(
+        filesystem_handlers.filesystem_remove(runtime, path="res://b.txt")
+    )
+    for _ in range(10):
+        await asyncio.sleep(0)
+    # Cancel as the turn is handed over: the first call finishes in the same
+    # loop step, so the grant and the cancellation race.
+    client.release.set()
+    waiting.cancel()
+    await first
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    sent = [c["params"]["path"] for c in client.calls if c["command"] == "remove_file"]
+    assert sent == ["res://a.txt"]
+    await asyncio.wait_for(
+        filesystem_handlers.filesystem_remove(runtime, path="res://c.txt"), timeout=1.0
+    )
+
+
 async def test_failed_filesystem_reorganize_call_frees_the_queue():
     client = StubClient()
     client.live_readiness = "importing"

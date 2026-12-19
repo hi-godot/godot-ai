@@ -91,17 +91,25 @@ _reorganize_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.Weak
 
 @asynccontextmanager
 async def _reorganize_turn(runtime: DirectRuntime) -> AsyncIterator[None]:
-    key = runtime.active_session_id or ""
+    key = runtime.active_session_id
+    if key is None:
+        # No editor is selected, so there is no queue to join. Waiting here
+        # would give one time to become active and receive this call.
+        yield
+        return
     lock = _reorganize_locks.get(key)
     if lock is None:
         lock = _reorganize_locks[key] = asyncio.Lock()
+    queued = False
     try:
-        await asyncio.wait_for(lock.acquire(), _REORGANIZE_QUEUE_SECONDS)
-    except TimeoutError:
-        queued = False
-    else:
-        queued = True
-    try:
+        try:
+            # Not `wait_for`: on Python 3.11 it can swallow a cancellation
+            # that arrives as the lock is granted, and the call would run.
+            async with asyncio.timeout(_REORGANIZE_QUEUE_SECONDS):
+                await lock.acquire()
+                queued = True
+        except TimeoutError:
+            pass
         yield
     finally:
         if queued:
