@@ -85,6 +85,10 @@ _REORGANIZE_TIMEOUT = 35.0
 # wait their turn here instead (#1439). The wait is bounded: a call that
 # cannot get its turn in time is sent anyway and the plugin answers for it.
 _REORGANIZE_QUEUE_SECONDS = 60.0
+# Waiting calls hold HTTP request slots that every editor shares, so only a
+# few may wait per editor. A call past the limit is sent at once.
+_REORGANIZE_QUEUE_LIMIT = 8
+_reorganize_waiting: dict[str, int] = {}
 # One lock per editor session, alive only while a call holds or awaits it.
 _reorganize_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
@@ -102,8 +106,12 @@ async def _reorganize_turn(runtime: DirectRuntime) -> AsyncIterator[None]:
     lock = _reorganize_locks.get(key)
     if lock is None:
         lock = _reorganize_locks[key] = asyncio.Lock()
+    if lock.locked() and _reorganize_waiting.get(key, 0) >= _REORGANIZE_QUEUE_LIMIT:
+        yield
+        return
     queued = False
     try:
+        _reorganize_waiting[key] = _reorganize_waiting.get(key, 0) + 1
         try:
             # Not `wait_for`: on Python 3.11 it can swallow a cancellation
             # that arrives as the lock is granted, and the call would run.
@@ -112,6 +120,12 @@ async def _reorganize_turn(runtime: DirectRuntime) -> AsyncIterator[None]:
                 queued = True
         except TimeoutError:
             pass
+        finally:
+            waiting = _reorganize_waiting[key] - 1
+            if waiting:
+                _reorganize_waiting[key] = waiting
+            else:
+                del _reorganize_waiting[key]
         yield
     finally:
         if queued:

@@ -4161,6 +4161,25 @@ async def test_filesystem_reorganize_call_for_a_disconnected_editor_does_not_wai
     await asyncio.gather(held, call)
 
 
+async def test_filesystem_reorganize_queue_holds_a_limited_number_of_calls(monkeypatch):
+    # Waiting calls occupy HTTP slots shared by every editor, so a burst
+    # past the limit is sent at once and the plugin answers for it.
+    monkeypatch.setattr(filesystem_handlers, "_REORGANIZE_QUEUE_LIMIT", 2)
+    client = _SlowReorganizeClient()
+    runtime = DirectRuntime(registry=_connected("editor-a"), client=client, session_id="editor-a")
+    calls = [
+        asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path=f"res://{n}.txt"))
+        for n in range(5)
+    ]
+    for _ in range(10):
+        await asyncio.sleep(0)
+    # One holds the turn, two wait, two were sent without waiting.
+    assert client.running == 3
+    client.release.set()
+    await asyncio.gather(*calls)
+    assert filesystem_handlers._reorganize_waiting == {}
+
+
 async def test_cancelled_filesystem_reorganize_call_is_never_sent():
     client = _SlowReorganizeClient()
     runtime = DirectRuntime(registry=_connected("editor-a"), client=client, session_id="editor-a")
