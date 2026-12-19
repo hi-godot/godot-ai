@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import weakref
-from typing import Any
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from godot_ai.handlers._readiness import require_writable_async
 from godot_ai.runtime.direct import DirectRuntime
@@ -88,7 +89,8 @@ _REORGANIZE_QUEUE_SECONDS = 60.0
 _reorganize_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
-async def _reorganize(runtime: DirectRuntime, command: str, params: dict[str, Any]) -> dict:
+@asynccontextmanager
+async def _reorganize_turn(runtime: DirectRuntime) -> AsyncIterator[None]:
     key = runtime.active_session_id or ""
     lock = _reorganize_locks.get(key)
     if lock is None:
@@ -100,12 +102,14 @@ async def _reorganize(runtime: DirectRuntime, command: str, params: dict[str, An
     else:
         queued = True
     try:
-        # After the wait: the call ahead may have started an import.
-        await require_writable_async(runtime)
-        return await runtime.send_command(command, params, timeout=_REORGANIZE_TIMEOUT)
+        yield
     finally:
         if queued:
             lock.release()
+
+
+# Each handler checks readiness inside its turn: the call ahead may have
+# started an import.
 
 
 async def filesystem_move(runtime: DirectRuntime, path: str, new_path: str) -> dict:
@@ -114,12 +118,24 @@ async def filesystem_move(runtime: DirectRuntime, path: str, new_path: str) -> d
     Sidecars and proven UID references are preserved. Literal path owners,
     project-setting references, links and incomplete discovery are refused.
     """
-    return await _reorganize(runtime, "move_file", {"path": path, "new_path": new_path})
+    async with _reorganize_turn(runtime):
+        await require_writable_async(runtime)
+        return await runtime.send_command(
+            "move_file",
+            {"path": path, "new_path": new_path},
+            timeout=_REORGANIZE_TIMEOUT,
+        )
 
 
 async def filesystem_rename(runtime: DirectRuntime, path: str, new_name: str) -> dict:
     """Rename a file or directory in place (``new_name`` is a bare name)."""
-    return await _reorganize(runtime, "rename_file", {"path": path, "new_name": new_name})
+    async with _reorganize_turn(runtime):
+        await require_writable_async(runtime)
+        return await runtime.send_command(
+            "rename_file",
+            {"path": path, "new_name": new_name},
+            timeout=_REORGANIZE_TIMEOUT,
+        )
 
 
 async def filesystem_remove(
@@ -134,9 +150,13 @@ async def filesystem_remove(
     removal is recoverable; ``permanent=True`` deletes files only. Permanent
     directory removal is refused.
     """
-    return await _reorganize(
-        runtime, "remove_file", {"path": path, "force": force, "permanent": permanent}
-    )
+    async with _reorganize_turn(runtime):
+        await require_writable_async(runtime)
+        return await runtime.send_command(
+            "remove_file",
+            {"path": path, "force": force, "permanent": permanent},
+            timeout=_REORGANIZE_TIMEOUT,
+        )
 
 
 async def filesystem_search(
