@@ -4041,6 +4041,98 @@ async def test_filesystem_remove_handler_passes_force_and_permanent():
     }
 
 
+class _SlowReorganizeClient(StubClient):
+    """Holds each move/rename/remove open and records how many overlap."""
+
+    def __init__(self):
+        super().__init__()
+        self.running = 0
+        self.most_at_once = 0
+        self.release = asyncio.Event()
+
+    async def send(self, command, params=None, session_id=None, timeout=5.0, hint_policy=None):
+        if command not in ("move_file", "rename_file", "remove_file"):
+            return await super().send(command, params, session_id, timeout, hint_policy)
+        self.running += 1
+        self.most_at_once = max(self.most_at_once, self.running)
+        try:
+            await self.release.wait()
+            return await super().send(command, params, session_id, timeout, hint_policy)
+        finally:
+            self.running -= 1
+
+
+async def test_parallel_filesystem_reorganize_calls_wait_their_turn():
+    # The plugin refuses a second mutation with MUTATION_BUSY (#1439), so the
+    # server sends one at a time per editor.
+    client = _SlowReorganizeClient()
+    registry = SessionRegistry()
+    runtime = DirectRuntime(registry=registry, client=client, session_id="editor-a")
+    calls = [
+        asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://a.txt")),
+        asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://b.txt")),
+        asyncio.create_task(
+            filesystem_handlers.filesystem_rename(runtime, path="res://c.gd", new_name="d.gd")
+        ),
+    ]
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert client.running == 1
+    client.release.set()
+    await asyncio.gather(*calls)
+    assert client.most_at_once == 1
+    sent = [c["command"] for c in client.calls if c["command"].endswith("_file")]
+    assert sent == ["remove_file", "remove_file", "rename_file"]
+
+
+async def test_filesystem_reorganize_queue_is_per_editor():
+    client = _SlowReorganizeClient()
+    registry = SessionRegistry()
+    first = DirectRuntime(registry=registry, client=client, session_id="editor-a")
+    second = DirectRuntime(registry=registry, client=client, session_id="editor-b")
+    calls = [
+        asyncio.create_task(filesystem_handlers.filesystem_remove(first, path="res://a.txt")),
+        asyncio.create_task(filesystem_handlers.filesystem_remove(second, path="res://a.txt")),
+    ]
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert client.running == 2
+    client.release.set()
+    await asyncio.gather(*calls)
+
+
+async def test_filesystem_reorganize_call_is_sent_when_its_turn_never_comes(monkeypatch):
+    # A bounded wait: the plugin then answers for the call, as it did before.
+    monkeypatch.setattr(filesystem_handlers, "_REORGANIZE_QUEUE_SECONDS", 0.01)
+    client = _SlowReorganizeClient()
+    runtime = DirectRuntime(registry=SessionRegistry(), client=client, session_id="editor-a")
+    calls = [
+        asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://a.txt")),
+        asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://b.txt")),
+    ]
+    await asyncio.sleep(0.05)
+    assert client.running == 2
+    client.release.set()
+    await asyncio.gather(*calls)
+    # The late call did not hold the turn, so the queue is free again.
+    await filesystem_handlers.filesystem_remove(runtime, path="res://c.txt")
+
+
+async def test_failed_filesystem_reorganize_call_frees_the_queue():
+    client = StubClient()
+    client.live_readiness = "importing"
+    registry = SessionRegistry()
+    registry.register(_make_session("editor-a", readiness="importing"))
+    runtime = DirectRuntime(registry=registry, client=client, session_id="editor-a")
+    with pytest.raises(GodotCommandError):
+        await filesystem_handlers.filesystem_remove(runtime, path="res://a.txt")
+    client.live_readiness = "ready"
+    await asyncio.wait_for(
+        filesystem_handlers.filesystem_remove(runtime, path="res://a.txt"), timeout=1.0
+    )
+    assert client.calls[-1]["command"] == "remove_file"
+
+
 async def test_filesystem_reorganize_ops_are_gated_while_importing():
     # move/rename/remove mutate the project on disk and must respect the
     # same readiness gate as write_text/reimport (unlike scan).

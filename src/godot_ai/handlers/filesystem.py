@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import weakref
+from typing import Any
+
 from godot_ai.handlers._readiness import require_writable_async
 from godot_ai.runtime.direct import DirectRuntime
 from godot_ai.tools._pagination import paginate
@@ -75,6 +79,34 @@ async def filesystem_scan(runtime: DirectRuntime) -> dict:
 # Deferred discovery has a 25-second budget; leave response headroom.
 _REORGANIZE_TIMEOUT = 35.0
 
+# The plugin runs one move, rename or remove at a time and refuses a second
+# with MUTATION_BUSY. Agents send several removals at once, so those calls
+# wait their turn here instead (#1439). The wait is bounded: a call that
+# cannot get its turn in time is sent anyway and the plugin answers for it.
+_REORGANIZE_QUEUE_SECONDS = 60.0
+# One lock per editor session, alive only while a call holds or awaits it.
+_reorganize_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+async def _reorganize(runtime: DirectRuntime, command: str, params: dict[str, Any]) -> dict:
+    key = runtime.active_session_id or ""
+    lock = _reorganize_locks.get(key)
+    if lock is None:
+        lock = _reorganize_locks[key] = asyncio.Lock()
+    try:
+        await asyncio.wait_for(lock.acquire(), _REORGANIZE_QUEUE_SECONDS)
+    except TimeoutError:
+        queued = False
+    else:
+        queued = True
+    try:
+        # After the wait: the call ahead may have started an import.
+        await require_writable_async(runtime)
+        return await runtime.send_command(command, params, timeout=_REORGANIZE_TIMEOUT)
+    finally:
+        if queued:
+            lock.release()
+
 
 async def filesystem_move(runtime: DirectRuntime, path: str, new_path: str) -> dict:
     """Move a resource group without unsupported dependency rewrites.
@@ -82,22 +114,12 @@ async def filesystem_move(runtime: DirectRuntime, path: str, new_path: str) -> d
     Sidecars and proven UID references are preserved. Literal path owners,
     project-setting references, links and incomplete discovery are refused.
     """
-    await require_writable_async(runtime)
-    return await runtime.send_command(
-        "move_file",
-        {"path": path, "new_path": new_path},
-        timeout=_REORGANIZE_TIMEOUT,
-    )
+    return await _reorganize(runtime, "move_file", {"path": path, "new_path": new_path})
 
 
 async def filesystem_rename(runtime: DirectRuntime, path: str, new_name: str) -> dict:
     """Rename a file or directory in place (``new_name`` is a bare name)."""
-    await require_writable_async(runtime)
-    return await runtime.send_command(
-        "rename_file",
-        {"path": path, "new_name": new_name},
-        timeout=_REORGANIZE_TIMEOUT,
-    )
+    return await _reorganize(runtime, "rename_file", {"path": path, "new_name": new_name})
 
 
 async def filesystem_remove(
@@ -112,11 +134,8 @@ async def filesystem_remove(
     removal is recoverable; ``permanent=True`` deletes files only. Permanent
     directory removal is refused.
     """
-    await require_writable_async(runtime)
-    return await runtime.send_command(
-        "remove_file",
-        {"path": path, "force": force, "permanent": permanent},
-        timeout=_REORGANIZE_TIMEOUT,
+    return await _reorganize(
+        runtime, "remove_file", {"path": path, "force": force, "permanent": permanent}
     )
 
 
