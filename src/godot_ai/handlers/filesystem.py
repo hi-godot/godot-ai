@@ -7,8 +7,9 @@ import weakref
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from godot_ai.godot_client.client import GodotCommandError
 from godot_ai.handlers._readiness import require_writable_async
-from godot_ai.protocol.errors import EditorTransportError, EditorTransportSubCode
+from godot_ai.protocol.errors import ErrorCode
 from godot_ai.runtime.direct import DirectRuntime
 from godot_ai.tools._pagination import paginate
 
@@ -138,9 +139,22 @@ async def _reorganize_turn(runtime: DirectRuntime) -> AsyncIterator[None]:
             # The editor dropped while this call waited. A call in flight
             # fails on disconnect; a waiting one must not outlive it and
             # run on a later connection.
-            raise EditorTransportError(
-                EditorTransportSubCode.EDITOR_DISCONNECTED,
-                f"Session {key} disconnected while the request was waiting its turn",
+            raise GodotCommandError(
+                code=ErrorCode.PLUGIN_DISCONNECTED,
+                message=(
+                    f"Session '{key}' disconnected while this call waited its turn; "
+                    "the call was not sent."
+                ),
+                data={
+                    "connected": False,
+                    "retryable": True,
+                    "reason": "disconnected_while_queued",
+                    "session_id": key,
+                    "hint": (
+                        "Nothing was changed. Run session_manage(op='list') to see "
+                        "live sessions, then send the call again."
+                    ),
+                },
             )
         yield
     finally:

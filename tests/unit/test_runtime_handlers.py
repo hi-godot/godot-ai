@@ -42,7 +42,7 @@ from godot_ai.handlers import testing as testing_handlers
 from godot_ai.handlers import texture as texture_handlers
 from godot_ai.handlers import theme as theme_handlers
 from godot_ai.handlers import ui as ui_handlers
-from godot_ai.protocol.errors import EditorTransportError, EditorTransportSubCode
+from godot_ai.protocol.errors import ErrorCode
 from godot_ai.runtime.direct import DirectRuntime
 from godot_ai.sessions.registry import Session, SessionRegistry
 
@@ -4256,9 +4256,11 @@ async def test_waiting_filesystem_reorganize_call_fails_when_its_editor_reconnec
     registry.register(_make_session("editor-a", connected_at=connected_at))
     client.release.set()
     await held
-    with pytest.raises(EditorTransportError) as excinfo:
+    with pytest.raises(GodotCommandError) as excinfo:
         await waiting
-    assert excinfo.value.sub_code == EditorTransportSubCode.EDITOR_DISCONNECTED
+    assert excinfo.value.code == ErrorCode.PLUGIN_DISCONNECTED
+    assert excinfo.value.data["retryable"] is True
+    assert excinfo.value.data["reason"] == "disconnected_while_queued"
     removed = [c["params"]["path"] for c in client.calls if c["command"] == "remove_file"]
     assert removed == ["res://a.txt"]
     # The queue is free for the new connection.
