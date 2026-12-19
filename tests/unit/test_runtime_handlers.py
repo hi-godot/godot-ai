@@ -41,6 +41,7 @@ from godot_ai.handlers import testing as testing_handlers
 from godot_ai.handlers import texture as texture_handlers
 from godot_ai.handlers import theme as theme_handlers
 from godot_ai.handlers import ui as ui_handlers
+from godot_ai.protocol.errors import EditorTransportError, EditorTransportSubCode
 from godot_ai.runtime.direct import DirectRuntime
 from godot_ai.sessions.registry import Session, SessionRegistry
 
@@ -4062,6 +4063,15 @@ class _SlowReorganizeClient(StubClient):
             self.running -= 1
 
 
+@pytest.fixture(autouse=True)
+def _fresh_reorganize_queues():
+    # A lock belongs to the event loop that first waited on it, and a
+    # traceback can keep one alive into the next test's loop.
+    filesystem_handlers._reorganize_locks.clear()
+    filesystem_handlers._reorganize_waiting.clear()
+    yield
+
+
 def _connected(*session_ids):
     registry = SessionRegistry()
     for session_id in session_ids:
@@ -4178,6 +4188,79 @@ async def test_filesystem_reorganize_queue_holds_a_limited_number_of_calls(monke
     client.release.set()
     await asyncio.gather(*calls)
     assert filesystem_handlers._reorganize_waiting == {}
+
+
+async def test_filesystem_reorganize_queue_limit_holds_while_a_turn_is_handed_over(monkeypatch):
+    # The lock reads free between a release and the next waiter resuming.
+    monkeypatch.setattr(filesystem_handlers, "_REORGANIZE_QUEUE_LIMIT", 2)
+    client = _SlowReorganizeClient()
+    runtime = DirectRuntime(registry=_connected("editor-a"), client=client, session_id="editor-a")
+
+    def remove(name):
+        return asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path=name))
+
+    lock = filesystem_handlers._reorganize_locks["editor-a"] = asyncio.Lock()
+    await lock.acquire()
+    calls = [remove(f"res://{n}.txt") for n in range(2)]
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert filesystem_handlers._reorganize_waiting == {"editor-a": 2}
+    # These start in the handoff window: after the release, before a waiter resumes.
+    calls += [remove(f"res://late{n}.txt") for n in range(3)]
+    lock.release()
+    assert not lock.locked()
+    for _ in range(10):
+        await asyncio.sleep(0)
+    # The three late calls were sent at once; one waiter got the turn.
+    assert client.running == 4
+    client.release.set()
+    await asyncio.gather(*calls)
+
+
+async def test_filesystem_reorganize_queue_has_a_limit_across_editors(monkeypatch):
+    monkeypatch.setattr(filesystem_handlers, "_REORGANIZE_QUEUE_TOTAL", 1)
+    client = _SlowReorganizeClient()
+    registry = _connected("editor-a", "editor-b")
+    first = DirectRuntime(registry=registry, client=client, session_id="editor-a")
+    second = DirectRuntime(registry=registry, client=client, session_id="editor-b")
+    calls = [
+        asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path=f"res://{n}.txt"))
+        for runtime in (first, second)
+        for n in range(2)
+    ]
+    for _ in range(10):
+        await asyncio.sleep(0)
+    # Each editor runs one; one call waits; the other was sent at once.
+    assert client.running == 3
+    client.release.set()
+    await asyncio.gather(*calls)
+
+
+async def test_waiting_filesystem_reorganize_call_fails_when_its_editor_reconnects():
+    # A call in flight fails on disconnect. One still waiting must too,
+    # even when the editor is back under the same id by its turn.
+    client = _SlowReorganizeClient()
+    registry = _connected("editor-a")
+    runtime = DirectRuntime(registry=registry, client=client, session_id="editor-a")
+    held = asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://a.txt"))
+    waiting = asyncio.create_task(
+        filesystem_handlers.filesystem_remove(runtime, path="res://b.txt")
+    )
+    for _ in range(10):
+        await asyncio.sleep(0)
+    registry.unregister("editor-a")
+    registry.register(_make_session("editor-a"))
+    client.release.set()
+    await held
+    with pytest.raises(EditorTransportError) as excinfo:
+        await waiting
+    assert excinfo.value.sub_code == EditorTransportSubCode.EDITOR_DISCONNECTED
+    removed = [c["params"]["path"] for c in client.calls if c["command"] == "remove_file"]
+    assert removed == ["res://a.txt"]
+    # The queue is free for the new connection.
+    await filesystem_handlers.filesystem_remove(
+        DirectRuntime(registry=registry, client=client, session_id="editor-a"), path="res://c.txt"
+    )
 
 
 async def test_cancelled_filesystem_reorganize_call_is_never_sent():

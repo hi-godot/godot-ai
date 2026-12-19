@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from godot_ai.handlers._readiness import require_writable_async
+from godot_ai.protocol.errors import EditorTransportError, EditorTransportSubCode
 from godot_ai.runtime.direct import DirectRuntime
 from godot_ai.tools._pagination import paginate
 
@@ -86,8 +87,9 @@ _REORGANIZE_TIMEOUT = 35.0
 # cannot get its turn in time is sent anyway and the plugin answers for it.
 _REORGANIZE_QUEUE_SECONDS = 60.0
 # Waiting calls hold HTTP request slots that every editor shares, so only a
-# few may wait per editor. A call past the limit is sent at once.
+# few may wait, per editor and in all. A call past a limit is sent at once.
 _REORGANIZE_QUEUE_LIMIT = 8
+_REORGANIZE_QUEUE_TOTAL = 24
 _reorganize_waiting: dict[str, int] = {}
 # One lock per editor session, alive only while a call holds or awaits it.
 _reorganize_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
@@ -106,7 +108,12 @@ async def _reorganize_turn(runtime: DirectRuntime) -> AsyncIterator[None]:
     lock = _reorganize_locks.get(key)
     if lock is None:
         lock = _reorganize_locks[key] = asyncio.Lock()
-    if lock.locked() and _reorganize_waiting.get(key, 0) >= _REORGANIZE_QUEUE_LIMIT:
+    # Counted, not `lock.locked()`: the lock reads free while a turn is
+    # being handed to a waiter, and new calls would still queue behind it.
+    if (
+        _reorganize_waiting.get(key, 0) >= _REORGANIZE_QUEUE_LIMIT
+        or sum(_reorganize_waiting.values()) >= _REORGANIZE_QUEUE_TOTAL
+    ):
         yield
         return
     queued = False
@@ -126,6 +133,15 @@ async def _reorganize_turn(runtime: DirectRuntime) -> AsyncIterator[None]:
                 _reorganize_waiting[key] = waiting
             else:
                 del _reorganize_waiting[key]
+        current = runtime.get_session(key)
+        if current is None or current.connected_at != session.connected_at:
+            # The editor dropped while this call waited. A call in flight
+            # fails on disconnect; a waiting one must not outlive it and
+            # run on a later connection.
+            raise EditorTransportError(
+                EditorTransportSubCode.EDITOR_DISCONNECTED,
+                f"Session {key} disconnected while the request was waiting its turn",
+            )
         yield
     finally:
         if queued:
