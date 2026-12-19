@@ -663,6 +663,55 @@ func test_plan_input_sequence_accepts_float_frames_from_json() -> void:
 	assert_eq(plan.end_frame, 3)
 
 
+# ----- input_sequence: timing basis (#1363) -----
+
+func test_plan_input_sequence_timing_defaults_to_process() -> void:
+	var plan: Dictionary = _helper.call(
+		"_plan_input_sequence", {"steps": [{"at_frame": 0, "action": "a"}]})
+	assert_eq(plan.timing, "process", "an omitted timing keeps today's process frames")
+
+
+func test_plan_input_sequence_accepts_physics_timing() -> void:
+	var plan: Dictionary = _helper.call("_plan_input_sequence", {
+		"steps": [{"at_frame": 60, "action": "a"}],
+		"settle_frames": 5,
+		"timing": "physics",
+	})
+	assert_false(plan.has("error"), "physics timing is valid")
+	assert_eq(plan.timing, "physics")
+	assert_eq(plan.end_frame, 65, "settle_frames counts in the same unit as at_frame")
+
+
+func test_plan_input_sequence_rejects_unknown_timing() -> void:
+	for bad in ["ms", "", "Physics", 1, true, null]:
+		var plan: Dictionary = _helper.call("_plan_input_sequence",
+			{"steps": [{"at_frame": 0, "action": "a"}], "timing": bad})
+		assert_true(plan.has("error"), "timing %s must be rejected" % str(bad))
+		assert_contains(str(plan.get("error", "")), "timing")
+
+
+func test_plan_input_sequence_physics_keeps_frame_cap() -> void:
+	var cap: int = GameHelper.MAX_SEQUENCE_FRAMES
+	var at_cap: Dictionary = _helper.call("_plan_input_sequence",
+		{"steps": [{"at_frame": cap, "action": "a"}], "timing": "physics"})
+	assert_false(at_cap.has("error"), "a span equal to the cap is allowed")
+	var over: Dictionary = _helper.call("_plan_input_sequence", {
+		"steps": [{"at_frame": cap, "action": "a"}],
+		"settle_frames": 1,
+		"timing": "physics",
+	})
+	assert_true(over.has("error"), "the frame cap applies to physics ticks too")
+
+
+func test_plan_input_sequence_physics_keeps_step_cap() -> void:
+	var steps: Array = []
+	for i in GameHelper.MAX_SEQUENCE_STEPS + 1:
+		steps.append({"at_frame": 0, "action": "a"})
+	var plan: Dictionary = _helper.call(
+		"_plan_input_sequence", {"steps": steps, "timing": "physics"})
+	assert_true(plan.has("error"), "the step cap applies to physics timing too")
+
+
 # ----- input_sequence: async frame-stepping (#814) -----
 
 const _SEQ_ACTION := "mcp_test_seq_action"
@@ -722,7 +771,36 @@ func test_run_input_sequence_applies_steps_across_frames() -> void:
 	assert_false(Input.is_action_pressed(_SEQ_ACTION),
 		"the release step must have run, leaving the action up")
 	assert_eq(result.actions_pressed_at_end, [], "nothing left held")
+	assert_eq(result.timing, "process", "a sequence without timing reports process frames")
 	# cleanup is fail-safe in setup(), so no per-test _clear_seq_action() here
+
+
+func test_run_input_sequence_physics_counts_ticks_and_reports_basis() -> void:
+	## The waiter replaces the physics wait as it does the process wait, so
+	## this covers scheduling and the reply; the real tick count at two render
+	## rates is checked in tests/integration/test_game_input_sequence_physics.py.
+	_register_seq_action()
+	var helper: GameHelper = _helper
+	var waits := [0]
+	helper._frame_waiter = func() -> void: waits[0] += 1
+	await helper._run_input_sequence("req-seq-phys", {
+		"steps": [
+			{"at_frame": 0, "action": _SEQ_ACTION, "pressed": true},
+			{"at_frame": 60, "action": _SEQ_ACTION, "pressed": false},
+		],
+		"settle_frames": 1,
+		"timing": "physics",
+	})
+	helper._frame_waiter = Callable()
+	var reply: Dictionary = helper._last_game_command_reply
+	assert_eq(reply.kind, "response")
+	var result: Dictionary = reply.result
+	assert_eq(result.timing, "physics", "the reply names the timing basis")
+	assert_eq(result.frames_elapsed, 61, "60 (release) + 1 settle, in physics ticks")
+	assert_eq(waits[0], 61, "one wait per tick between step 0 and the end")
+	assert_eq(result.applied[0].at_frame, 0, "first step applies before any wait")
+	assert_eq(result.applied[1].at_frame, 60, "last step applies on its scheduled tick")
+	assert_false(Input.is_action_pressed(_SEQ_ACTION))
 
 
 func test_run_input_sequence_reports_actions_left_pressed() -> void:

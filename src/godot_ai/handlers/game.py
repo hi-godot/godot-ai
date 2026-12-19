@@ -13,10 +13,10 @@ GAME_COMMAND_TIMEOUT_SEC = 15.0
 # client must outlive both so their structured result wins over transport timeout.
 GAME_DEBUG_TIMEOUT_SEC = 8.0
 
-## input_sequence drives the game forward one frame per step, so its reply
-## legitimately takes seconds — it gets a wider client timeout than the
-## one-shot ops, matched by the plugin's INPUT_SEQUENCE_TIMEOUT_SEC and the
-## dispatcher's per-request deferred budget.
+## input_sequence drives the game forward one frame (or physics tick) per
+## step, so its reply legitimately takes seconds — it gets a wider client
+## timeout than the one-shot ops, matched by the plugin's
+## INPUT_SEQUENCE_TIMEOUT_SEC and the dispatcher's per-request deferred budget.
 INPUT_SEQUENCE_TIMEOUT_SEC = 30.0
 
 ## Bounds on a single input_sequence, mirrored by the plugin
@@ -24,6 +24,10 @@ INPUT_SEQUENCE_TIMEOUT_SEC = 30.0
 ## a runaway `at_frame` from holding the deferred response open indefinitely.
 MAX_SEQUENCE_STEPS = 256
 MAX_SEQUENCE_FRAMES = 600
+## Frame units for at_frame and settle_frames (#1363), mirrored by the plugin
+## (GameHelper.SEQUENCE_TIMINGS). "process" counts rendered frames, "physics"
+## counts physics ticks.
+SEQUENCE_TIMINGS = ("process", "physics")
 
 ## Bounds on a single type_text payload, mirrored by the plugin
 ## (GameHelper.MAX_TYPE_TEXT_LENGTH) so one call cannot stall the main thread.
@@ -287,13 +291,13 @@ def _invalid_params(message: str) -> GodotCommandError:
 
 
 def _validate_input_sequence(
-    steps: list[dict[str, Any]], settle_frames: int
+    steps: list[dict[str, Any]], settle_frames: int, timing: str = "process"
 ) -> list[dict[str, Any]]:
     """Reject the cases the plugin can't safely absorb, up front and clearly.
 
-    Frames only for v1 (deterministic, reproducible). Steps must be ordered by
-    ``at_frame`` and stay within the frame/step caps so a large ``at_frame``
-    can't hold the deferred reply open indefinitely. Returns the normalized
+    Frames only, counted in the ``timing`` unit (deterministic, reproducible).
+    Steps must be ordered by ``at_frame`` and stay within the frame/step caps
+    so a large ``at_frame`` can't hold the deferred reply open indefinitely. Returns the normalized
     step list to forward to the game.
     """
     if not isinstance(steps, list) or not steps:
@@ -302,6 +306,8 @@ def _validate_input_sequence(
         raise _invalid_params(f"steps exceeds the {MAX_SEQUENCE_STEPS}-step cap (got {len(steps)})")
     if not isinstance(settle_frames, int) or isinstance(settle_frames, bool) or settle_frames < 0:
         raise _invalid_params("settle_frames must be an integer >= 0")
+    if not isinstance(timing, str) or timing not in SEQUENCE_TIMINGS:
+        raise _invalid_params("timing must be 'process' or 'physics'")
 
     normalized: list[dict[str, Any]] = []
     prev_frame = -1
@@ -353,20 +359,36 @@ async def game_input_sequence(
     runtime: DirectRuntime,
     steps: list[dict[str, Any]],
     settle_frames: int = 0,
+    timing: str = "process",
 ) -> dict:
     """Apply a frame-timed action timeline in the running game in one call.
 
     Each step is ``{at_frame, action, pressed=True, strength=1.0}``; the game
     applies each step's action on its scheduled frame, awaits ``settle_frames``
-    more, then replies once. See ``game_input_action`` for the per-step
-    semantics — this is the frame-accurate, multi-step form.
+    more, then replies once. ``timing`` sets the frame unit for both:
+    ``"process"`` (rendered frames, the default) or ``"physics"`` (physics
+    ticks). See ``game_input_action`` for the per-step semantics — this is the
+    frame-accurate, multi-step form.
     """
-    normalized = _validate_input_sequence(steps, settle_frames)
-    return await runtime.send_command(
+    normalized = _validate_input_sequence(steps, settle_frames, timing)
+    params: dict[str, Any] = {"steps": normalized, "settle_frames": settle_frames}
+    ## Only a non-default timing goes on the wire, so a default sequence sends
+    ## exactly what it did before the option existed.
+    if timing != "process":
+        params["timing"] = timing
+    result = await runtime.send_command(
         "game_command",
-        {
-            "op": "input_sequence",
-            "params": {"steps": normalized, "settle_frames": settle_frames},
-        },
+        {"op": "input_sequence", "params": params},
         timeout=INPUT_SEQUENCE_TIMEOUT_SEC,
     )
+    ## A plugin older than the option ignores the key and counts process
+    ## frames. Say so rather than return a result in the wrong unit.
+    if timing != "process" and isinstance(result, dict) and result.get("timing") != timing:
+        raise GodotCommandError(
+            code=ErrorCode.INVALID_PARAMS,
+            message=(
+                f"The running game's Godot AI plugin does not support timing={timing!r}; "
+                "it ran the sequence in process frames. Update the plugin and restart the game."
+            ),
+        )
+    return result

@@ -83,7 +83,7 @@ const VALID_LOG_SOURCES := ["plugin", "game", "editor", "all"]
 
 ## Deferred budget for the `input_sequence` game op. Unlike the one-shot game
 ## ops (covered by game_command's 15s entry), it drives the game forward one
-## frame per step, so the reply legitimately takes seconds. The game side caps
+## frame or physics tick per step, so the reply legitimately takes seconds. The game side caps
 ## the sequence length (GameHelper.MAX_SEQUENCE_FRAMES) well inside this; the
 ## budget is the backstop for a frozen game loop, mirroring take_screenshot.
 const INPUT_SEQUENCE_TIMEOUT_SEC := 30.0
