@@ -221,6 +221,15 @@ class SessionRegistry:
         entry = self._active_entry(session_id)
         return entry.session if entry is not None else None
 
+    def connection_token(self, session_id: str) -> object | None:
+        """Return an opaque identity for one live connection.
+
+        A reconnect under the same session ID yields a different token, so
+        callers can tell "still this connection" from "this ID again".
+        """
+
+        return self._active_entry(session_id)
+
     def get_active(self) -> Session | None:
         return self.get(self._active_session_id) if self._active_session_id else None
 
