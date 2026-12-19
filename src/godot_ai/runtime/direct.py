@@ -96,6 +96,11 @@ class DirectRuntime:
 
         return self._registry.get(session_id)
 
+    def connection_token(self, session_id: str) -> object | None:
+        """Opaque identity of one live editor connection, or None."""
+
+        return self._registry.connection_token(session_id)
+
     def record_session_readiness(self, session_id: str, value: object) -> bool:
         """Apply an authoritative readiness observation by intent."""
 

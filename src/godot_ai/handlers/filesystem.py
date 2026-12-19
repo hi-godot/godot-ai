@@ -105,6 +105,7 @@ async def _reorganize_turn(runtime: DirectRuntime) -> AsyncIterator[None]:
         yield
         return
     key = session.session_id
+    connection = runtime.connection_token(key)
     lock = _reorganize_locks.get(key)
     if lock is None:
         lock = _reorganize_locks[key] = asyncio.Lock()
@@ -133,8 +134,7 @@ async def _reorganize_turn(runtime: DirectRuntime) -> AsyncIterator[None]:
                 _reorganize_waiting[key] = waiting
             else:
                 del _reorganize_waiting[key]
-        current = runtime.get_session(key)
-        if current is None or current.connected_at != session.connected_at:
+        if runtime.connection_token(key) is not connection:
             # The editor dropped while this call waited. A call in flight
             # fails on disconnect; a waiting one must not outlive it and
             # run on a later connection.

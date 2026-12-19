@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -4240,7 +4241,10 @@ async def test_waiting_filesystem_reorganize_call_fails_when_its_editor_reconnec
     # A call in flight fails on disconnect. One still waiting must too,
     # even when the editor is back under the same id by its turn.
     client = _SlowReorganizeClient()
-    registry = _connected("editor-a")
+    # Same connect time on both connections: a coarse clock can do that.
+    connected_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    registry = SessionRegistry()
+    registry.register(_make_session("editor-a", connected_at=connected_at))
     runtime = DirectRuntime(registry=registry, client=client, session_id="editor-a")
     held = asyncio.create_task(filesystem_handlers.filesystem_remove(runtime, path="res://a.txt"))
     waiting = asyncio.create_task(
@@ -4249,7 +4253,7 @@ async def test_waiting_filesystem_reorganize_call_fails_when_its_editor_reconnec
     for _ in range(10):
         await asyncio.sleep(0)
     registry.unregister("editor-a")
-    registry.register(_make_session("editor-a"))
+    registry.register(_make_session("editor-a", connected_at=connected_at))
     client.release.set()
     await held
     with pytest.raises(EditorTransportError) as excinfo:
