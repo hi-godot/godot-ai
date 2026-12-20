@@ -9,8 +9,14 @@ extends "res://addons/godot_ai/handlers/command_handler.gd"
 ## via EditorUndoRedoManager.
 
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
+const MIN_CELL_COORD := -32768
+const MAX_CELL_COORD := 32767
+const MAX_CELL_ITEM := 65535
 const MAX_FILL_CELLS := 4096
 const MAX_ORIENTATION := 23
+const MAP_AXES: Array[String] = ["map_x", "map_y", "map_z"]
+const RECT_AXES: Array[String] = ["rect_x", "rect_y", "rect_z"]
+const RECT_SIZES: Array[String] = ["rect_w", "rect_h", "rect_d"]
 
 var _undo_redo: EditorUndoRedoManager
 
@@ -19,22 +25,22 @@ func _init(undo_redo: EditorUndoRedoManager) -> void:
 	_undo_redo = undo_redo
 
 
-## Set a single cell item. item = -1 erases the cell.
+## Set a single cell item. Any negative item erases the cell.
 ## params: {path, item, map_x, map_y, map_z, orientation=0}
 ## Returns: {map_x, map_y, map_z, item, orientation, undoable}
 func set_item(params: Dictionary) -> Dictionary:
 	var gm := _resolve_gridmap(params, true)
 	if gm.has("error"): return gm
+	var validation := _validate_write(params, false)
+	if validation.has("error"): return validation
 	var node: GridMap = gm.node
 	var pos := Vector3i(int(params.get("map_x", 0)), int(params.get("map_y", 0)), int(params.get("map_z", 0)))
 	var item := int(params.get("item", 0))
 	var orientation := int(params.get("orientation", 0))
-	if orientation < 0 or orientation > MAX_ORIENTATION:
-		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
-			"orientation must be in 0..%d (GridMap baked rotations), got %d" % [MAX_ORIENTATION, orientation])
 	var prev := _capture_cell_state(node, pos)
 	_undo_redo.create_action("MCP: GridMap set_item")
-	_undo_redo.add_do_method(node, "set_cell_item", pos, item, orientation)
+	## Keep the requested item in the response, but narrow negative erase IDs safely.
+	_undo_redo.add_do_method(node, "set_cell_item", pos, maxi(item, -1), orientation)
 	_undo_redo.add_undo_method(self, "_restore_cell_state", node, pos, prev)
 	_undo_redo.commit_action()
 	return {"data": {"map_x": pos.x, "map_y": pos.y, "map_z": pos.z,
@@ -47,17 +53,13 @@ func set_item(params: Dictionary) -> Dictionary:
 func fill(params: Dictionary) -> Dictionary:
 	var gm := _resolve_gridmap(params, true)
 	if gm.has("error"): return gm
+	var validation := _validate_write(params, true)
+	if validation.has("error"): return validation
 	var node: GridMap = gm.node
-	var item := int(params.get("item", 0))
+	var item := maxi(int(params.get("item", 0)), -1)
 	var orientation := int(params.get("orientation", 0))
-	if orientation < 0 or orientation > MAX_ORIENTATION:
-		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
-			"orientation must be in 0..%d (GridMap baked rotations), got %d" % [MAX_ORIENTATION, orientation])
 	var rx := int(params.get("rect_x", 0)); var ry := int(params.get("rect_y", 0)); var rz := int(params.get("rect_z", 0))
 	var rw := int(params.get("rect_w", 1)); var rh := int(params.get("rect_h", 1)); var rd := int(params.get("rect_d", 1))
-	if rw <= 0 or rh <= 0 or rd <= 0:
-		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
-			"rect_w, rect_h and rect_d must be > 0 (got %d x %d x %d)" % [rw, rh, rd])
 	var cell_count := rw * rh * rd
 	if cell_count > MAX_FILL_CELLS:
 		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
@@ -137,6 +139,46 @@ func list_library_items(params: Dictionary) -> Dictionary:
 			"mesh": mesh_path,
 		})
 	return {"data": {"library": library.resource_path, "items": items, "count": items.size()}}
+
+
+## GridMap packs signed 16-bit coordinates and unsigned 16-bit item IDs.
+## Check the raw values before converting to Vector3i or taking undo snapshots.
+func _validate_write(params: Dictionary, region: bool) -> Dictionary:
+	var axes := RECT_AXES if region else MAP_AXES
+	var fields: Array[String] = ["item", "orientation"]
+	fields.append_array(axes)
+	if region:
+		fields.append_array(RECT_SIZES)
+	for key in fields:
+		var value: Variant = params.get(key, 0)
+		## JSON numbers can arrive as floats, including through batch_execute.
+		if not (value is int or value is float):
+			return ErrorCodes.make(ErrorCodes.WRONG_TYPE, "%s must be an integer, got %s" % [key, type_string(typeof(value))])
+		if value is float and (not is_finite(value) or floorf(value) != value):
+			return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "%s must be a finite integer, got %s" % [key, value])
+	var item: Variant = params.get("item", 0)
+	if item > MAX_CELL_ITEM:
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
+			"item must be in 0..%d or negative to erase, got %s" % [MAX_CELL_ITEM, item])
+	var orientation: Variant = params.get("orientation", 0)
+	if orientation < 0 or orientation > MAX_ORIENTATION:
+		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
+			"orientation must be in 0..%d (GridMap baked rotations), got %s" % [MAX_ORIENTATION, orientation])
+	for axis in 3:
+		var start: Variant = params.get(axes[axis], 0)
+		if start < MIN_CELL_COORD or start > MAX_CELL_COORD:
+			return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
+				"%s must be in %d..%d, got %s" % [axes[axis], MIN_CELL_COORD, MAX_CELL_COORD, start])
+		if region:
+			## Bound each dimension before multiplying them to check the total.
+			var size: Variant = params.get(RECT_SIZES[axis], 1)
+			if size < 1 or size > MAX_FILL_CELLS:
+				return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
+					"%s must be in 1..%d, got %s" % [RECT_SIZES[axis], MAX_FILL_CELLS, size])
+			if start + size - 1 > MAX_CELL_COORD:
+				return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE,
+					"%s=%s with %s=%s extends past %d" % [axes[axis], start, RECT_SIZES[axis], size, MAX_CELL_COORD])
+	return {}
 
 
 ## Resolve a GridMap node from params["path"] in the currently edited

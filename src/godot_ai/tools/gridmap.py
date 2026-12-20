@@ -14,10 +14,11 @@ All operations target GridMap nodes in the currently edited scene by
 scene-relative path (e.g. "/Main/Terrain"). All write ops are undoable via
 EditorUndoRedoManager.
 
-item is the item id from the GridMap's MeshLibrary. Use
-gridmap_list_library_items to discover valid ids and names before placing
-cells (the 3D analogue of tileset atlas inspection). orientation is the
-GridMap baked rotation index (0..23).
+Use gridmap_list_library_items to discover MeshLibrary item ids and names.
+GridMap cells can store ids 0..65535 even if the library lists larger ids.
+Any negative item erases a cell. orientation is the baked rotation index
+(0..23). Each cell coordinate must be in -32768..32767, including the last
+cell of a fill.
 
 Ops:
   • gridmap_set_item(path, item, map_x, map_y, map_z, orientation=0)
@@ -27,7 +28,8 @@ Ops:
   • gridmap_fill(path, item, rect_x, rect_y, rect_z, rect_w, rect_h, rect_d,
                   orientation=0)
         Fill a rect_w × rect_h × rect_d region starting at (rect_x, rect_y,
-        rect_z) with one item in a single undo action.
+        rect_z) with one item in a single undo action. All dimensions must
+        be positive and the region may contain at most 4096 cells.
         Returns: {cells_filled, rect: {x, y, z, w, h, d}}
 
   • gridmap_clear(path)
