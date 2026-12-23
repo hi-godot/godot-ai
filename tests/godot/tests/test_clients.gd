@@ -5302,7 +5302,28 @@ func test_json_strategy_configure_preserves_nul_escapes() -> void:
 	_remove_if_exists(path)
 
 	assert_eq(result.get("status"), "ok")
+	assert_contains(after, "http://127.0.0.1:8000/mcp", "godot-ai URL was not written")
+	assert_false(after.contains("http://x"), "stale godot-ai URL survived Configure")
+	assert_contains(after, "\"other\"", "other server was dropped")
 	_assert_nul_preferences_survived(after)
+
+
+## Data that already looks like the parse-time NUL marker, written as raw
+## characters or as `\uE000` escapes, must not come back as a NUL escape.
+func test_json_strategy_configure_keeps_marker_lookalikes() -> void:
+	var path := _scratch_dir.path_join("nul_marker.json")
+	var lookalike := char(0xE000) + "NUL" + char(0xE000)
+	_write_text(path, "{\"mcpServers\": {}, \"raw\": \"%s\", \"escaped\": \"\\uE000NUL\\uE000\"}\n" % lookalike)
+
+	var result := McpJsonStrategy.configure(_make_test_json_client(path), "godot-ai", "http://127.0.0.1:8000/mcp")
+	var after := _read_text(path)
+	_remove_if_exists(path)
+
+	assert_eq(result.get("status"), "ok")
+	assert_false(after.contains("\\u0000"), "marker lookalike became a NUL escape")
+	var parsed: Dictionary = JSON.parse_string(after)
+	assert_eq(parsed.get("raw"), lookalike)
+	assert_eq(parsed.get("escaped"), lookalike)
 
 
 func test_json_strategy_remove_preserves_nul_escapes() -> void:

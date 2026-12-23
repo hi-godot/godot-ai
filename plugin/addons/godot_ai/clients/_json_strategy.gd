@@ -1624,8 +1624,9 @@ static func manual_target_details(
 ## Godot strings cannot hold NUL, yet other apps write `\u0000` into shared
 ## config files (Claude Desktop preference keys). A plain parse replaces it with
 ## U+FFFD, so swap the escape for a private-use marker before parsing and swap
-## it back when serializing.
-const _NUL_MARKER := "\uE000NUL\uE000"
+## it back when serializing. The random part keeps data already in the file from
+## matching the marker and turning into a NUL escape.
+static var _nul_marker := "\uE000NUL%08x%08x\uE000" % [randi(), randi()]
 
 
 static func _mask_nul_escapes(text: String) -> String:
@@ -1633,12 +1634,12 @@ static func _mask_nul_escapes(text: String) -> String:
 		return text
 	# Only an odd backslash run starts an escape; `\\u0000` is literal text.
 	var regex := RegEx.create_from_string("(?<!\\\\)((?:\\\\\\\\)*)\\\\u0000")
-	return regex.sub(text, "$1" + _NUL_MARKER, true)
+	return regex.sub(text, "$1" + _nul_marker, true)
 
 
 static func _serialize(config: Dictionary) -> String:
 	var text := JSON.stringify(_narrow_integral_numbers(config), "\t", false)
-	return text.replace(_NUL_MARKER, "\\u0000")
+	return text.replace(_nul_marker, "\\u0000")
 
 
 ## Godot's JSON.parse turns every JSON number into a float, so a later
