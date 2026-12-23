@@ -5274,6 +5274,50 @@ func test_json_strategy_status_reads_bom_prefixed_file() -> void:
 	)
 
 
+## Other apps keep `\u0000` in shared config files (Claude Desktop preference
+## keys). Godot strings cannot hold NUL, so a plain parse + stringify replaced it
+## with U+FFFD and printed an error per occurrence. Assert on the raw text:
+## parsing the result here would hit the same limitation.
+const _NUL_SEED := (
+	"{\n\t\"mcpServers\": {\n\t\t\"godot-ai\": {\"url\": \"http://x\"},\n"
+	+ "\t\t\"other\": {\"url\": \"http://y\"}\n\t},\n"
+	+ "\t\"preferences\": {\"a\\u0000b\": \"c\\u0000\", \"literal\": \"\\\\u0000\", \"mixed\": \"\\\\\\u0000\"}\n}\n"
+)
+
+
+func _assert_nul_preferences_survived(text: String) -> void:
+	assert_contains(text, "\"a\\u0000b\"", "NUL escape in a key was lost")
+	assert_contains(text, "\"c\\u0000\"", "NUL escape in a value was lost")
+	assert_contains(text, "\"literal\": \"\\\\u0000\"", "literal backslash-u text changed")
+	assert_contains(text, "\"mixed\": \"\\\\\\u0000\"", "backslash followed by NUL changed")
+	assert_false(text.contains(char(0xFFFD)), "a NUL escape became U+FFFD")
+
+
+func test_json_strategy_configure_preserves_nul_escapes() -> void:
+	var path := _scratch_dir.path_join("nul_configure.json")
+	_write_text(path, _NUL_SEED)
+
+	var result := McpJsonStrategy.configure(_make_test_json_client(path), "godot-ai", "http://127.0.0.1:8000/mcp")
+	var after := _read_text(path)
+	_remove_if_exists(path)
+
+	assert_eq(result.get("status"), "ok")
+	_assert_nul_preferences_survived(after)
+
+
+func test_json_strategy_remove_preserves_nul_escapes() -> void:
+	var path := _scratch_dir.path_join("nul_remove.json")
+	_write_text(path, _NUL_SEED)
+
+	var result := McpJsonStrategy.remove(_make_test_json_client(path), "godot-ai")
+	var after := _read_text(path)
+	_remove_if_exists(path)
+
+	assert_eq(result.get("status"), "ok")
+	assert_false(after.contains("\"godot-ai\""), "entry was not removed")
+	_assert_nul_preferences_survived(after)
+
+
 func test_json_strategy_treats_bom_only_file_as_empty() -> void:
 	## A BOM-only file is empty, not broken — emptiness is measured on the body
 	## so Configure still seeds it instead of refusing with a parse error.

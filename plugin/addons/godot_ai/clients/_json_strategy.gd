@@ -75,7 +75,7 @@ static func configure(
 	# lose precision. Editing by hand keeps those values intact.
 	if _has_lossy_numbers(config):
 		return {"status": "error", "message": "Refusing to rewrite %s: contains integers above 2^53 that Godot's JSON parser would re-emit imprecise. Edit the file by hand." % path}
-	if not McpAtomicWrite.write(path, JSON.stringify(_narrow_integral_numbers(config), "\t", false)):
+	if not McpAtomicWrite.write(path, _serialize(config)):
 		return {"status": "error", "message": "Cannot write to %s" % path}
 	return {"status": "ok", "message": McpClient.configured_message(client, server_url)}
 
@@ -231,7 +231,7 @@ static func _configure_merged(
 		return {"status": "error", "message": "Refusing to rewrite %s: contains integers above 2^53 that Godot's JSON parser would re-emit imprecise. Edit the file by hand." % path}
 	writes.append({
 		"path": path,
-		"text": JSON.stringify(_narrow_integral_numbers(config), "\t", false),
+		"text": _serialize(config),
 		"original_text": str(tier["original_text"]),
 	})
 	var written := _write_transaction(writes)
@@ -964,7 +964,7 @@ static func _read_file_text(path: String, allow_comments: bool = false) -> Dicti
 		had_comments = without_comments != parse_copy
 		parse_copy = without_comments
 	var json := JSON.new()
-	if json.parse(parse_copy) != OK:
+	if json.parse(_mask_nul_escapes(parse_copy)) != OK:
 		var msg := "JSON parse error on line %d: %s" % [json.get_error_line(), json.get_error_message()]
 		push_warning("MCP | %s in %s" % [msg, path])
 		return {"exists": true, "ok": false, "error": msg, "original_text": content}
@@ -1621,6 +1621,26 @@ static func manual_target_details(
 	}
 
 
+## Godot strings cannot hold NUL, yet other apps write `\u0000` into shared
+## config files (Claude Desktop preference keys). A plain parse replaces it with
+## U+FFFD, so swap the escape for a private-use marker before parsing and swap
+## it back when serializing.
+const _NUL_MARKER := "\uE000NUL\uE000"
+
+
+static func _mask_nul_escapes(text: String) -> String:
+	if not text.contains("\\u0000"):
+		return text
+	# Only an odd backslash run starts an escape; `\\u0000` is literal text.
+	var regex := RegEx.create_from_string("(?<!\\\\)((?:\\\\\\\\)*)\\\\u0000")
+	return regex.sub(text, "$1" + _NUL_MARKER, true)
+
+
+static func _serialize(config: Dictionary) -> String:
+	var text := JSON.stringify(_narrow_integral_numbers(config), "\t", false)
+	return text.replace(_NUL_MARKER, "\\u0000")
+
+
 ## Godot's JSON.parse turns every JSON number into a float, so a later
 ## JSON.stringify re-emits the user's integer fields as "8080.0" — which strict
 ## consumers (Go's encoding/json into an int field, etc.) reject, and which
@@ -1676,7 +1696,7 @@ static func _has_lossy_numbers(value: Variant) -> bool:
 ## Verify the parsed result before committing any file in the transaction.
 static func _removed_entry(text: String, path: PackedStringArray, server_name: String) -> bool:
 	var json := JSON.new()
-	if json.parse(text.trim_prefix("\uFEFF")) != OK or not json.data is Dictionary:
+	if json.parse(_mask_nul_escapes(text.trim_prefix("\uFEFF"))) != OK or not json.data is Dictionary:
 		return false
 	var holder := _walk_path(json.data, path)
 	return holder is Dictionary and not holder.has(server_name)
