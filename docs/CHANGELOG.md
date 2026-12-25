@@ -5,7 +5,7 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](releasing.md).
 
-## Unreleased
+## 4.6.4 (2026-12-25)
 
 ### Fixed
 
