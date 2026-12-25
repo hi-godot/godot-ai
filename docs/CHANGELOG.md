@@ -11,9 +11,9 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
 
 - Moving, renaming or removing several files at once no longer fails with
   `MUTATION_BUSY` when the calls come through the same server. They now
-  wait their turn, up to 60 seconds and up to eight waiting calls per
-  editor. A call past either limit is sent at once and can still be
-  refused.
+  wait their turn, up to 60 seconds, with up to eight calls waiting per
+  editor and 24 across all editors. A call past any of these limits is
+  sent at once and can still be refused.
 - If the editor disconnects while one of these calls is waiting, the call
   is not sent. It fails with an error that says nothing was changed and
   that it can be retried.
