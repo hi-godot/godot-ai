@@ -133,7 +133,6 @@ var _post_update_replaced_version := ""
 ## plugin may replace without the user's click.
 var _post_update_owned_instance_id := ""
 var _pre_update_owned_instance_id := ""
-var _post_update_owned_recorded := false
 var _post_update_refusal_logged := ""
 ## Clients the post-update migration left unchanged (`{id, reason}`), named
 ## in the dock's completion banner so the user knows to click Configure.
@@ -1319,12 +1318,11 @@ func _finish_post_update() -> void:
 
 
 ## What the update record says about the server this editor owned before
-## the update. Plugins with the field always write it ("" when they owned no
-## server); only a record from an older plugin lacks it entirely.
+## the update: "" when it owned none, or when the record is from a plugin
+## before 4.6.0, which did not say.
 func _adopt_post_update_identity(outcome: Dictionary) -> void:
 	_post_update_replaced_version = str(outcome.get("from_version", ""))
 	_post_update_owned_instance_id = str(outcome.get("owned_server_instance_id", ""))
-	_post_update_owned_recorded = outcome.has("owned_server_instance_id")
 
 
 func _present_post_update_failure() -> void:
@@ -1952,8 +1950,10 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 		"version": version,
 		"port": int(snapshot.get("conflict_port", 0)),
 	}
-	## A server this editor only shared goes only if no other editor uses it.
-	var only_if_unshared := _post_update_owned_recorded and _post_update_owned_instance_id.is_empty()
+	## Unless the record shows this editor owned the server on its port, the
+	## server goes only if no other editor uses it. A record from a plugin
+	## before 4.6.0 has no such field, which proves no ownership either.
+	var only_if_unshared := _post_update_owned_instance_id.is_empty()
 	if not _lifecycle.request_replacement(judged, only_if_unshared):
 		push_warning(
 			"MCP | could not replace the v%s server automatically; use Replace Server… in the dock"
@@ -1986,8 +1986,9 @@ func _proven_owned_instance_id() -> String:
 ##   instance id is in the update marker), whatever its owner_type says;
 ## - a backend an AI client's attach bridge started (owner_type "attach"), at
 ##   the version the update superseded or an older one of our major (a client
-##   pinned further back). If this editor owned no server before the update,
-##   that backend goes only when it reports no other editor connected.
+##   pinned further back). Unless the record shows this editor owned a server
+##   before the update, that backend goes only when it reports no other editor
+##   connected.
 ## Another editor's server (owner_type "plugin" with another instance id), a
 ## hand-started one ("external"), one that does not say, and any newer server
 ## stay put: the dock's Restart Server, with its confirmation, decides there.

@@ -695,8 +695,7 @@ func test_post_update_without_a_recorded_instance_replaces_no_editor_server() ->
 
 func test_post_update_owned_instance_round_trips_through_the_update_record() -> void:
 	## The record the installer swaps is copied by the activation runner and
-	## read back by the reloaded plugin: the owned id, and whether one was
-	## recorded at all, must survive both steps.
+	## read back by the reloaded plugin: the owned id must survive both steps.
 	var Runner := preload("res://addons/godot_ai/utils/update_activation_runner.gd")
 	var record := {
 		"from_version": "4.1.0", "to_version": "4.1.1",
@@ -712,14 +711,13 @@ func test_post_update_owned_instance_round_trips_through_the_update_record() -> 
 	outcome["outcome"] = "success"
 	plugin._adopt_post_update_identity(outcome)
 	assert_eq(plugin._post_update_owned_instance_id, "inst-owned")
-	assert_true(plugin._post_update_owned_recorded)
 	assert_eq(plugin._post_update_replaced_version, "4.1.0")
 	record["owned_server_instance_id"] = ""
 	plugin._adopt_post_update_identity(Runner.copy_record(record))
-	assert_true(plugin._post_update_owned_recorded, "an empty id is a record that this editor owned none")
+	assert_eq(plugin._post_update_owned_instance_id, "", "this editor owned none")
 	record.erase("owned_server_instance_id")
 	plugin._adopt_post_update_identity(Runner.copy_record(record))
-	assert_false(plugin._post_update_owned_recorded, "an older plugin's record says nothing")
+	assert_eq(plugin._post_update_owned_instance_id, "", "an older plugin's record proves no ownership")
 	plugin._lifecycle = null
 	plugin.free()
 
@@ -740,7 +738,7 @@ func test_post_update_replaces_an_adopted_attach_backend_only_if_unshared() -> v
 	for record in [
 		[{"from_version": "4.1.0", "owned_server_instance_id": ""}, true],
 		[{"from_version": "4.1.0", "owned_server_instance_id": "mine"}, false],
-		[{"from_version": "4.1.0"}, false],
+		[{"from_version": "4.1.0"}, true],
 	]:
 		plugin._adopt_post_update_identity(record[0])
 		plugin._post_update_replacements_left = 1
