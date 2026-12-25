@@ -311,6 +311,147 @@ func _assert_cell(gm: GridMap, pos: Vector3i, item: int, orientation: int) -> vo
 	assert_eq(gm.get_cell_item_orientation(pos), orientation)
 
 
+func _assert_storage_rejected(gm: GridMap, write: Callable, params: Dictionary, cells: Array[Vector3i]) -> void:
+	gm.clear()
+	for pos in cells:
+		gm.set_cell_item(pos, 5, 9)
+	var history := _undo_redo.get_history_undo_redo(_undo_redo.get_object_history_id(gm))
+	var version := history.get_version()
+	var result: Dictionary = write.call(params)
+	assert_is_error(result, ErrorCodes.VALUE_OUT_OF_RANGE,
+		"Expected VALUE_OUT_OF_RANGE for %s %s, got %s" % [write.get_method(), params, result])
+	assert_eq(history.get_version(), version, "refusal must leave scene history unchanged")
+	assert_eq(gm.get_used_cells().size(), cells.size())
+	for pos in cells:
+		_assert_cell(gm, pos, 5, 9)
+
+
+func test_gridmap_rejects_out_of_range_coordinates_before_narrowing() -> void:
+	var ctx := _create_gridmap("_McpGridMapCoordinates")
+	if ctx.is_empty():
+		skip("No scene open")
+		return
+	for axis in 3:
+		var suffix: String = ["x", "y", "z"][axis]
+		## Seed the cells these values would alias in GridMap or Vector3i.
+		for value in [-32769, 32768, 4294967296]:
+			var wrapped := Vector3i.ZERO
+			wrapped[axis] = {-32769: 32767, 32768: -32768, 4294967296: 0}[value]
+			var point := {"path": ctx.path, "item": 1}
+			point["map_" + suffix] = value
+			_assert_storage_rejected(ctx.node, _gridmap_handler.set_item, point, [wrapped])
+			var box := {"path": ctx.path, "item": 1}
+			box["rect_" + suffix] = value
+			_assert_storage_rejected(ctx.node, _gridmap_handler.fill, box, [wrapped])
+
+
+func test_gridmap_fill_rejects_crossing_each_upper_bound_atomically() -> void:
+	var ctx := _create_gridmap("_McpGridMapEndpoints")
+	if ctx.is_empty():
+		skip("No scene open")
+		return
+	for axis in 3:
+		var first := Vector3i.ZERO
+		var wrapped := Vector3i.ZERO
+		first[axis] = 32767
+		wrapped[axis] = -32768
+		var params := {"path": ctx.path, "item": -1}
+		params[["rect_x", "rect_y", "rect_z"][axis]] = 32767
+		params[["rect_w", "rect_h", "rect_d"][axis]] = 2
+		_assert_storage_rejected(ctx.node, _gridmap_handler.fill, params, [first, wrapped])
+
+
+func test_gridmap_rejects_item_overflow() -> void:
+	var ctx := _create_gridmap("_McpGridMapItemOverflow")
+	if ctx.is_empty():
+		skip("No scene open")
+		return
+	var params := {"path": ctx.path, "item": 65536}
+	_assert_storage_rejected(ctx.node, _gridmap_handler.set_item, params, [Vector3i.ZERO])
+	params.rect_w = 2
+	_assert_storage_rejected(ctx.node, _gridmap_handler.fill, params, [Vector3i.ZERO, Vector3i.RIGHT])
+
+
+func test_gridmap_checks_numbers_before_conversion_and_volume() -> void:
+	var ctx := _create_gridmap("_McpGridMapNumbers")
+	if ctx.is_empty():
+		skip("No scene open")
+		return
+	var placed := _gridmap_handler.set_item({"path": ctx.path, "item": 5.0})
+	assert_true(placed.get("data", {}).get("item") is int)
+	assert_eq(placed.get("data", {}).get("item"), 5)
+	var params := {"path": ctx.path, "item": 5.0, "rect_x": 0.0, "rect_w": 1.0}
+	var result := _gridmap_handler.fill(params)
+	assert_eq(result.get("data", {}).get("cells_filled"), 1)
+	_assert_cell(ctx.node, Vector3i.ZERO, 5, 0)
+	for invalid in [
+		{"rect_x": -32768.5}, {"rect_w": 1.5}, {"item": 65535.5}, {"orientation": 0.5},
+		{"rect_h": 0}, {"rect_d": -1}, {"rect_d": 1 << 62}, {"rect_x": 1.0e30},
+	]:
+		_assert_storage_rejected(ctx.node, _gridmap_handler.fill, params.merged(invalid, true), [Vector3i.ZERO])
+	params.rect_w = "2"
+	assert_is_error(_gridmap_handler.fill(params), ErrorCodes.WRONG_TYPE)
+
+
+func test_gridmap_negative_items_erase_before_narrowing() -> void:
+	var ctx := _create_gridmap("_McpGridMapNegativeItems")
+	if ctx.is_empty():
+		skip("No scene open")
+		return
+	var gm: GridMap = ctx.node
+	for item in [-2, -4294967296]:
+		for write in [_gridmap_handler.set_item, _gridmap_handler.fill]:
+			gm.set_cell_item(Vector3i.ZERO, 5, 9)
+			var erased: Dictionary = write.call({"path": ctx.path, "item": item})
+			assert_true(erased.get("data", {}).get("undoable", false))
+			if write == _gridmap_handler.set_item:
+				assert_eq(erased.data.item, item)
+			_assert_cell(gm, Vector3i.ZERO, -1, -1)
+			assert_true(editor_undo(_undo_redo), "undo negative-item erase")
+			_assert_cell(gm, Vector3i.ZERO, 5, 9)
+
+
+func test_gridmap_storage_boundaries_round_trip() -> void:
+	var ctx := _create_gridmap("_McpGridMapLimits", true)
+	if ctx.is_empty():
+		skip("No scene open")
+		return
+	var gm: GridMap = ctx.node
+	gm.mesh_library.create_item(65535)
+	gm.mesh_library.set_item_mesh(65535, BoxMesh.new())
+	for edge in [-32768, 32767]:
+		var corner := Vector3i(edge, edge, edge)
+		var placed := _gridmap_handler.set_item({
+			"path": ctx.path, "item": 65535, "orientation": 23,
+			"map_x": edge, "map_y": edge, "map_z": edge,
+		})
+		assert_eq(placed.get("data", {}).get("item"), 65535)
+		_assert_cell(gm, corner, 65535, 23)
+		assert_true(editor_undo(_undo_redo), "undo boundary set_item")
+		_assert_cell(gm, corner, -1, -1)
+		assert_true(editor_redo(_undo_redo), "redo boundary set_item")
+		_assert_cell(gm, corner, 65535, 23)
+
+		var start := -32768 if edge < 0 else 32766
+		var filled := _gridmap_handler.fill({
+			"path": ctx.path, "item": 65535, "orientation": 9,
+			"rect_x": start, "rect_y": start, "rect_z": start,
+			"rect_w": 2, "rect_h": 2, "rect_d": 2,
+		})
+		assert_eq(filled.get("data", {}).get("cells_filled"), 8)
+		_assert_cell(gm, corner, 65535, 9)
+		assert_true(editor_undo(_undo_redo), "undo boundary fill")
+		_assert_cell(gm, corner, 65535, 23)
+		assert_true(editor_redo(_undo_redo), "redo boundary fill")
+		_assert_cell(gm, corner, 65535, 9)
+
+	var packed := PackedScene.new()
+	assert_eq(packed.pack(gm), OK)
+	var restored := track(packed.instantiate()) as GridMap
+	_assert_cell(restored, Vector3i(-32768, -32768, -32768), 65535, 9)
+	_assert_cell(restored, Vector3i(32767, 32767, 32767), 65535, 9)
+
+
 func test_gridmap_valid_orientations_and_default() -> void:
 	var ctx := _create_gridmap("_McpGridMapOrientation", true)
 	if ctx.is_empty():
