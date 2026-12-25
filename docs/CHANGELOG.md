@@ -5,6 +5,26 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](releasing.md).
 
+## 4.6.3 (2026-12-25)
+
+### Fixed
+
+- Moving, renaming or removing several files at once no longer fails with
+  `MUTATION_BUSY` when the calls come through the same server. They now
+  wait their turn, up to 60 seconds and up to eight waiting calls per
+  editor. A call past either limit is sent at once and can still be
+  refused.
+- If the editor disconnects while one of these calls is waiting, the call
+  is not sent. It fails with an error that says nothing was changed and
+  that it can be retried.
+
+### Changed
+
+- [Telemetry](TELEMETRY.md) for blocked server starts now includes the
+  reason, whether it followed an update, whether the plugin was already
+  recovering, and roughly how long it lasted. Every field is a fixed word
+  or a flag. The existing opt-out applies.
+
 ## 4.6.2 (2026-12-15)
 
 ### Added
