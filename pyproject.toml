@@ -36,13 +36,13 @@ dependencies = [
     # boundaries float underneath it, so every behavior-defining distribution
     # is exact and checked again at process startup. Dependency upgrades are a
     # reviewed release change, not a resolver-time event.
-    "fastmcp==4.2.8",
-    "fastmcp-slim==4.2.8",
+    "fastmcp==4.2.11",
+    "fastmcp-slim==4.2.11",
     # attach/proxy.py uses AnyIO's stream exceptions directly. Keep that
     # contract explicit instead of inheriting FastMCP's transitive choice.
     "anyio==4.16.0",
-    "mcp==2.3.0",
-    "mcp-types==2.3.0",
+    "mcp==2.4.0",
+    "mcp-types==2.4.0",
     "websockets==17.4",
     "pydantic==2.14.4",
     # Status and startup probes still use HTTPX; the MCP attach boundary uses HTTPX2.
@@ -52,13 +52,13 @@ dependencies = [
     "httpcore2==2.18.1",
     # asgi.py imports these directly; declare them instead of relying on
     # them arriving transitively through fastmcp (audit backlog).
-    "uvicorn==0.56.0",
+    "uvicorn==0.58.0",
     # Starlette < 0.40.0 is affected by CVE-2024-47874 (multipart/form-data
     # denial of service). A normal install resolves far above this (fastmcp's
     # own floor is starlette>=1.0.1), but this package's declared floor is
     # what a *constrained* resolve is allowed to pick, so it must not name a
     # version with a known advisory against it.
-    "starlette==1.10.0",
+    "starlette==1.11.2",
     # BoundedH11Protocol inherits Uvicorn's h11 implementation directly.
     "h11==0.16.0",
 ]
