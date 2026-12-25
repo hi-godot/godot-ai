@@ -141,6 +141,12 @@ alone. Temporary ports survive plugin reloads until you change ports or
 close the editor. If no pair is free, setup pauses before any client settings
 change. Close an unused editor and retry setup.
 
+When an AI client's bridge started the shared server, the updated editor asks
+that server which editors are connected. If there are no others, it replaces the
+server and the bridge follows. If another editor is connected, or the server
+does not answer, the old server keeps running and the dock offers
+**Replace Server…**.
+
 Choose **Clients & Tools → Use With This Editor** to switch an AI app.
 The client list shows manual setup instructions for apps such as Zed.
 

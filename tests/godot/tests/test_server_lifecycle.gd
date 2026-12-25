@@ -3,6 +3,7 @@ extends McpTestSuite
 
 const Lifecycle := preload("res://addons/godot_ai/utils/server_lifecycle.gd")
 const Authority := preload("res://addons/godot_ai/utils/server_authority.gd")
+const EditorQuery := preload("res://addons/godot_ai/utils/server_editor_query.gd")
 
 const VERSION := "4.0.0"
 const HTTP := "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh"
@@ -523,6 +524,50 @@ func test_other_replacement_failures_still_block() -> void:
 	}))
 	assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED)
 	assert_eq(str(manager.episode_snapshot().reason), "replacement_unproven")
+
+
+func test_a_shared_server_is_kept_and_still_offered_for_replacement() -> void:
+	## #1449: the worker found another editor on the server. The block comes
+	## back marked shared, and the user can still choose Replace Server….
+	var manager := _manager()
+	var payloads: Array[Dictionary] = []
+	manager.effect_requested.connect(func(_id: int, kind: String, payload: Dictionary) -> void:
+		if kind == Lifecycle.REPLACE:
+			payloads.append(payload)
+	)
+	_block_replaceable(manager)
+	assert_false(bool(manager.get_status_dict().conflict_shared))
+	var episode_id := int(manager.episode_snapshot().id)
+	assert_true(manager.request_replacement({}, true))
+	assert_true(bool(payloads[0].only_if_unshared))
+	assert_true(manager.complete_effect(
+		episode_id, Lifecycle.REPLACE, Lifecycle._shared_target_result(payloads[0].target)
+	))
+	var status := manager.get_status_dict()
+	assert_eq(str(status.episode_reason), "incompatible")
+	assert_true(bool(status.conflict_shared))
+	assert_true(bool(status.can_recover_incompatible))
+	assert_true(manager.request_replacement())
+	assert_false(bool(payloads[1].only_if_unshared), "the user's own choice asks nothing")
+
+
+func test_a_server_that_does_not_list_its_editors_counts_as_shared() -> void:
+	assert_true(Lifecycle._may_serve_another_editor(1, {"http": HTTP}, 200), "no answer")
+	assert_true(Lifecycle._may_serve_another_editor(1, {}, 200), "no capability to ask with")
+
+
+func test_editor_query_reads_process_ids_from_either_reply_framing() -> void:
+	var text := JSON.stringify({"sessions": [{"editor_pid": 41}, {"name": "no pid"}], "count": 2})
+	var reply := JSON.stringify({"jsonrpc": "2.0", "id": 2, "result": {"contents": [{"text": text}]}})
+	var note := JSON.stringify({"jsonrpc": "2.0", "method": "notifications/message", "params": {}})
+	for body in [reply, "event: message\r\ndata: %s\r\n\r\nevent: message\r\ndata: %s\r\n\r\n" % [note, reply]]:
+		var answer := EditorQuery.pids_from_result(EditorQuery.result_from_body(body.to_utf8_buffer(), 2))
+		assert_true(answer.ok)
+		assert_eq(answer.pids, [41, 0] as Array[int], "an editor without a process id still counts")
+	assert_eq(EditorQuery.result_from_body(reply.to_utf8_buffer(), 3), null, "another request's reply")
+	assert_eq(EditorQuery.result_from_body(reply.left(40).to_utf8_buffer(), 2), null, "an incomplete reply")
+	for unusable in [null, {}, {"contents": []}, {"contents": [{"text": "x"}]}, {"contents": [{"text": "{}"}]}]:
+		assert_false(EditorQuery.pids_from_result(unusable).ok, str(unusable))
 
 
 func test_replacement_effect_carries_a_launch_plan_that_waits_for_the_port() -> void:

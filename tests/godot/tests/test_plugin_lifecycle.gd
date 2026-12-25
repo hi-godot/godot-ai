@@ -83,6 +83,7 @@ class FakeLifecycleActions:
 	var recover_calls := 0
 	var stop_calls := 0
 	var replacement_expected: Array = []
+	var replacement_only_if_unshared: Array[bool] = []
 
 	func start_server() -> void:
 		start_calls += 1
@@ -91,8 +92,9 @@ class FakeLifecycleActions:
 		restart_calls += 1
 		return true
 
-	func request_replacement(expected := {}) -> bool:
+	func request_replacement(expected := {}, only_if_unshared := false) -> bool:
 		recover_calls += 1
+		replacement_only_if_unshared.append(only_if_unshared)
 		replacement_expected.append(expected.duplicate())
 		return true
 
@@ -722,20 +724,34 @@ func test_post_update_owned_instance_round_trips_through_the_update_record() -> 
 	plugin.free()
 
 
-func test_post_update_never_replaces_a_shared_attach_backend_it_only_adopted() -> void:
+func test_post_update_replaces_an_adopted_attach_backend_only_if_unshared() -> void:
 	## Review of #1370: editors A and B both adopted a bridge backend. A
-	## updates owning no server; the backend that still serves B is left
-	## for the Restart confirmation, not replaced silently.
+	## updates owning no server; the backend that still serves B is left for
+	## the Replace confirmation. #1449: with no editor B there is nobody to
+	## protect, so the worker asks the backend before deciding.
 	var plugin := Plugin.new()
+	var lifecycle := FakeLifecycleActions.new()
+	plugin._lifecycle = lifecycle
 	var attach := {
+		"connection_blocked": true, "can_recover_incompatible": true,
+		"episode_state": "BLOCKED", "episode_id": 7, "conflict_port": 8000,
 		"conflict_version": "4.1.0", "conflict_owner_type": "attach", "conflict_instance_id": "shared",
 	}
+	for record in [
+		[{"from_version": "4.1.0", "owned_server_instance_id": ""}, true],
+		[{"from_version": "4.1.0", "owned_server_instance_id": "mine"}, false],
+		[{"from_version": "4.1.0"}, false],
+	]:
+		plugin._adopt_post_update_identity(record[0])
+		plugin._post_update_replacements_left = 1
+		plugin._replace_server_left_by_update(attach)
+		assert_eq(lifecycle.replacement_only_if_unshared.pop_back(), record[1], str(record[0]))
+	assert_eq(lifecycle.recover_calls, 3)
 	plugin._adopt_post_update_identity({"from_version": "4.1.0", "owned_server_instance_id": ""})
-	assert_false(plugin._update_may_replace(attach), "this editor owned nothing before the update")
-	plugin._adopt_post_update_identity({"from_version": "4.1.0", "owned_server_instance_id": "mine"})
-	assert_true(plugin._update_may_replace(attach), "this editor held the port; a bridge respawned on it")
-	plugin._adopt_post_update_identity({"from_version": "4.1.0"})
-	assert_true(plugin._update_may_replace(attach), "an older plugin's record keeps the earlier rule")
+	plugin._post_update_replacements_left = 1
+	plugin._replace_server_left_by_update(attach.merged({"conflict_shared": true}))
+	assert_eq(lifecycle.recover_calls, 3, "a backend found to be shared waits for the user")
+	assert_eq(plugin._auto_recovery_episode, 0, "and is no longer recovering on its own")
 	plugin._lifecycle = null
 	plugin.free()
 
