@@ -33,7 +33,7 @@ TEST_REQUIREMENTS = (
     # the runtime PyYAML that qualification retains. Keep it at the version an
     # unpinned install resolves under dependency_cutoff, or predecessor
     # validation refuses the retained set as unrepresentative.
-    "pyyaml==6.0.4",
+    "pyyaml==6.0.5",
     "psutil==7.2.2",
 )
 GODOT_BUILDS = ("4.7.0",)
