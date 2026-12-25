@@ -5,6 +5,15 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](releasing.md).
 
+## Unreleased
+
+### Fixed
+
+- After an update, the editor no longer stops at "Incompatible server on
+  port N" when an AI app had started the server it was using. It replaces
+  that server and both reconnect. If another editor is also connected to
+  the server, it still asks first.
+
 ## 4.6.3 (2026-12-25)
 
 ### Fixed

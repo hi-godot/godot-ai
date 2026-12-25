@@ -133,7 +133,6 @@ var _post_update_replaced_version := ""
 ## plugin may replace without the user's click.
 var _post_update_owned_instance_id := ""
 var _pre_update_owned_instance_id := ""
-var _post_update_owned_recorded := false
 var _post_update_refusal_logged := ""
 ## Clients the post-update migration left unchanged (`{id, reason}`), named
 ## in the dock's completion banner so the user knows to click Configure.
@@ -1319,12 +1318,11 @@ func _finish_post_update() -> void:
 
 
 ## What the update record says about the server this editor owned before
-## the update. Plugins with the field always write it ("" when they owned no
-## server); only a record from an older plugin lacks it entirely.
+## the update: "" when it owned none, or when the record is from a plugin
+## before 4.6.0, which did not say.
 func _adopt_post_update_identity(outcome: Dictionary) -> void:
 	_post_update_replaced_version = str(outcome.get("from_version", ""))
 	_post_update_owned_instance_id = str(outcome.get("owned_server_instance_id", ""))
-	_post_update_owned_recorded = outcome.has("owned_server_instance_id")
 
 
 func _present_post_update_failure() -> void:
@@ -1929,8 +1927,12 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 		if refusal != _post_update_refusal_logged:
 			_post_update_refusal_logged = refusal
 			print(
-				"MCP | the v%s server on port %d was not started by this editor; leaving it running (use Replace Server… in the dock, or another port)"
-				% [version, int(snapshot.get("conflict_port", 0))]
+				"MCP | the v%s server on port %d %s; leaving it running (use Replace Server… in the dock, or another port)"
+				% [
+					version, int(snapshot.get("conflict_port", 0)),
+					"may be serving another editor" if bool(snapshot.get("conflict_shared", false))
+					else "was not started by this editor",
+				]
 			)
 		return
 	if _post_update_replacements_left <= 0:
@@ -1948,7 +1950,11 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 		"version": version,
 		"port": int(snapshot.get("conflict_port", 0)),
 	}
-	if not _lifecycle.request_replacement(judged):
+	## Unless the record shows this editor owned the server on its port, the
+	## server goes only if no other editor uses it. A record from a plugin
+	## before 4.6.0 has no such field, which proves no ownership either.
+	var only_if_unshared := _post_update_owned_instance_id.is_empty()
+	if not _lifecycle.request_replacement(judged, only_if_unshared):
 		push_warning(
 			"MCP | could not replace the v%s server automatically; use Replace Server… in the dock"
 			% version
@@ -1978,9 +1984,11 @@ func _proven_owned_instance_id() -> String:
 ## Only two servers are ours to replace without a click:
 ## - the exact server this editor owned when it started the update (its
 ##   instance id is in the update marker), whatever its owner_type says;
-## - a backend an AI client's attach bridge spawned into the restart window
-##   (owner_type "attach"), at the version the update superseded or an older
-##   one of our major (a client pinned further back).
+## - a backend an AI client's attach bridge started (owner_type "attach"), at
+##   the version the update superseded or an older one of our major (a client
+##   pinned further back). Unless the record shows this editor owned a server
+##   before the update, that backend goes only when it reports no other editor
+##   connected.
 ## Another editor's server (owner_type "plugin" with another instance id), a
 ## hand-started one ("external"), one that does not say, and any newer server
 ## stay put: the dock's Restart Server, with its confirmation, decides there.
@@ -1996,12 +2004,11 @@ func _update_may_replace(snapshot: Dictionary) -> bool:
 		return true
 	if str(snapshot.get("conflict_owner_type", "")) != "attach":
 		return false
-	## An AI client's bridge respawned a backend on this editor's port. That
-	## is ours to replace only when this editor held the port before the
-	## update. An editor that only adopted a shared bridge backend owned
-	## nothing, and that backend may still serve other editors. A record from
-	## an older plugin cannot say, so it keeps the earlier rule.
-	if _post_update_owned_recorded and _post_update_owned_instance_id.is_empty():
+	## An AI client's bridge started this backend. When this editor only
+	## adopted it before the update, it may still serve other editors, so
+	## the replacement worker asks it first (#1449). A refusal comes back as
+	## a shared conflict and leaves the choice to the user.
+	if bool(snapshot.get("conflict_shared", false)):
 		return false
 	if conflict_version == _post_update_replaced_version:
 		return true

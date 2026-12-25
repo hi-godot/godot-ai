@@ -13,6 +13,7 @@ const Authority := preload("res://addons/godot_ai/utils/server_authority.gd")
 const CliExec := preload("res://addons/godot_ai/clients/_cli_exec.gd")
 const ClientConfigurator := preload("res://addons/godot_ai/client_configurator.gd")
 const PortResolver := preload("res://addons/godot_ai/utils/port_resolver.gd")
+const ServerEditorQuery := preload("res://addons/godot_ai/utils/server_editor_query.gd")
 const ServerState := preload("res://addons/godot_ai/utils/mcp_server_state.gd")
 const ServerVersionCheck := preload("res://addons/godot_ai/utils/server_version_check.gd")
 const TransportCapability := preload("res://addons/godot_ai/utils/transport_capability.gd")
@@ -245,7 +246,9 @@ func authorize_replacement(now_msec := -1, ttl_msec := REPLACEMENT_TTL_MS, expec
 	return _replacement_authorization.is_available(now_msec)
 
 
-func replace_authorized(now_msec := -1) -> bool:
+## With `only_if_unshared`, the worker leaves the target running unless it
+## reports that no other editor is connected.
+func replace_authorized(now_msec := -1, only_if_unshared := false) -> bool:
 	if str(_episode.get("state")) != BLOCKED or _replacement_authorization == null:
 		return false
 	if now_msec < 0:
@@ -274,13 +277,17 @@ func replace_authorized(now_msec := -1) -> bool:
 		"target": target,
 		"timeout_ms": int(_plan.get("probe_timeout_ms", DEFAULT_PROBE_TIMEOUT_MS)),
 		"launch": launch_plan,
+		"only_if_unshared": only_if_unshared,
 	})
 	return true
 
 
-func request_replacement(expected := {}) -> bool:
+func request_replacement(expected := {}, only_if_unshared := false) -> bool:
 	var now := Time.get_ticks_msec()
-	return authorize_replacement(now, REPLACEMENT_TTL_MS, expected) and replace_authorized(now)
+	return (
+		authorize_replacement(now, REPLACEMENT_TTL_MS, expected)
+		and replace_authorized(now, only_if_unshared)
+	)
 
 
 static func _is_same_server(target: Dictionary, expected: Dictionary) -> bool:
@@ -688,7 +695,7 @@ func _complete_replace(result: Dictionary) -> void:
 		if str(result.get("reason", "")) == "replacement_target_changed":
 			_begin_start_episode(int(_episode.get("id", 0)))
 			return
-		_block(str(result.get("reason", "replacement_failed")), str(result.get("message", "Authorized replacement failed.")))
+		_block(str(result.get("reason", "replacement_failed")), str(result.get("message", "Authorized replacement failed.")), result.get("target", {}))
 		return
 	_process_grant = null
 	_transport = null
@@ -1580,6 +1587,9 @@ func _effect_replace(payload: Dictionary) -> Dictionary:
 		or PortResolver.process_fingerprint(pid) != fingerprint
 	):
 		return {"ok": false, "reason": "replacement_target_changed", "message": "The authorized server changed before replacement."}
+	var only_if_unshared := bool(payload.get("only_if_unshared", false))
+	if only_if_unshared and _may_serve_another_editor(port, capability, int(payload.timeout_ms)):
+		return _shared_target_result(target)
 	## Launch our server before the kill so the port passes straight from
 	## the target to it (the server waits for the port); a bridge polling
 	## for a free port to spawn its own backend never sees one. The launch
@@ -1619,6 +1629,18 @@ func _effect_replace(payload: Dictionary) -> Dictionary:
 				[{"pid": int(launch.pid), "fingerprint": str(launch.fingerprint)}], true
 			)
 			return {"ok": false, "reason": "replacement_target_changed", "message": "The authorized server changed before replacement."}
+		## The launch can take minutes (uvx downloading the new version), and
+		## another editor may have connected meanwhile.
+		if only_if_unshared:
+			live = _probe_with_capability(port, capability, int(payload.timeout_ms))
+			var same := _replacement_target_matches(target, live, capability)
+			if not same or _may_serve_another_editor(port, capability, int(payload.timeout_ms)):
+				PortResolver.kill_exact_processes(
+					[{"pid": int(launch.pid), "fingerprint": str(launch.fingerprint)}], true
+				)
+				if same:
+					return _shared_target_result(target)
+				return {"ok": false, "reason": "replacement_target_changed", "message": "The authorized server changed before replacement."}
 	var killed := PortResolver.kill_exact_processes(
 		[{"pid": pid, "fingerprint": fingerprint}],
 		true,
@@ -1633,6 +1655,29 @@ func _effect_replace(payload: Dictionary) -> Dictionary:
 		var occupancy := PortResolver.wait_for_port_free(port, 5.0)
 		return {"ok": occupancy == PortResolver.PortOccupancy.FREE, "reason": ""}
 	return {"ok": true, "reason": "", "launch": launch}
+
+
+## Whether an editor other than this one may be connected to the server just
+## proven on `port`. True unless the server itself says otherwise: a server
+## that does not answer is treated as shared.
+static func _may_serve_another_editor(port: int, capability: Dictionary, timeout_ms: int) -> bool:
+	var editors := ServerEditorQuery.connected_editor_pids(port, str(capability.get("http", "")), timeout_ms)
+	if not bool(editors.get("ok", false)):
+		return true
+	return editors.pids.any(func(pid: int) -> bool: return pid != OS.get_process_id())
+
+
+## The same block the probe reported, so the dock offers the same choices.
+## `shared` stops the post-update rule from trying again on this block.
+static func _shared_target_result(target: Dictionary) -> Dictionary:
+	var kept := target.duplicate(true)
+	kept["shared"] = true
+	return {
+		"ok": false,
+		"reason": "incompatible",
+		"message": "Port %d is in use by godot-ai v%s." % [int(target.get("port", 0)), str(target.get("version", ""))],
+		"target": kept,
+	}
 
 
 ## Poll the launched server's startup report until it says the port wait is
@@ -2505,6 +2550,9 @@ func get_status_dict() -> Dictionary:
 		"conflict_instance_id": str(_episode.get("blocked_target", {}).get("instance_id", "")),
 		"conflict_project": str(_episode.get("blocked_target", {}).get("editor_project", "")),
 		"conflict_owner_type": str(_episode.get("blocked_target", {}).get("owner_type", "")),
+		## An automatic replacement was refused because another editor uses
+		## this server, or because the server would not say.
+		"conflict_shared": bool(_episode.get("blocked_target", {}).get("shared", false)),
 		## Processes the probe saw on the port. Wording only, never authority.
 		"conflict_pids": (_episode.get("blocked_target", {}).get("pids", []) as Array).duplicate(),
 		## Wording-only hint from the untrusted pre-v4 peek; never authority.
