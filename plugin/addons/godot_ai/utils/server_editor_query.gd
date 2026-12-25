@@ -49,11 +49,12 @@ static func pids_from_result(result: Variant) -> Dictionary:
 	var content: Variant = result.contents[0]
 	if not content is Dictionary or not content.get("text") is String:
 		return {"ok": false}
-	var parsed: Variant = JSON.parse_string(content.text)
-	if not parsed is Dictionary or not parsed.get("sessions") is Array:
+	## An instance parse, because parse_string logs an engine error on bad text.
+	var json := JSON.new()
+	if json.parse(content.text) != OK or not json.data is Dictionary or not json.data.get("sessions") is Array:
 		return {"ok": false}
 	var pids: Array[int] = []
-	for session in parsed.sessions:
+	for session in json.data.sessions:
 		if not session is Dictionary:
 			return {"ok": false}
 		var pid: Variant = session.get("editor_pid")
