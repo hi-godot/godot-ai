@@ -5,7 +5,18 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](releasing.md).
 
-## Unreleased
+## 4.6.6 (2026-12-26)
+
+### Fixed
+
+- Updating no longer mistakes this editor's own server for another editor's.
+  This happened when Godot was reopened, or the plugin reloaded, while an AI
+  app was connected. The dock then said "Another editor is still running",
+  moved to temporary ports, and left the AI app on the old server. Now the
+  old server is replaced on the same ports unless another editor is using it
+  ([#1463](https://github.com/hi-godot/godot-ai/issues/1463)).
+
+## 4.6.5 (2026-12-26)
 
 ### Fixed
 

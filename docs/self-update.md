@@ -145,11 +145,16 @@ alone. Temporary ports survive plugin reloads until you change ports or
 close the editor. If no pair is free, setup pauses before any client settings
 change. Close an unused editor and retry setup.
 
-When an AI client's bridge started the shared server, the updated editor asks
-that server which editors are connected. If there are no others, it replaces the
-server and the bridge follows. If another editor is connected, or the server
-does not answer, the old server keeps running and the dock offers
-**Replace Server…**.
+An editor can also be using a server it does not own: one an AI client's bridge
+started, or one that it, or an earlier run of it, left running for an attached
+AI client when the plugin reloaded or Godot closed. The updated editor asks that
+server which editors are connected. If there are no others, and the server is
+the version just replaced or an older one of the same major, it replaces the
+server on the same ports and the bridge follows. If another editor is
+connected to a server an editor started, the temporary ports above apply. In
+every other case the old server keeps running and the dock offers
+**Replace Server…**: another editor uses a server a bridge started, the server
+does not answer, or it is newer or of another major.
 
 Choose **Clients & Tools → Use With This Editor** to switch an AI app.
 The client list shows manual setup instructions for apps such as Zed.
