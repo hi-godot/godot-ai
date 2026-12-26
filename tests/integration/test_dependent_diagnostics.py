@@ -121,7 +121,7 @@ async def test_opt_in_dependent_diagnostics(tmp_path, monkeypatch):
         async with _editor(client, godot, project, log) as (tool, _session):
             assert (await tool("scene_open", path="res://main.tscn"))["path"] == "res://main.tscn"
             suite = await tool("test_run", suite="dependent_diagnostics", verbose=True)
-            assert suite["passed"] == 4 and suite["failed"] == suite["skipped"] == 0, suite
+            assert suite["passed"] == 5 and suite["failed"] == suite["skipped"] == 0, suite
             (tmp_path / "budget_unit.json").write_text(json.dumps(suite), encoding="utf-8")
             unused = await tool("script_create", path=path, content=LIB)
             assert unused["diagnostics_scope"] == "this_file"
@@ -286,3 +286,147 @@ async def test_class_name_tab_discovery(tmp_path, monkeypatch):
             assert {row["path"] for row in result["dependents_broken"]} == {
                 caller, "res://dep_test/caller_path.gd", "res://dep_test/caller_uid.gd",
             }, result
+
+
+
+async def test_class_name_lexical_header_discovery(tmp_path, monkeypatch):
+    godot = godot_bin_or_skip()
+    _isolate_editor(monkeypatch, tmp_path / "profile", godot)
+    project = tmp_path / "project"
+    named = "res://dep_test/lib.gd"
+    unnamed = "res://dep_test/unnamed.gd"
+    unnamed_caller = "res://dep_test/unnamed_caller.gd"
+    log = tmp_path / "editor.log"
+    rows = {}
+    async with _backend() as (client, http_port, ws_port):
+        _project(project, http_port, ws_port)
+        dep = project / "dep_test"
+        named_source = LIB.replace("class_name DepTestLib", "class_name DepTestLib#note")
+        unnamed_source = (
+            'extends RefCounted\nconst DOC = """\nclass_name NotAClass\n"""\n'
+            'static func speed() -> int:\n    return 17\n'
+        )
+        (dep / "lib.gd").write_text(named_source, encoding="utf-8")
+        (dep / "unnamed.gd").write_text(unnamed_source, encoding="utf-8")
+        (dep / "unnamed_caller.gd").write_text(
+            f'extends Node\nconst Lib = preload("{unnamed}")\n'
+            'func probe() -> int:\n    return Lib.speed()\n', encoding="utf-8",
+        )
+        async with _editor(client, godot, project, log) as (tool, _session):
+            assert (await tool("scene_open", path="res://main.tscn"))["path"] == "res://main.tscn"
+            for path, key, old_text, new_text in [
+                (named, "inline_comment", "get_speed()", "get_move_speed()"),
+                (unnamed, "literal", "speed()", "new_speed()"),
+            ]:
+                symbols = await tool("script_manage", op="find_symbols", params={"path": path})
+                result = await tool(
+                    "script_patch", path=path, old_text=old_text,
+                    new_text=new_text, check_dependents=True,
+                )
+                rows[key] = {"symbols": symbols, "result": result}
+            # A false declaration in a valid ordinary write must not trigger the
+            # existing registration hint either. Restore the unnamed source.
+            rows["unnamed_write"] = await tool(
+                "script_create", path=unnamed, content=unnamed_source,
+            )
+            (tmp_path / "lexical_result.json").write_text(
+                json.dumps(rows, indent=2), encoding="utf-8",
+            )
+            assert rows["inline_comment"]["symbols"]["class_name"] == "DepTestLib", rows
+            assert rows["literal"]["symbols"]["class_name"] == "", rows
+            for key, expected in [
+                ("inline_comment", {
+                    "res://dep_test/caller.gd", "res://dep_test/caller_path.gd",
+                    "res://dep_test/caller_uid.gd",
+                }),
+                ("literal", {unnamed_caller}),
+            ]:
+                result = rows[key]["result"]
+                assert result["diagnostics"] == [], result
+                _require_complete(result)
+                assert result["dependents_checked"] == (4 if key == "inline_comment" else 1), result
+                assert {row["path"] for row in result["dependents_broken"]} == expected, result
+            assert rows["unnamed_write"]["diagnostics"] == [], rows["unnamed_write"]
+            assert "class_registration" not in rows["unnamed_write"], rows["unnamed_write"]
+
+
+async def test_class_name_registration_transition_and_continuations(tmp_path, monkeypatch):
+    godot = godot_bin_or_skip()
+    _isolate_editor(monkeypatch, tmp_path / "profile", godot)
+    project = tmp_path / "project"
+    log = tmp_path / "editor.log"
+    rows = {}
+    async with _backend() as (client, http_port, ws_port):
+        _project(project, http_port, ws_port)
+        dep = project / "dep_test"
+        (dep / "icon.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">'
+            '<rect width="8" height="8" fill="#ffffff"/></svg>', encoding="utf-8",
+        )
+        sources = {
+            "header_icon": '@icon \\\n("res://dep_test/icon.svg")\nclass_name HeaderIcon\n',
+            "header_tool": '@tool \\\n\tclass_name HeaderTool\n',
+        }
+        for key, header in sources.items():
+            name = "HeaderIcon" if key == "header_icon" else "HeaderTool"
+            source = header + 'extends RefCounted\nstatic func speed() -> int:\n    return 17\n'
+            (dep / f"{key}.gd").write_text(source, encoding="utf-8")
+            (dep / f"{key}_caller.gd").write_text(
+                f'extends Node\nfunc probe() -> int:\n    return {name}.speed()\n',
+                encoding="utf-8",
+            )
+            sources[key] = source
+        async with _editor(client, godot, project, log) as (tool, _session):
+            assert (await tool("scene_open", path="res://main.tscn"))["path"] == "res://main.tscn"
+            for key, source in sources.items():
+                target = f"res://dep_test/{key}.gd"
+                caller = f"res://dep_test/{key}_caller.gd"
+                # Both the continued header and its class-only caller must be
+                # valid in the actual Godot parser before testing discovery.
+                baseline = await tool("script_create", path=target, content=source)
+                baseline_caller = await tool(
+                    "script_create", path=caller,
+                    content=(dep / f"{key}_caller.gd").read_text(encoding="utf-8"),
+                )
+                assert not any(d.get("level") == "error" for d in baseline["diagnostics"]), baseline
+                assert baseline_caller["diagnostics"] == [], baseline_caller
+                symbols = await tool("script_manage", op="find_symbols", params={"path": target})
+                result = await tool(
+                    "script_patch", path=target, old_text="speed()",
+                    new_text="new_speed()", check_dependents=True,
+                )
+                rows[key] = {
+                    "baseline": baseline, "baseline_caller": baseline_caller,
+                    "symbols": symbols, "result": result,
+                }
+            # The old real class is replaced by a standalone documentation
+            # literal with the identical text, not an actual declaration.
+            # Pre/post class-registration guard must detect the removal.
+            previous = await tool("script_create", path="res://dep_test/lib.gd", content=LIB)
+            assert previous["diagnostics"] == [], previous
+            decoy = '"""\nclass_name DepTestLib\n"""\n' + LIB.split("\n", 1)[1]
+            transition = await tool(
+                "script_create", path="res://dep_test/lib.gd",
+                content=decoy, check_dependents=True,
+            )
+            transition_symbols = await tool(
+                "script_manage", op="find_symbols", params={"path": "res://dep_test/lib.gd"},
+            )
+            rows["transition"] = {"result": transition, "symbols": transition_symbols}
+            (tmp_path / "registration_continuation_result.json").write_text(
+                json.dumps(rows, indent=2), encoding="utf-8",
+            )
+            assert not any(d.get("level") == "error" for d in transition["diagnostics"]), transition
+            assert transition["dependents_status"] == "partial", transition
+            reasons = transition["dependents_partial_reasons"]
+            assert "class_registration_changed" in reasons, transition
+            assert transition_symbols["class_name"] == "", transition_symbols
+            for key, name in [("header_icon", "HeaderIcon"), ("header_tool", "HeaderTool")]:
+                assert rows[key]["symbols"]["class_name"] == name, rows[key]
+                result = rows[key]["result"]
+                assert result["diagnostics"] == [], result
+                _require_complete(result)
+                assert result["dependents_checked"] == 1, result
+                assert {row["path"] for row in result["dependents_broken"]} == {
+                    f"res://dep_test/{key}_caller.gd",
+                }, result

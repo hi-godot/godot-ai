@@ -200,29 +200,156 @@ static func _cleanup_paths(path: String, is_csharp: bool) -> Array:
 	return [path, path + ".uid"]
 
 
-## Extract the `class_name` a script declares, or "" if none. A cheap line scan
-## (no full parse) for create_script's "scan_required" hint. Stops at the first
-## space/tab or comma so all three valid forms yield just the name:
-## `class_name Foo`, `class_name Foo extends Bar`, and the icon form
-## `class_name Foo, "res://icon.svg"`.
-static func _class_name_from_line(line: String) -> String:
-	if not (line.begins_with("class_name ") or line.begins_with("class_name\t")):
+## Return the end of a backslash-newline continuation, or the unchanged
+## position. GDScript accepts LF and CRLF here.
+static func _header_continuation_end(content: String, pos: int) -> int:
+	if content.substr(pos, 2) == "\\\n":
+		return pos + 2
+	if content.substr(pos, 3) == "\\\r\n":
+		return pos + 3
+	return pos
+
+
+## Skip one single- or triple-quoted literal, including embedded newlines.
+## An odd run of backslashes escapes the first quote, including in raw strings.
+## Searching for delimiters avoids walking large literal bodies character by character.
+static func _skip_header_literal(content: String, pos: int) -> int:
+	var quote := content[pos]
+	var delimiter := quote.repeat(3) if content.substr(pos, 3) == quote.repeat(3) else quote
+	var start := pos + delimiter.length()
+	var cursor := start
+	while true:
+		var close := content.find(delimiter, cursor)
+		if close < 0:
+			return content.length()
+		var before := close - 1
+		while before >= start and content[before] == "\\":
+			before -= 1
+		if (close - before - 1) % 2 == 0:
+			return close + delimiter.length()
+		cursor = close + 1
+	return content.length()
+
+
+## Skip header trivia, reporting whether an explicit logical-line continuation
+## led to the next token. Inline mode does not consume an ordinary newline.
+static func _skip_header_trivia(content: String, pos: int, inline: bool = false) -> Vector2i:
+	var continued := false
+	while pos < content.length():
+		var ch := content[pos]
+		if ch in [" ", "\t"] or ((not inline or continued) and ch in ["\r", "\n"]):
+			pos += 1
+		elif not inline and ch == ";":
+			continued = false
+			pos += 1
+		elif (not inline or continued) and ch == "#":
+			var newline := content.find("\n", pos)
+			pos = content.length() if newline < 0 else newline + 1
+		else:
+			var next := _header_continuation_end(content, pos)
+			if next == pos:
+				break
+			continued = true
+			pos = next
+	return Vector2i(pos, int(continued))
+
+
+## Skip an extends statement or the argument list of a header annotation.
+## Quotes and comments are lexical, not declaration text.
+static func _skip_header_clause(content: String, pos: int, annotation: bool) -> int:
+	var depth := 0
+	while pos < content.length():
+		var ch := content[pos]
+		if ch in ["'", "\""]:
+			pos = _skip_header_literal(content, pos)
+			continue
+		if ch == "#":
+			var newline := content.find("\n", pos)
+			pos = content.length() if newline < 0 else newline
+			continue
+		var continuation := _header_continuation_end(content, pos)
+		if continuation != pos:
+			pos = continuation
+			continue
+		if ch == "(":
+			depth += 1
+		elif ch == ")":
+			depth -= 1
+			if annotation and depth == 0:
+				return pos + 1
+		elif depth == 0 and ch in ["\r", "\n", ";"]:
+			return pos + 1
+		pos += 1
+	return pos
+
+
+static func _header_class_identifier(content: String, pos: int) -> String:
+	# A keyword boundary is required. Only a continued logical line may
+	# contain a newline or comment before the identifier.
+	var start := pos
+	pos = _skip_header_trivia(content, pos, true).x
+	if pos == start:
 		return ""
-	var rest := line.substr("class_name".length()).strip_edges()
-	var cut := rest.length()
-	for i in rest.length():
-		var ch := rest[i]
-		if ch == " " or ch == "\t" or ch == ",":
-			cut = i
-			break
-	return rest.substr(0, cut)
+	start = pos
+	# Preserve the legacy comma/icon and same-line extends forms. A comment
+	# requires no preceding whitespace; it terminates the identifier too.
+	while pos < content.length() and content[pos] not in [" ", "\t", "\r", "\n", "#", ",", ";", "\\"]:
+		pos += 1
+	if pos < content.length() and content[pos] == "\\" and _header_continuation_end(content, pos) == pos:
+		return ""
+	var name := content.substr(start, pos - start)
+	return name if name.is_valid_unicode_identifier() else ""
 
 
+## Extract the root class declaration, not text in a comment, literal or inner
+## class. GDScript's root header may contain annotations, standalone strings
+## and extends before class_name. Do not scan the script body: this is a small
+## lexical header reader, not a second GDScript parser; diagnostics still
+## determine whether the written script is valid.
 static func _extract_class_name(content: String) -> String:
-	for raw_line in content.split("\n"):
-		var declared := _class_name_from_line(raw_line.strip_edges())
-		if not declared.is_empty():
-			return declared
+	var pos := 1 if content.begins_with(String.chr(0xfeff)) else 0
+	var continued_annotation := false
+	while pos < content.length():
+		var trivia := _skip_header_trivia(content, pos)
+		pos = trivia.x
+		var continued := continued_annotation or trivia.y != 0
+		continued_annotation = false
+		if pos >= content.length():
+			break
+		# An indented statement is not a root header declaration. Spaces
+		# after a same-line annotation or semicolon are not indentation.
+		var before := pos - 1
+		while before >= 0 and content[before] in [" ", "\t"]:
+			before -= 1
+		if not continued and before < pos - 1 \
+				and (before < 0 or content[before] in ["\n", "\r", String.chr(0xfeff)]):
+			break
+		var ch := content[pos]
+		if content.substr(pos, 10) == "class_name":
+			return _header_class_identifier(content, pos + 10)
+		if content.substr(pos, 7) == "extends" and pos + 7 < content.length() \
+				and (content[pos + 7] in [" ", "\t", "'", "\""] \
+				or _header_continuation_end(content, pos + 7) != pos + 7):
+			pos = _skip_header_clause(content, pos + 7, false)
+		elif ch == "@":
+			pos += 1
+			while pos < content.length() and content[pos] not in [" ", "\t", "\r", "\n", "(", "#", ";", "\\"]:
+				pos += 1
+			var annotation_trivia := _skip_header_trivia(content, pos, true)
+			pos = annotation_trivia.x
+			if pos < content.length() and content[pos] == "(":
+				pos = _skip_header_clause(content, pos, true)
+			else:
+				# @tool followed by a continued class_name may legitimately
+				# place the declaration on an indented physical line.
+				continued_annotation = annotation_trivia.y != 0
+		elif ch in ["'", "\""]:
+			pos = _skip_header_literal(content, pos)
+		elif ch == "r" and pos + 1 < content.length() and content[pos + 1] in ["'", "\""]:
+			pos = _skip_header_literal(content, pos + 1)
+		else:
+			# The first non-header code starts the body.
+			break
 	return ""
 
 
@@ -800,17 +927,12 @@ func find_symbols(params: Dictionary) -> Dictionary:
 	var functions: Array[Dictionary] = []
 	var signals_list: Array[String] = []
 	var exports: Array[Dictionary] = []
-	var class_name_str := ""
+	var class_name_str := _extract_class_name(content)
 	var extends_str := ""
 
 	var lines := content.split("\n")
 	for i in lines.size():
 		var line := lines[i].strip_edges()
-
-		# One shared class-name parser for discovery, registration hints and outline.
-		var declared := _class_name_from_line(line)
-		if not declared.is_empty():
-			class_name_str = declared
 
 		# extends
 		if line.begins_with("extends "):
