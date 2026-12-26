@@ -571,6 +571,14 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: python script/ci-game-capture-smoke
 
+      - name: Pre-release smoke of the new fixes
+        timeout-minutes: 12
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONUTF8: "1"
+        run: python script/smoke-next-release
+
       - name: Report rendering driver
         if: always()
         shell: bash

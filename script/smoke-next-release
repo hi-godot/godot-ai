@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Pre-release smoke for #1455, #1456 and #1457 against a live windowed editor."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import struct
+import sys
+import time
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "script"))
+from _transport_auth import raw_capability  # noqa: E402
+from fastmcp import Client  # noqa: E402
+from fastmcp.client.auth import BearerAuth  # noqa: E402
+
+URL = "http://127.0.0.1:8642/mcp"
+DIR = ROOT / "tests" / "godot" / "_smoke_release"
+RES = "res://_smoke_release"
+# The old waits were 8 s (screenshot), 10 s (command), 20 s (not ready), 30 s (sequence).
+FAST = 5.0
+SCENE = (
+    "[gd_scene load_steps=2 format=3]\n"
+    '[ext_resource type="Script" path="%s/%s.gd" id="1"]\n'
+    '[node name="Smoke" type="Node2D"]\nscript = ExtResource("1")\n'
+)
+FIXTURES = {
+    "process_break": (
+        "extends Node2D\nfunc _process(_d):\n\tif Input.is_key_pressed(KEY_B):\n"
+        "\t\tvar n = null\n\t\tn.boom()\n"
+    ),
+    "ready_break": "extends Node2D\nfunc _ready():\n\tvar n = null\n\tn.boom()\n",
+    "input_quit": (
+        "extends Node2D\nfunc _input(e):\n\tif e is InputEventKey and e.pressed:\n"
+        "\t\tif e.keycode == KEY_Q:\n\t\t\tget_tree().quit()\n"
+        "\t\tif e.keycode == KEY_N:\n\t\t\tvar n = null\n\t\t\tn.boom()\n"
+    ),
+}
+SEQUENCE = [
+    {"at_frame": 0, "action": "ui_accept", "pressed": True},
+    {"at_frame": 120, "action": "ui_accept", "pressed": False},
+]
+failures: list[str] = []
+
+
+def big_png(path: Path) -> None:
+    """Write a valid stored (uncompressed) RGB image of about 750 KiB."""
+    side = 512
+    raw = b"".join(b"\0" + bytes((x * y) % 251 for x in range(side * 3)) for y in range(side))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(kind + data)
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+    head = struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head)
+        + chunk(b"IDAT", zlib.compress(raw, 0)) + chunk(b"IEND", b"")
+    )
+    assert path.stat().st_size > 700_000
+
+
+def check(label: str, ok: bool, detail: str) -> None:
+    print(f"{'PASS' if ok else 'FAIL'} {label} :: {detail[:400]}", flush=True)
+    if not ok:
+        failures.append(label)
+
+
+async def main() -> None:
+    auth = BearerAuth(raw_capability(URL))
+    async with Client(URL, auth=auth, timeout=90) as client:
+
+        async def call(tool: str, args: dict) -> tuple[bool, str, float, bool]:
+            began = time.monotonic()
+            result = await client.call_tool(tool, args, raise_on_error=False)
+            text = " ".join(getattr(c, "text", "") or "" for c in result.content)
+            image = any(getattr(c, "type", "") == "image" for c in result.content)
+            return result.is_error, text, time.monotonic() - began, image
+
+        def game(op: str, **params):
+            return call("game_manage", {"op": op, "params": params})
+
+        def files(op: str, **params):
+            return call("filesystem_manage", {"op": op, "params": params})
+
+        def shot():
+            return call("editor_screenshot", {"source": "game"})
+
+        async def run(name: str) -> None:
+            await call("project_run", {"mode": "custom", "scene": f"{RES}/{name}.tscn"})
+
+        async def ready(name: str) -> None:
+            await run(name)
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
+                state = await call("editor_state", {})
+                if '"game_capture_ready":true' in state[1].replace(" ", ""):
+                    return
+                await asyncio.sleep(0.5)
+            raise SystemExit(f"game {name} never became ready: {state[1][:400]}")
+
+        async def stop() -> None:
+            await call("project_manage", {"op": "stop"})
+            await asyncio.sleep(1.5)
+
+        def fast(label: str, reply, want_error: bool | None = None, limit: float = FAST) -> None:
+            error, text, took, image = reply
+            ok = took < limit and (want_error is None or error == want_error)
+            check(label, ok, f"{took:.2f}s error={error} image={image} {text[:260]!r}")
+
+        # Godot's startup script-documentation thread reads the file tree that a scan
+        # replaces, and the editor can crash if both run at once (also on 4.6.4).
+        await asyncio.sleep(20)
+        # Discovery must be complete before a move; the fixtures were just written.
+        await files("scan")
+
+        # #1455: assets over 256 KiB.
+        source = DIR / "big.png"
+        for op, args, there, gone in (
+            ("move", {"path": f"{RES}/big.png", "new_path": f"{RES}/sub/big.png"},
+             "sub/big.png", "big.png"),
+            ("rename", {"path": f"{RES}/sub/big.png", "new_name": "large.png"},
+             "sub/large.png", "sub/big.png"),
+            ("remove", {"path": f"{RES}/sub/large.png", "permanent": True},
+             None, "sub/large.png"),
+        ):
+            error, text, took, _ = await files(op, **args)
+            ok = (not error and not (DIR / gone).exists()
+                  and (there is None or (DIR / there).stat().st_size > 700_000))
+            check(f"1455 {op} a {source.name} over 256 KiB", ok, f"{took:.2f}s {text[:260]!r}")
+
+        # #1457: Windows line endings and the reasons for a refusal.
+        script = DIR / "crlf.gd"
+        path = f"{RES}/crlf.gd"
+        error, text, _, _ = await call("script_patch", {
+            "path": path,
+            "old_text": "var a := 1\nvar b := 2",
+            "new_text": "var a := 3\nvar b := 4",
+        })
+        body = script.read_bytes()
+        good = body == b"extends Node\r\nvar a := 3\r\nvar b := 4\r\nfunc f():\r\n\tpass\r\n"
+        check("1457 multi-line patch keeps CRLF", not error and good, f"{text[:160]!r} {body!r}")
+        for label, old, new, code in (
+            ("missing text", "nothing like this", "x", "PATCH_TEXT_NOT_FOUND"),
+            ("already applied", "var a := 1", "var a := 3", "PATCH_TEXT_ALREADY_APPLIED"),
+            ("indentation", "func f():\n    pass", "func f():\n\treturn", "PATCH_TEXT_WHITESPACE"),
+        ):
+            error, text, _, _ = await call(
+                "script_patch", {"path": path, "old_text": old, "new_text": new}
+            )
+            check(f"1457 {label} says why", error and code in text, text[:300])
+
+        # #1456: a paused or stopped game answers at once.
+        await ready("process_break")
+        fast("1456 healthy game screenshot", await shot(), False, 30.0)
+        fast("1456 key that breaks the game", await game("input_key", key="B", pressed=True))
+        reply = await shot()
+        fast("1456 screenshot of the paused game", reply)
+        check("1456 paused screenshot returns the last frame", reply[3], reply[1])
+        fast("1456 command to the paused game", await game("get_scene_tree"))
+        fast("1456 sequence to the paused game", await game("input_sequence", steps=SEQUENCE), True)
+        await stop()
+
+        await ready("process_break")
+        pending = asyncio.create_task(game("input_sequence", steps=SEQUENCE))
+        await asyncio.sleep(0.3)
+        await game("input_key", key="B", pressed=True)
+        fast("1456 sequence caught by a break", await pending)
+        await stop()
+
+        await ready("input_quit")
+        fast("1456 input handler fails", await game("input_key", key="N", pressed=True))
+        fast("1456 screenshot after it", await shot())
+        await stop()
+
+        await ready("input_quit")
+        pending = asyncio.create_task(game("input_sequence", steps=SEQUENCE))
+        await asyncio.sleep(0.3)
+        await game("input_key", key="Q", pressed=True)
+        fast("1456 game quits during a sequence", await pending)
+        await stop()
+
+        # The game window's own start time counts here, so allow a slow runner.
+        await run("ready_break")
+        await asyncio.sleep(15)
+        fast("1456 screenshot of a game that failed in _ready", await shot())
+        await stop()
+
+
+def prepare() -> None:
+    DIR.mkdir()
+    (DIR / "sub").mkdir()
+    for name, body in FIXTURES.items():
+        (DIR / f"{name}.gd").write_bytes(body.encode())
+        (DIR / f"{name}.tscn").write_bytes((SCENE % (RES, name)).encode())
+    (DIR / "crlf.gd").write_bytes(
+        b"extends Node\r\nvar a := 1\r\nvar b := 2\r\nfunc f():\r\n\tpass\r\n"
+    )
+    big_png(DIR / "big.png")
+
+
+prepare()
+try:
+    asyncio.run(main())
+finally:
+    shutil.rmtree(DIR, ignore_errors=True)
+print(json.dumps({"failures": failures}))
+sys.exit(1 if failures else 0)
