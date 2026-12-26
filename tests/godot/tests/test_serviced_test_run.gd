@@ -410,3 +410,7 @@ func test_suite_filter_given_as_a_file_names_the_suite() -> void:
 	var file: String = unnamed.get_script().resource_path.get_file()
 	var unnamed_error: Dictionary = TestHandlerScript.unknown_suite_error(file, [unnamed]).error
 	assert_contains(unnamed_error.message, "unique name")
+	for name in ["test_serviced_test_run.gd", "res://other/test_serviced_test_run.gd"]:
+		var suites := [self, self] if name.get_base_dir().is_empty() else [self]
+		var error: Dictionary = TestHandlerScript.unknown_suite_error(name, suites).error
+		assert_eq(error.data.sub_code, "TEST_SUITE_UNKNOWN", "%s does not say which file is meant" % name)
