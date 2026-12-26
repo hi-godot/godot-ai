@@ -548,6 +548,13 @@ func clear_debug_break() -> void:
 	_break_record_synthesized = false
 
 
+## True when the bound game itself is parked. `_break_active` alone can come from
+## another attached game: the script debugger's own signal names no session.
+func _bound_game_is_parked() -> bool:
+	var session: EditorDebuggerSession = _game_session()
+	return _break_active and (session == null or session.is_breaked())
+
+
 func _schedule_break_settle() -> void:
 	if not _pending.values().any(func(entry: Dictionary) -> bool:
 		return str(entry.get("kind", "")) in ["screenshot", "game_command"]
@@ -567,7 +574,7 @@ func _schedule_break_settle() -> void:
 ## script fail never returns. Ask again for the screenshot, which now takes the
 ## last drawn frame, and report the break for the command.
 func _settle_requests_caught_by_break(run_token: int, started_msec: int) -> void:
-	if not _break_active or run_token != _game_run_token or started_msec != _break_started_msec:
+	if not _bound_game_is_parked() or run_token != _game_run_token or started_msec != _break_started_msec:
 		return
 	## A failed game_eval breaks the game too, and the plugin resumes it once the
 	## failure is read. Look again when no eval is pending.
@@ -1119,34 +1126,41 @@ func _settle_capture_ready(
 	tree: SceneTree, request_id: String, max_resolution: int,
 	connection: McpConnection, timeout_sec: float,
 ) -> void:
-	await _await_capture_ready(tree)
-	if not is_game_capture_ready():
-		_send_error_response(connection, request_id,
-			_explain_not_live(get_game_status(-1, GAME_READY_WAIT_SEC), ErrorCodes.INTERNAL_ERROR))
+	if not await _await_capture_ready(tree, request_id, connection):
 		return
 	_send_take_screenshot(tree, request_id, max_resolution, connection, timeout_sec)
 
 
 ## Wait until the game helper has registered, the game parks at a break, the run
-## ends (#1358), or GAME_READY_WAIT_SEC passes. The caller checks which.
-func _await_capture_ready(tree: SceneTree) -> void:
+## ends (#1358), or GAME_READY_WAIT_SEC passes. Replies and returns false unless
+## the game is ready and still the run the request was made against.
+func _await_capture_ready(tree: SceneTree, request_id: String, connection: McpConnection) -> bool:
 	var deadline := Time.get_ticks_msec() + int(GAME_READY_WAIT_SEC * 1000.0)
 	## #645: always yield at least one frame — the dispatcher registers the
 	## deferred request only after the handler returns DEFERRED_RESPONSE, so a
 	## same-frame error reply would be dropped as an expired request. The break
 	## check then bails out with the actionable break error instead of waiting
 	## out the full window (a game parked in a debugger break never beacons).
-	var had_run := _game_run_active
+	## A request made before any run is tracked belongs to the first one seen.
+	var run_token := _game_run_token if _game_run_active else -1
 	while true:
 		if _eval_ready_frame_waiter.is_valid():
 			await _eval_ready_frame_waiter.call()
 		else:
 			await tree.process_frame
-		if is_game_capture_ready() or _break_active or Time.get_ticks_msec() >= deadline:
-			return
-		if had_run and not _game_run_active:
-			return
-		had_run = _game_run_active
+		if run_token == -1 and _game_run_active:
+			run_token = _game_run_token
+		if run_token != -1 and _game_run_token != run_token:
+			_send_game_failure(connection, request_id, ErrorCodes.GAME_NOT_READY_SUB_RUN_CHANGED,
+				"The game was restarted before it was ready for this request. Retry against the current run.")
+			return false
+		if is_game_capture_ready():
+			return true
+		if _break_active or (run_token != -1 and not _game_run_active) or Time.get_ticks_msec() >= deadline:
+			_send_error_response(connection, request_id,
+				_explain_not_live(get_game_status(-1, GAME_READY_WAIT_SEC), ErrorCodes.INTERNAL_ERROR))
+			return false
+	return false
 
 
 ## Send the mcp:take_screenshot message and arm the reply timeout.
@@ -1164,6 +1178,7 @@ func _send_take_screenshot(
 			"No active debugger session — is the game actually running and started from this editor?")
 		return
 
+	var at_break := _bound_game_is_parked()
 	var timer: SceneTreeTimer = tree.create_timer(timeout_sec)
 	var timeout_callable := func() -> void: _on_timeout(request_id)
 	timer.timeout.connect(timeout_callable)
@@ -1173,13 +1188,13 @@ func _send_take_screenshot(
 		"max_resolution": max_resolution,
 		"sent_msec": Time.get_ticks_msec(),
 		## A game parked at a break draws no frame to wait for (#1358).
-		"at_break": _break_active,
+		"at_break": at_break,
 		"connection": connection,
 		"timer": timer,
 		"timeout_callable": timeout_callable,
 	}
 
-	session.send_message("mcp:take_screenshot", [request_id, max_resolution, _break_active])
+	session.send_message("mcp:take_screenshot", [request_id, max_resolution, at_break])
 	if _log_buffer:
 		_log_buffer.log("[debug] -> mcp:take_screenshot (%s)" % request_id)
 
@@ -2001,7 +2016,7 @@ func _begin_game_debug_control(
 		_send_error_response(connection, request_id,
 			_explain_not_live(get_game_status(-1, GAME_READY_WAIT_SEC), ErrorCodes.INTERNAL_ERROR))
 		return
-	if _break_active and action == "next_frame":
+	if action == "next_frame" and _bound_game_is_parked():
 		_send_error_response(connection, request_id, _explain_not_live(get_game_status()))
 		return
 	if action != "debug_status":
@@ -2343,10 +2358,7 @@ func _settle_game_command_ready(
 	tree: SceneTree, op: String, params: Dictionary, request_id: String,
 	connection: McpConnection, timeout_sec: float,
 ) -> void:
-	await _await_capture_ready(tree)
-	if not is_game_capture_ready():
-		_send_error_response(connection, request_id,
-			_explain_not_live(get_game_status(-1, GAME_READY_WAIT_SEC), ErrorCodes.INTERNAL_ERROR))
+	if not await _await_capture_ready(tree, request_id, connection):
 		return
 	_send_game_command(tree, op, params, request_id, connection, timeout_sec)
 
@@ -2368,7 +2380,7 @@ func _send_game_command(
 	## sequence that spans frames would apply its first inputs and then hang.
 	## Deferred, because the dispatcher drops a reply sent before the handler
 	## has returned.
-	if _break_active and op == "input_sequence" and _sequence_spans_frames(params):
+	if op == "input_sequence" and _bound_game_is_parked() and _sequence_spans_frames(params):
 		_send_error_response.call_deferred(connection, request_id, _explain_not_live(get_game_status()))
 		return
 
@@ -2381,7 +2393,7 @@ func _send_game_command(
 		var conn: McpConnection = pending_entry.connection
 		if conn == null or not is_instance_valid(conn):
 			return
-		if _break_active:
+		if _bound_game_is_parked():
 			_send_command_caught_by_break(conn, request_id, op)
 			return
 		_send_game_failure(conn, request_id, ErrorCodes.GAME_FAILURE_SUB_COMMAND_TIMEOUT,

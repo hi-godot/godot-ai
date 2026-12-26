@@ -1263,8 +1263,14 @@ func test_game_failures_keep_their_code_and_report_the_cause() -> void:
 class _IdleSessionPlugin:
 	extends McpDebuggerPlugin
 
+	## Stands in for the break state of a session that no game is attached to.
+	var parked := false
+
 	func _game_session() -> EditorDebuggerSession:
 		return get_session(0)
+
+	func _bound_game_is_parked() -> bool:
+		return parked or super._bound_game_is_parked()
 
 
 func test_command_and_control_timeouts_report_their_own_causes() -> void:
@@ -1339,6 +1345,22 @@ func test_ready_waits_stop_when_the_run_ends() -> void:
 	conn.free()
 
 
+func test_ready_waits_refuse_a_replacement_run() -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	plugin.begin_game_run()
+	plugin._eval_ready_frame_waiter = func() -> void:
+		plugin.end_game_run()
+		plugin.begin_game_run()
+		_mark_game_live(plugin)
+	await plugin._settle_game_command_ready(tree, "input_key", {}, "command", conn, 1.0)
+	plugin._eval_ready_frame_waiter = Callable()
+	assert_eq(conn.captured.size(), 1)
+	assert_eq(conn.captured[0].payload.error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_RUN_CHANGED)
+	conn.free()
+
+
 func test_break_answers_only_the_command_it_caught() -> void:
 	var plugin := McpDebuggerPlugin.new()
 	var conn := _StubConnection.new()
@@ -1392,6 +1414,8 @@ func test_actions_that_need_frames_are_refused_at_a_break() -> void:
 	var conn := _StubConnection.new()
 	_mark_game_live(plugin)
 	plugin.note_debug_break(false, "Invalid call.")
+	assert_false(plugin._bound_game_is_parked(), "another game's break does not park this one")
+	plugin.parked = true
 	plugin._send_game_command(tree, "input_sequence", {"steps": [{"action": "ui_accept", "at_frame": 5}]}, "sequence", conn, 60.0)
 	assert_true(conn.captured.is_empty(), "the dispatcher drops a reply sent before the handler returns")
 	plugin._begin_game_debug_control("next_frame", "step", conn, 60.0)
