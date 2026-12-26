@@ -362,6 +362,7 @@ static func _deferred_entry(client_id: String, details: Dictionary, context: Dic
 	if (
 		bool(details.get("owned", false)) and bool(endpoint.get("known", false))
 		and str(endpoint.get("host", "")).is_empty() and port != our_port
+		and port > 0 and port <= ClientConfigurator.MAX_PORT
 	):
 		return {
 			"id": client_id,

@@ -13,8 +13,9 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
   4.x version. Before, an app that missed one update, or that another
   project on the same port had already updated, was skipped at every later
   update until you clicked **Reconfigure**.
-- After an update, an AI app set to another port is listed with that port
-  instead of "client setup needed". Its settings are still left alone.
+- After an update within 4.x, an AI app set to another port is listed with
+  that port instead of "client setup needed". Its settings are still left
+  alone.
 
 ## 4.6.4 (2026-12-25)
 

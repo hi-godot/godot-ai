@@ -107,7 +107,10 @@ func test_deferred_entry_names_another_port_and_does_not_wait_for_the_user() -> 
 	})
 	var same_port := values.duplicate()
 	same_port[6] = "8005"
+	var no_such_port := values.duplicate()
+	no_such_port[6] = "65536"
 	for details in [
+		{"owned": true, "launch_values": no_such_port},
 		{"owned": true, "launch_values": same_port},
 		{"owned": false, "launch_values": values},
 		{"owned": true, "launch_values": PackedStringArray(["http://192.0.2.1:8001/mcp"])},
