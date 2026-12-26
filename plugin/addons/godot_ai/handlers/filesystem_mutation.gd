@@ -74,6 +74,8 @@ var _walked := 0
 var _first_walk := false
 var _walk_folders: Dictionary = {}
 var _streamed_owners: Dictionary = {}
+## Size and modified time of each affected asset over MAX_FILE_BYTES (#1359).
+var _large_members: Dictionary = {}
 ## A deadline can expire during the first read, before an owner is recorded.
 var _started_stream := false
 var _stream_refusal := ""
@@ -133,6 +135,7 @@ func run(params: Dictionary, operation: String, active: Callable = Callable()) -
 	_fingerprints.clear()
 	_large_owners.clear()
 	_streamed_owners.clear()
+	_large_members.clear()
 	_started_stream = false
 	_stream_refusal = ""
 	_stream_match = ""
@@ -206,6 +209,17 @@ func _run(params: Dictionary, operation: String) -> Dictionary:
 		if path.get_extension().to_lower() in OWNER_EXTENSIONS:
 			# Owner-extension targets are read and fingerprinted by the owner
 			# pass below; reading them here too would charge the byte budget twice.
+			continue
+		var member_length := _file_length(path)
+		if member_length < 0:
+			return _fault_result()
+		if member_length > MAX_FILE_BYTES:
+			# An image, sound or other asset is not searched for references, so
+			# only a change to it matters here. Hashing it twice could spend the
+			# deadline; its size and modified time are compared instead (#1359).
+			_large_members[path] = {"modified": FileAccess.get_modified_time(path), "size": member_length}
+			if not await _yield_if_needed():
+				return _fault_result()
 			continue
 		if await _read_bounded(path) == null:
 			return _fault_result()
@@ -887,14 +901,15 @@ func _large_owners_unchanged() -> bool:
 	# Streamed owners: compare content first, which yields, then size and
 	# modified time in one pass with no suspension. A save that lands during a
 	# yield above would otherwise go unseen, and nothing suspends between this
-	# pass and the disk effect.
+	# pass and the disk effect. Large affected assets get only this pass.
 	for path: String in _streamed_owners:
 		if not await _streamed_owner_content_unchanged(path, _streamed_owners[path]):
 			if _fault.is_empty():
 				_discovery_fault("Owner changed during discovery: %s" % path, Errors.DISCOVERY_SUB_CHANGED)
 			return false
-	for path: String in _streamed_owners:
-		var original: Dictionary = _streamed_owners[path]
+	var by_metadata := _streamed_owners.merged(_large_members)
+	for path: String in by_metadata:
+		var original: Dictionary = by_metadata[path]
 		var size := _file_length(path) if FileAccess.file_exists(path) else -1
 		if size != int(original.size) or FileAccess.get_modified_time(path) != int(original.modified):
 			if _fault.is_empty():
