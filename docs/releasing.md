@@ -15,7 +15,9 @@ Before preparing candidate A, explicitly set `dependency_cutoff` in
 `plugin/addons/godot_ai/plugin.cfg` to the reviewed release preparation time,
 formatted as `YYYY-MM-DDTHH:MM:SSZ`. Keep it unchanged in candidate B. Advancing
 it changes the dependency set eligible for resolution and requires new
-qualification. Startup never replaces it with the current time.
+qualification. A release may keep the previous cutoff on purpose, to ship the
+same dependencies; say so in its pull request. Startup never replaces it with
+the current time.
 
 Production uv launches pass this value as `--exclude-newer`, with
 `--exclude-newer-package godot-ai=false` exempting only our own distribution,
