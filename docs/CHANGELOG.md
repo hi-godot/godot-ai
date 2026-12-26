@@ -16,6 +16,10 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
 - After an update within 4.x, an AI app set to another port is listed with
   that port instead of "client setup needed". Its settings are still left
   alone.
+- `filesystem_manage` can move, rename and remove images, sounds and other
+  assets over 256 KiB, alone or inside a folder. Before, any such file was
+  refused with `DISCOVERY_OWNER_TOO_LARGE`
+  ([#1359](https://github.com/hi-godot/godot-ai/issues/1359)).
 
 ## 4.6.4 (2026-12-25)
 
