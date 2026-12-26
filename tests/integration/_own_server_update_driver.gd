@@ -52,7 +52,18 @@ func _process(_delta: float) -> void:
 			return
 		if not plugin.get("_update_manager").has_install_candidate() or dock._update_btn.disabled:
 			return
-		print("OWN_SERVER_TEST | owns its server before the update: ", plugin.call("has_managed_server"))
+		## The server must be the one this editor started and no longer owns. A
+		## backend the bridge started instead would take another path.
+		var left := Support.fetch_selected_status(plugin)
+		if left.is_empty():
+			return
+		var owned: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://owned.json"))
+		if (
+			plugin.call("has_managed_server") or left.get("owner_type") != "plugin"
+			or left.get("instance_id") != owned.instance
+		):
+			_finish(16, "the editor did not adopt the server it left running")
+			return
 		updating = true
 		dock._update_btn.pressed.emit()
 		dock._update_confirm.get_ok_button().pressed.emit()
