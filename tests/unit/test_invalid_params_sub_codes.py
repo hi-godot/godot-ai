@@ -38,6 +38,10 @@ async def _op(runtime, count: int, tags: list[str] | None = None, label: str = "
     return {}
 
 
+def _failing_op(runtime) -> dict:
+    raise TypeError("raised inside the op")
+
+
 @pytest.mark.parametrize(
     ("op", "params", "expected"),
     [
@@ -48,12 +52,17 @@ async def _op(runtime, count: int, tags: list[str] | None = None, label: str = "
         ("run", {"count": "x"}, "PARAMS_WRONG_TYPE"),
         ("run", {"count": 1, "extra": 2}, "PARAMS_UNEXPECTED"),
         ("run", {}, "PARAMS_MISSING"),
+        ("fail", {}, "PARAMS_REJECTED"),
     ],
 )
 async def test_refused_params_name_the_reason(op: str, params, expected: str) -> None:
     with pytest.raises(GodotCommandError) as caught:
         await dispatch_manage_op(
-            ops={"run": _op}, tool_name="demo_manage", runtime=None, op=op, params=params
+            ops={"run": _op, "fail": _failing_op},
+            tool_name="demo_manage",
+            runtime=None,
+            op=op,
+            params=params,
         )
     assert caught.value.data["sub_code"] == expected
     ## The server's own check can refuse any tool, so any tool may report it.

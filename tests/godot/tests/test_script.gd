@@ -573,6 +573,16 @@ func test_patch_script_matches_across_line_endings() -> void:
 	assert_eq(unix.content, "extends Node\nvar a = 3\nvar b = 4\n")
 
 
+func test_patch_script_replacement_takes_the_file_line_endings() -> void:
+	var grown := _patch_fixture("extends Node\r\nvar a = 1\r\n", "var a = 1", "var a = 1\nvar b = 2")
+	assert_eq(grown.content, "extends Node\r\nvar a = 1\r\nvar b = 2\r\n")
+	## A patch that only changes line endings, or a file with both kinds, is left as asked.
+	var converted := _patch_fixture("extends Node\r\nvar a = 1\r\n", "Node\r\nvar a = 1\r\n", "Node\nvar a = 1\n")
+	assert_eq(converted.content, "extends Node\nvar a = 1\n")
+	var mixed := _patch_fixture("extends Node\r\nvar a = 1\n", "var a = 1", "var a = 1\nvar b = 2")
+	assert_eq(mixed.content, "extends Node\r\nvar a = 1\nvar b = 2\n")
+
+
 func test_patch_script_says_why_the_text_was_not_found() -> void:
 	var original := "extends Node\n\nfunc f():\n\tvar a = 1\n\treturn a\n"
 	var spaces := _patch_fixture(original, "    var a = 1\n    return a", "\tpass")

@@ -18,6 +18,10 @@ static func locate(path: String, content: String, old_text: String, new_text: St
 		if count > 0:
 			old_text = file_old_text
 			new_text = _with_line_endings_of(content, new_text)
+	elif count > 0 and _has_one_line_ending(content) and _unix(old_text) != _unix(new_text):
+		# One line replaced by several must not leave mixed endings either. A
+		# patch that only changes line endings is taken as written.
+		new_text = _with_line_endings_of(content, new_text)
 	if count == 0:
 		return _not_found(path, content, old_text, new_text)
 	if count > 1 and not replace_all:
@@ -29,8 +33,18 @@ static func locate(path: String, content: String, old_text: String, new_text: St
 
 
 static func _with_line_endings_of(content: String, text: String) -> String:
-	var unix := text.replace("\r\n", "\n")
-	return unix.replace("\n", "\r\n") if "\r\n" in content else unix
+	return _unix(text).replace("\n", "\r\n") if "\r\n" in content else _unix(text)
+
+
+static func _unix(text: String) -> String:
+	return text.replace("\r\n", "\n")
+
+
+## False for a file with no line break, or with both kinds.
+static func _has_one_line_ending(content: String) -> bool:
+	var windows := content.count("\r\n")
+	var total := content.count("\n")
+	return total > 0 and (windows == 0 or windows == total)
 
 
 ## Say why old_text is missing, so the caller can correct it without guessing.

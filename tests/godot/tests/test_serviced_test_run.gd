@@ -406,3 +406,7 @@ func test_suite_filter_given_as_a_file_names_the_suite() -> void:
 		var error: Dictionary = TestHandlerScript.unknown_suite_error(name, [self]).error
 		assert_eq(error.data.sub_code, "TEST_SUITE_FILE_NAME")
 		assert_contains(error.message, "'%s'" % suite_name())
+	var unnamed := McpTestSuite.new()
+	var file: String = unnamed.get_script().resource_path.get_file()
+	var unnamed_error: Dictionary = TestHandlerScript.unknown_suite_error(file, [unnamed]).error
+	assert_contains(unnamed_error.message, "unique name")

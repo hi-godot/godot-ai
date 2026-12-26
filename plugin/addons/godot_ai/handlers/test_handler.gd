@@ -164,7 +164,7 @@ static func unknown_suite_error(suite_filter: String, suites: Array) -> Dictiona
 			sub_code = ErrorCodes.TEST_SUB_SUITE_FILE_NAME
 			message = "'%s' is a test file, not a suite name. Its suite_name() returns '%s': pass that as suite." % [suite_filter, suite.suite_name()]
 			if suite.suite_name() == "unnamed":
-				message = "'%s' is a test file whose suite has no name. Override suite_name() in it to run it alone, or pass suite='unnamed' to run every unnamed suite." % suite_filter
+				message = "'%s' is a test file whose suite has no name of its own. Override suite_name() in it with a unique name, then pass that as suite." % suite_filter
 			break
 	var err := ErrorCodes.make(ErrorCodes.INVALID_PARAMS, message)
 	err["error"]["data"] = {
