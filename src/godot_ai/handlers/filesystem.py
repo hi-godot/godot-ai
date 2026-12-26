@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from godot_ai.godot_client.client import GodotCommandError
+from godot_ai.handlers._dependent_write import send_dependent_write
 from godot_ai.handlers._readiness import require_writable_async
 from godot_ai.protocol.errors import ErrorCode
 from godot_ai.runtime.direct import DirectRuntime
@@ -22,8 +23,8 @@ async def filesystem_write_text(
     runtime: DirectRuntime, path: str, content: str = "", check_dependents: bool = False,
 ) -> dict:
     await require_writable_async(runtime)
-    return await runtime.send_command(
-        "write_file",
+    return await send_dependent_write(
+        runtime, "write_file",
         {
             "path": path, "content": content,
             **({"check_dependents": True} if check_dependents else {}),

@@ -205,18 +205,24 @@ static func _cleanup_paths(path: String, is_csharp: bool) -> Array:
 ## space/tab or comma so all three valid forms yield just the name:
 ## `class_name Foo`, `class_name Foo extends Bar`, and the icon form
 ## `class_name Foo, "res://icon.svg"`.
+static func _class_name_from_line(line: String) -> String:
+	if not (line.begins_with("class_name ") or line.begins_with("class_name\t")):
+		return ""
+	var rest := line.substr("class_name".length()).strip_edges()
+	var cut := rest.length()
+	for i in rest.length():
+		var ch := rest[i]
+		if ch == " " or ch == "\t" or ch == ",":
+			cut = i
+			break
+	return rest.substr(0, cut)
+
+
 static func _extract_class_name(content: String) -> String:
 	for raw_line in content.split("\n"):
-		var line := raw_line.strip_edges()
-		if line.begins_with("class_name "):
-			var rest := line.substr(11).strip_edges()
-			var cut := rest.length()
-			for i in rest.length():
-				var ch := rest[i]
-				if ch == " " or ch == "\t" or ch == ",":
-					cut = i
-					break
-			return rest.substr(0, cut)
+		var declared := _class_name_from_line(raw_line.strip_edges())
+		if not declared.is_empty():
+			return declared
 	return ""
 
 
@@ -801,17 +807,10 @@ func find_symbols(params: Dictionary) -> Dictionary:
 	for i in lines.size():
 		var line := lines[i].strip_edges()
 
-		# class_name — same cut logic as _extract_class_name so the
-		# `extends Bar` / icon-form tails don't leak into the symbol name.
-		if line.begins_with("class_name "):
-			var cn_rest := line.substr(11).strip_edges()
-			var cn_cut := cn_rest.length()
-			for ci in cn_rest.length():
-				var cn_ch := cn_rest[ci]
-				if cn_ch == " " or cn_ch == "\t" or cn_ch == ",":
-					cn_cut = ci
-					break
-			class_name_str = cn_rest.substr(0, cn_cut)
+		# One shared class-name parser for discovery, registration hints and outline.
+		var declared := _class_name_from_line(line)
+		if not declared.is_empty():
+			class_name_str = declared
 
 		# extends
 		if line.begins_with("extends "):

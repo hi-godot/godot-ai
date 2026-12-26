@@ -65,7 +65,9 @@ def register_script_tools(mcp: FastMCP) -> None:
             content: GDScript or C# source. Empty creates a blank file.
             session_id: Optional Godot session to target. Empty = active session.
             check_dependents: Opt-in before/after direct GDScript dependents check.
-                Bounded; reports newly broken files and partial status. Default False.
+                Bounded with soft native compile limits; reports newly broken files and
+                partial status. A timeout is an unknown write outcome; inspect editor
+                state before retrying. Default False.
         """
         runtime = DirectRuntime.from_context(ctx, session_id=session_id or None)
         return await script_handlers.script_create(
@@ -101,7 +103,9 @@ def register_script_tools(mcp: FastMCP) -> None:
             replace_all: Replace every occurrence. Default False.
             session_id: Optional Godot session to target. Empty = active session.
             check_dependents: Opt-in before/after direct GDScript dependents check.
-                Bounded; reports newly broken files and partial status. Default False.
+                Bounded with soft native compile limits; reports newly broken files and
+                partial status. A timeout is an unknown write outcome; inspect editor
+                state before retrying. Default False.
         """
         runtime = DirectRuntime.from_context(ctx, session_id=session_id or None)
         return await script_handlers.script_patch(

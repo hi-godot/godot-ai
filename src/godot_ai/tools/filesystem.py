@@ -19,7 +19,9 @@ Ops:
         entry for that one file (single-file update, not a full scan).
         Newly-created files include ``data.cleanup.rm`` for transient
         smoke tests; overwrite omits the field. Paths through a symlink or
-        junction are refused.
+        junction are refused. Opted-in .gd dependency checks are bounded
+        with soft native compile limits. A timeout is an unknown write
+        outcome; inspect editor state before retrying.
   • import_get(path)
         Read an already-imported asset's importer, options, Variant types,
         writable_options, revision and native import_valid status. Validation

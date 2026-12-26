@@ -121,7 +121,7 @@ async def test_opt_in_dependent_diagnostics(tmp_path, monkeypatch):
         async with _editor(client, godot, project, log) as (tool, _session):
             assert (await tool("scene_open", path="res://main.tscn"))["path"] == "res://main.tscn"
             suite = await tool("test_run", suite="dependent_diagnostics", verbose=True)
-            assert suite["passed"] == 3 and suite["failed"] == suite["skipped"] == 0, suite
+            assert suite["passed"] == 4 and suite["failed"] == suite["skipped"] == 0, suite
             (tmp_path / "budget_unit.json").write_text(json.dumps(suite), encoding="utf-8")
             unused = await tool("script_create", path=path, content=LIB)
             assert unused["diagnostics_scope"] == "this_file"
@@ -251,3 +251,38 @@ async def test_literal_caller_with_normalizable_target(tmp_path, monkeypatch):
                 assert set(restored["dependents_fixed"]) == {caller}, (key, restored)
     output = log.read_text(encoding="utf-8", errors="replace")
     assert 'Failed to load script "res://addons/godot_ai/' not in output
+
+
+async def test_class_name_tab_discovery(tmp_path, monkeypatch):
+    godot = godot_bin_or_skip()
+    _isolate_editor(monkeypatch, tmp_path / "profile", godot)
+    project = tmp_path / "project"
+    target = "res://dep_test/lib.gd"
+    caller = "res://dep_test/caller.gd"
+    log = tmp_path / "editor.log"
+    async with _backend() as (client, http_port, ws_port):
+        _project(project, http_port, ws_port)
+        (project / "dep_test/lib.gd").write_text(
+            LIB.replace("class_name DepTestLib", "class_name\tDepTestLib"), encoding="utf-8",
+        )
+        content = (project / "dep_test/caller.gd").read_text(encoding="utf-8")
+        assert "DepTestLib" in content and target not in content and "uid://" not in content
+        async with _editor(client, godot, project, log) as (tool, _session):
+            assert (await tool("scene_open", path="res://main.tscn"))["path"] == "res://main.tscn"
+            initial = await tool("script_create", path=caller, content=content)
+            assert initial["diagnostics"] == [], initial
+            symbols = await tool("script_manage", op="find_symbols", params={"path": target})
+            assert symbols["class_name"] == "DepTestLib", symbols
+            result = await tool(
+                "script_patch", path=target, old_text="get_speed()",
+                new_text="get_move_speed()", check_dependents=True,
+            )
+            (tmp_path / "tab_result.json").write_text(json.dumps({
+                "baseline": initial, "symbols": symbols, "result": result,
+            }, indent=2), encoding="utf-8")
+            assert result["diagnostics"] == [], result
+            _require_complete(result)
+            assert result["dependents_checked"] == 4, result
+            assert {row["path"] for row in result["dependents_broken"]} == {
+                caller, "res://dep_test/caller_path.gd", "res://dep_test/caller_uid.gd",
+            }, result

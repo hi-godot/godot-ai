@@ -2,6 +2,7 @@
 extends McpTestSuite
 
 const Diagnostics := preload("res://addons/godot_ai/utils/dependent_diagnostics.gd")
+const ScriptHandler := preload("res://addons/godot_ai/handlers/script_handler.gd")
 
 
 func suite_name() -> String:
@@ -40,7 +41,20 @@ func test_result_utf8_budget_is_deterministic() -> void:
 	for i in 50:
 		Diagnostics._append_result(state, broken, row)
 	assert_true(not broken.is_empty())
-	assert_true(state.result_bytes <= Diagnostics.MAX_RESULT_BYTES)
+	# Independently measure retained serialized output, not the admission counter.
+	var retained_bytes := 0
+	for item in broken:
+		retained_bytes += JSON.stringify(item).to_utf8_buffer().size() + 1
+	assert_true(retained_bytes <= Diagnostics.MAX_RESULT_BYTES)
+	assert_eq(state.result_bytes, retained_bytes)
 	assert_true(state.results_omitted > 0)
 	assert_eq(broken.size() + state.results_omitted, 50)
 	assert_true(state.reasons.has("diagnostic_output_budget"))
+
+
+func test_class_name_normal_whitespace_and_forms() -> void:
+	assert_eq(ScriptHandler._extract_class_name("class_name Foo\n"), "Foo")
+	assert_eq(ScriptHandler._extract_class_name("class_name\tFoo\n"), "Foo")
+	assert_eq(ScriptHandler._extract_class_name("class_name\t  Foo extends Node\n"), "Foo")
+	assert_eq(ScriptHandler._extract_class_name("class_name Foo, \"res://icon.svg\"\n"), "Foo")
+	assert_eq(ScriptHandler._extract_class_name("# class_name Foo\nclass_nameX Bar\n"), "")

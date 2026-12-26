@@ -206,7 +206,12 @@ limits yield an explicit partial result rather than a false clean assertion.
 Each check is limited to 50 candidate compilations per phase, 10,000 indexed
 entries, 8 MiB cumulative discovery reads, 1 MiB per script and 500 ms per
 phase (soft time limit: an individual synchronous native compile is not
-interruptible). The skipped count is a lower bound if the indexed scan
+interruptible). Opted-in GDScript writes use a 30-second transport budget;
+this is not a hard compile deadline. A timeout without an editor receipt
+means the write outcome is unknown, not a rollback or a partial result.
+Do not retry blindly: inspect the file/editor state first. Repeating an edit
+cannot recover its original before-state comparison. Ordinary writes keep
+normal transport behavior. The skipped count is a lower bound if the indexed scan
 itself was incomplete. A checked result is not transitive, scene, relative/dynamic
 reference or not-yet-indexed file coverage. The project read policy is reused;
 refused content is not returned and the check is partial. Broken/fixed results
