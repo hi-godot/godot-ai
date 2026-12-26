@@ -5,6 +5,17 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](releasing.md).
 
+## Unreleased
+
+### Fixed
+
+- Updating now also moves an AI app whose settings were left at an older
+  4.x version. Before, an app that missed one update, or that another
+  project on the same port had already updated, was skipped at every later
+  update until you clicked **Reconfigure**.
+- After an update, an AI app set to another port is listed with that port
+  instead of "client setup needed". Its settings are still left alone.
+
 ## 4.6.4 (2026-12-25)
 
 ### Fixed

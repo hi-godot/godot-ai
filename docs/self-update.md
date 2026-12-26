@@ -111,8 +111,12 @@ All steps run inside the editor, on the main thread except the download.
    the outcome and original editor PID in `.godot_ai_update/activation.json`.
 9. **Migrate and reconnect.** The new plugin handles the verified update marker,
    repins provably owned client entries, and records `clients_migrated` before
-   releasing normal server startup. Foreign or unprovable entries stay unchanged
-   and are reported for explicit Configure. A migration failure is not described
+   releasing normal server startup. An entry left at an older 4.x release still
+   counts as owned when nothing but the version, dependency cutoff and Python
+   range differs, so one missed update does not leave a client behind for good.
+   An entry for another local port stays unchanged and is reported with that
+   port. Other foreign or unprovable entries stay unchanged and are reported
+   for explicit Configure. A migration failure is not described
    as a usable connection. The durable success marker is not a pending update on
    subsequent starts. Backend ownership checks and the authenticated connection
    are separate from successful file installation.
