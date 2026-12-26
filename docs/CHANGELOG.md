@@ -23,6 +23,10 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
 - When a patch does not match, the error now says whether only the
   indentation differs, and on which line, or whether the new text is already
   there. `test_run` given a test file name now answers with the suite's name.
+- `filesystem_manage` can move, rename and remove images, sounds and other
+  assets over 256 KiB, alone or inside a folder. Before, any such file was
+  refused with `DISCOVERY_OWNER_TOO_LARGE`
+  ([#1359](https://github.com/hi-godot/godot-ai/issues/1359)).
 
 ## 4.6.4 (2026-12-25)
 
