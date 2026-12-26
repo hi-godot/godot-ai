@@ -14,7 +14,7 @@ Ops:
   • read_text(path)
         Read a text file at a ``res://`` path. Returns content, size,
         line_count. Paths through a symlink or junction are refused.
-  • write_text(path, content="")
+  • write_text(path, content="", check_dependents=false)
         Create or overwrite a text file. Updates the editor filesystem
         entry for that one file (single-file update, not a full scan).
         Newly-created files include ``data.cleanup.rm`` for transient

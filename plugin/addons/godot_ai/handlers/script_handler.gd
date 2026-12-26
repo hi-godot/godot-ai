@@ -4,6 +4,7 @@ extends "res://addons/godot_ai/handlers/command_handler.gd"
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 const TextPatch := preload("res://addons/godot_ai/utils/text_patch.gd")
 const DiagnosticsCapture := preload("res://addons/godot_ai/utils/diagnostics_capture.gd")
+const DependentDiagnostics := preload("res://addons/godot_ai/utils/dependent_diagnostics.gd")
 const ValidationLogger := preload("res://addons/godot_ai/runtime/validation_logger.gd")
 
 ## Handles script creation, reading, attaching, detaching, and symbol inspection.
@@ -65,6 +66,7 @@ func create_script(params: Dictionary) -> Dictionary:
 	var can_settle := not is_csharp or editor_has_dotnet()
 
 	var existed_before := FileAccess.file_exists(path)
+	var dependents := prepare_dependents(path, content, params)
 
 	# Shared write path (#714): parent mkdir + write/flush + explicit error
 	# check live on McpResourceIO so write_file can't drift from this again.
@@ -127,6 +129,7 @@ func create_script(params: Dictionary) -> Dictionary:
 			_refresh_loaded_gdscript(data, path, content)
 
 	_register_written_file(path)
+	finish_dependents(data, dependents)
 	# The loaded script is fresh; an open Script Editor tab is not (#1272).
 	refresh_open_script_tab(data, path, content)
 
@@ -483,6 +486,40 @@ static func _eol_normalized(text: String) -> String:
 	return text.replace("\r\n", "\n")
 
 
+## Shared opt-in across all three text write routes. Default is unchanged.
+static func prepare_dependents(path: String, new_content: String, params: Dictionary,
+		old_content: Variant = null) -> Dictionary:
+	if not path.ends_with(".gd") or params.get("check_dependents", false) != true:
+		return {}
+	var previous := ""
+	if old_content is String:
+		previous = old_content
+	elif FileAccess.file_exists(path):
+		if McpPathValidator.read_error(path) != null:
+			return DependentDiagnostics.unavailable("read_refused")
+		var file := FileAccess.open(path, FileAccess.READ)
+		if file == null or file.get_length() > DependentDiagnostics.MAX_FILE_BYTES:
+			return DependentDiagnostics.unavailable("target_source_unavailable")
+		previous = file.get_as_text()
+	var old_class := _extract_class_name(previous)
+	if not old_class.is_empty() and not _class_name_registered(old_class):
+		return DependentDiagnostics.unavailable("class_registration_changed")
+	return DependentDiagnostics.prepare(path, old_class,
+		_extract_class_name(new_content), _validate_gdscript_source)
+
+
+static func finish_dependents(data: Dictionary, state: Dictionary) -> void:
+	if state.is_empty():
+		return
+	var ready: bool = data.get("diagnostics_status") == "checked" \
+			and not _script_has_error_diagnostics(data)
+	# When the target had a cached dependency, a failed refresh cannot prove
+	# the second compile saw the new source.
+	if data.get("reload_reason") in ["reload_failed", "parse_error", "not_gdscript"]:
+		ready = false
+	DependentDiagnostics.finish(data, state, ready)
+
+
 static func _validate_gdscript_source(content: String, path: String) -> Dictionary:
 	var already_loaded := ResourceLoader.has_cached(path)
 	var script := GDScript.new()
@@ -591,6 +628,8 @@ func patch_script(params: Dictionary) -> Dictionary:
 		new_content = content.substr(0, idx) + new_text + content.substr(idx + old_text.length())
 		replacements = 1
 
+	var dependents := prepare_dependents(path, new_content, params, content)
+
 	# Shared write path (#714). No import-settle deferral here: the file
 	# already exists, so ResourceLoader knows it and there is no scan to wait
 	# for — same rationale as create_script's overwrite arm.
@@ -618,6 +657,7 @@ func patch_script(params: Dictionary) -> Dictionary:
 		# editor loads the script inside update_file() (see _refresh_loaded_gdscript).
 		_refresh_loaded_gdscript(data, path, new_content)
 	_register_written_file(path)
+	finish_dependents(data, dependents)
 	refresh_open_script_tab(data, path, new_content)
 
 	return {"data": data}

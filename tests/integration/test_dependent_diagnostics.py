@@ -1,0 +1,253 @@
+"""Opt-in direct dependency diagnostics through an actual Godot editor and MCP."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from tests.integration._native_mcp_editor import _backend, _editor, _isolate_editor
+from tests.integration._self_update_fixture import PLUGIN_ROOT, godot_bin_or_skip
+
+pytestmark = pytest.mark.editor
+
+BOOTSTRAP = """@tool
+extends EditorPlugin
+
+func _enter_tree() -> void:
+    EditorInterface.get_editor_settings().set_setting("godot_ai/v4_endpoint_ports", {
+        "http_port": ProjectSettings.get_setting("probe/http_port"),
+        "ws_port": ProjectSettings.get_setting("probe/ws_port"),
+    })
+    _enable_mcp.call_deferred()
+
+func _enable_mcp() -> void:
+    EditorInterface.set_plugin_enabled("godot_ai", true)
+"""
+
+LIB = """class_name DepTestLib
+extends RefCounted
+
+static func get_speed() -> float:
+    return 300.0
+"""
+
+
+def _project(project: Path, http_port: int, ws_port: int, *, large: bool = False) -> None:
+    shutil.copytree(PLUGIN_ROOT, project / "addons/godot_ai")
+    bootstrap = project / "addons/probe"
+    bootstrap.mkdir()
+    (bootstrap / "driver.gd").write_text(BOOTSTRAP, encoding="utf-8")
+    (bootstrap / "plugin.cfg").write_text(
+        '[plugin]\nname="Dependent diagnostics probe"\nscript="driver.gd"\n',
+        encoding="utf-8",
+    )
+    (project / "project.godot").write_text(
+        'config_version=5\n[application]\nconfig/name="Dependent diagnostics probe"\n'
+        'run/main_scene="res://main.tscn"\n'
+        '[rendering]\nrenderer/rendering_method="gl_compatibility"\n'
+        '[editor_plugins]\nenabled=PackedStringArray("res://addons/probe/plugin.cfg")\n'
+        f"[probe]\nhttp_port={http_port}\nws_port={ws_port}\n",
+        encoding="utf-8",
+    )
+    (project / "main.tscn").write_text(
+        '[gd_scene format=3]\n[node name="Main" type="Node"]\n', encoding="utf-8"
+    )
+    dep = project / "dep_test"
+    dep.mkdir()
+    files = {
+        "lib.gd": LIB,
+        "lib.gd.uid": "uid://dd0knsiowtls7\n",
+        "caller.gd": "extends Node\n\nfunc _ready() -> void:\n"
+                     "    print(DepTestLib.get_speed())\n",
+        "caller_path.gd": 'extends Node\nconst Lib = preload("res://dep_test/lib.gd")\n'
+                          "func _ready() -> void:\n    print(Lib.get_speed())\n",
+        "caller_uid.gd": 'extends Node\nconst Lib = preload("uid://dd0knsiowtls7")\n'
+                         "func _ready() -> void:\n    print(Lib.get_speed())\n",
+        "prebroken.gd": "extends Node\nfunc _ready() -> void:\n"
+                        "    print(DepTestLib.does_not_exist())\n",
+        "cap_lib.gd": LIB.replace("DepTestLib", "CapTestLib"),
+    }
+    for name, content in files.items():
+        (dep / name).write_text(content, encoding="utf-8")
+    tests = project / "tests"
+    tests.mkdir()
+    source = Path(__file__).parents[1] / "godot/tests/test_dependent_diagnostics.gd"
+    shutil.copyfile(source, tests / source.name)
+    if large:
+        samples = project / "0_samples"
+        samples.mkdir()
+        for i in range(1200):
+            body = "extends RefCounted\nfunc probe() -> int:\n    return 1\n"
+            if i < 60:
+                body = (
+                    "extends RefCounted\nfunc probe() -> float:\n"
+                    "    return CapTestLib.get_speed()\n"
+                )
+            (samples / f"script_{i:04d}.gd").write_text(body, encoding="utf-8")
+
+
+_TIME_BUDGET_REASONS = {"scan_time_budget", "before_time_budget", "after_time_budget"}
+
+
+def _require_complete(result: dict) -> None:
+    # Slow CI is an allowed partial result. Do not claim a functional pass
+    # without complete before/after evidence; deterministic cap tests below
+    # remain independent of scheduling.
+    if result["dependents_status"] == "partial":
+        reasons = set(result["dependents_partial_reasons"])
+        if reasons and reasons <= _TIME_BUDGET_REASONS:
+            pytest.skip(f"Native editor exhausted the supported time budget: {reasons}")
+    assert result["dependents_status"] == "checked", result
+    assert result["dependents_scan_complete"] and result["dependents_results_omitted"] == 0
+
+
+async def test_opt_in_dependent_diagnostics(tmp_path, monkeypatch):
+    godot = godot_bin_or_skip()
+    _isolate_editor(monkeypatch, tmp_path / "profile", godot)
+    project = tmp_path / "project"
+    path = "res://dep_test/lib.gd"
+    expected = {
+        "res://dep_test/caller.gd",
+        "res://dep_test/caller_path.gd",
+        "res://dep_test/caller_uid.gd",
+    }
+    changed = LIB.replace("get_speed()", "get_move_speed()")
+    log = tmp_path / "editor.log"
+    async with _backend() as (client, http_port, ws_port):
+        _project(project, http_port, ws_port)
+        async with _editor(client, godot, project, log) as (tool, _session):
+            assert (await tool("scene_open", path="res://main.tscn"))["path"] == "res://main.tscn"
+            suite = await tool("test_run", suite="dependent_diagnostics", verbose=True)
+            assert suite["passed"] == 3 and suite["failed"] == suite["skipped"] == 0, suite
+            (tmp_path / "budget_unit.json").write_text(json.dumps(suite), encoding="utf-8")
+            unused = await tool("script_create", path=path, content=LIB)
+            assert unused["diagnostics_scope"] == "this_file"
+            assert "dependents_checked" not in unused
+
+            patched = await tool(
+                "script_patch", path=path, old_text="get_speed()",
+                new_text="get_move_speed()", check_dependents=True,
+            )
+            assert patched["diagnostics"] == []
+            assert patched["diagnostics_scope"] == "this_file_and_dependents"
+            _require_complete(patched)
+            assert patched["dependents_checked"] == 4, patched
+            broken = patched["dependents_broken"]
+            assert {row["path"] for row in broken} == expected, broken
+            assert all(row["line"] == 4 and "get_speed" in row["message"] for row in broken)
+
+            restored = await tool("script_create", path=path, content=LIB, check_dependents=True)
+            _require_complete(restored)
+            assert not restored["dependents_broken"]
+            assert set(restored["dependents_fixed"]) == expected
+
+            wrote = await tool(
+                "filesystem_manage", op="write_text",
+                params={"path": path, "content": changed, "check_dependents": True},
+            )
+            _require_complete(wrote)
+            assert {row["path"] for row in wrote["dependents_broken"]} == expected
+
+            fixed_caller = await tool(
+                "script_patch", path="res://dep_test/caller.gd",
+                old_text="get_speed()", new_text="get_move_speed()", check_dependents=True,
+            )
+            assert fixed_caller["diagnostics"] == []
+            _require_complete(fixed_caller)
+            assert not fixed_caller["dependents_broken"]
+            new_class = await tool(
+                "script_create", path="res://dep_test/new_class.gd",
+                content="class_name FreshDiagnosticClass\nextends RefCounted\n",
+                check_dependents=True,
+            )
+            assert new_class["dependents_status"] == "partial"
+            assert "class_registration_changed" in new_class["dependents_partial_reasons"]
+
+            (tmp_path / "dependents.json").write_text(
+                json.dumps({"patch": patched, "create": restored, "write": wrote,
+                            "fixed_caller": fixed_caller, "new_class": new_class,
+                            "default": unused}, indent=2),
+                encoding="utf-8",
+            )
+    # Intended script parse errors are the fixture's result; no helper errors.
+    output = log.read_text(encoding="utf-8", errors="replace")
+    assert "Failed to load script \"res://addons/godot_ai/" not in output
+
+
+async def test_large_project_budget_is_observational(tmp_path, monkeypatch):
+    godot = godot_bin_or_skip()
+    _isolate_editor(monkeypatch, tmp_path / "profile", godot)
+    project = tmp_path / "project"
+    log = tmp_path / "editor.log"
+    async with _backend() as (client, http_port, ws_port):
+        _project(project, http_port, ws_port, large=True)
+        async with _editor(client, godot, project, log) as (tool, _session):
+            assert (await tool("scene_open", path="res://main.tscn"))["path"] == "res://main.tscn"
+            result = await tool(
+                "script_patch", path="res://dep_test/cap_lib.gd", old_text="get_speed()",
+                new_text="get_move_speed()", check_dependents=True,
+            )
+            assert result["diagnostics"] == []
+            assert result["dependents_status"] == "partial", result
+            assert 0 <= result["dependents_checked"] <= 50, result
+            reasons = set(result["dependents_partial_reasons"])
+            assert reasons and reasons <= (_TIME_BUDGET_REASONS | {"candidate_cap"}), result
+            if result["dependents_scan_complete"]:
+                assert result["dependents_checked"] + result["dependents_skipped"] == 60, result
+                assert result["dependents_skipped"] >= 10, result
+            else:
+                assert reasons & _TIME_BUDGET_REASONS, result
+            assert result["dependents_results_omitted"] == 0, result
+            (tmp_path / "budget.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+
+
+async def test_literal_caller_with_normalizable_target(tmp_path, monkeypatch):
+    godot = godot_bin_or_skip()
+    _isolate_editor(monkeypatch, tmp_path / "profile", godot)
+    project = tmp_path / "project"
+    canonical = "res://dep_test/alias_lib.gd"
+    alias = "res://dep_test/./alias_lib.gd"
+    caller = "res://dep_test/alias_caller.gd"
+    original = "extends RefCounted\n\nstatic func speed() -> float:\n    return 3.0\n"
+    changed = original.replace("speed()", "new_speed()")
+    log = tmp_path / "editor.log"
+    rows = {}
+    async with _backend() as (client, http_port, ws_port):
+        _project(project, http_port, ws_port)
+        dep = project / "dep_test"
+        (dep / "alias_lib.gd").write_text(original, encoding="utf-8")
+        (dep / "alias_caller.gd").write_text(
+            f'extends Node\nconst Lib = preload("{canonical}")\n'
+            'func _ready() -> void:\n    print(Lib.speed())\n', encoding="utf-8",
+        )
+        async with _editor(client, godot, project, log) as (tool, _session):
+            assert (await tool("scene_open", path="res://main.tscn"))["path"] == "res://main.tscn"
+            for path, key in [(canonical, "canonical"), (alias, "alias")]:
+                result = await tool(
+                    "script_patch", path=path, old_text="speed()",
+                    new_text="new_speed()", check_dependents=True,
+                )
+                rows[key] = result
+                (tmp_path / "alias_regression.json").write_text(
+                    json.dumps(rows, indent=2), encoding="utf-8",
+                )
+                assert result["diagnostics"] == [], result
+                _require_complete(result)
+                assert (dep / "alias_lib.gd").read_text(encoding="utf-8") == changed
+                assert result["dependents_checked"] == 1, (key, result)
+                broken_paths = {row["path"] for row in result["dependents_broken"]}
+                assert broken_paths == {caller}, (key, result)
+                restored = await tool(
+                    "script_create", path=canonical, content=original, check_dependents=True,
+                )
+                rows[key + "_restore"] = restored
+                (tmp_path / "alias_regression.json").write_text(
+                    json.dumps(rows, indent=2), encoding="utf-8",
+                )
+                _require_complete(restored)
+                assert set(restored["dependents_fixed"]) == {caller}, (key, restored)
+    output = log.read_text(encoding="utf-8", errors="replace")
+    assert 'Failed to load script "res://addons/godot_ai/' not in output

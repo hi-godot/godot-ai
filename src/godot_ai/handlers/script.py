@@ -6,11 +6,16 @@ from godot_ai.handlers._readiness import require_writable_async
 from godot_ai.runtime.direct import DirectRuntime
 
 
-async def script_create(runtime: DirectRuntime, path: str, content: str = "") -> dict:
+async def script_create(
+    runtime: DirectRuntime, path: str, content: str = "", check_dependents: bool = False,
+) -> dict:
     await require_writable_async(runtime)
     return await runtime.send_command(
         "create_script",
-        {"path": path, "content": content},
+        {
+            "path": path, "content": content,
+            **({"check_dependents": True} if check_dependents else {}),
+        },
     )
 
 
@@ -20,6 +25,7 @@ async def script_patch(
     old_text: str,
     new_text: str,
     replace_all: bool = False,
+    check_dependents: bool = False,
 ) -> dict:
     await require_writable_async(runtime)
     return await runtime.send_command(
@@ -29,6 +35,7 @@ async def script_patch(
             "old_text": old_text,
             "new_text": new_text,
             "replace_all": replace_all,
+            **({"check_dependents": True} if check_dependents else {}),
         },
     )
 

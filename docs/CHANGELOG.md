@@ -5,6 +5,15 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](releasing.md).
 
+## Unreleased
+
+### Added
+
+- Opt-in direct GDScript dependent diagnostics on script and text writes.
+  Compare pre/post compile results for editor-indexed direct references,
+  report newly broken and fixed files, and surface partial checks when
+  discovery or compile budgets run out. Single-file validation stays default.
+
 ## 4.6.5 (2026-12-26)
 
 ### Fixed

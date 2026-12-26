@@ -18,11 +18,16 @@ async def filesystem_read_text(runtime: DirectRuntime, path: str) -> dict:
     return await runtime.send_command("read_file", {"path": path})
 
 
-async def filesystem_write_text(runtime: DirectRuntime, path: str, content: str = "") -> dict:
+async def filesystem_write_text(
+    runtime: DirectRuntime, path: str, content: str = "", check_dependents: bool = False,
+) -> dict:
     await require_writable_async(runtime)
     return await runtime.send_command(
         "write_file",
-        {"path": path, "content": content},
+        {
+            "path": path, "content": content,
+            **({"check_dependents": True} if check_dependents else {}),
+        },
     )
 
 
