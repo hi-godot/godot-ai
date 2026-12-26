@@ -118,3 +118,35 @@ func test_class_name_lexical_header_matrix() -> void:
 	]
 	for row in cases:
 		assert_eq(ScriptHandler._extract_class_name(row[1]), row[2], row[0])
+
+
+
+func test_class_reference_prefilter_ascii_and_unicode() -> void:
+	var ascii_re := RegEx.new()
+	assert_eq(ascii_re.compile("(^|[^A-Za-z0-9_])Foo([^A-Za-z0-9_]|$)"), OK)
+	assert_true(Diagnostics._class_reference_matches("Foo.speed()", "Foo", ascii_re))
+	assert_true(Diagnostics._class_reference_matches("# Foo", "Foo", ascii_re))
+	assert_false(Diagnostics._class_reference_matches("Food.speed()", "Foo", ascii_re))
+	assert_false(Diagnostics._class_reference_matches("prefixFoo", "Foo", ascii_re))
+	assert_false(Diagnostics._class_reference_matches("Foo_suffix", "Foo", ascii_re))
+	assert_false(Diagnostics._class_reference_matches("Foo", "Foo", null))
+	assert_true(Diagnostics._class_reference_matches("Café.speed()", "Café", null))
+	# Unicode literal prefilter is conservative, not a claim of a reference.
+	assert_true(Diagnostics._class_reference_matches("Caféteria.speed()", "Café", null))
+	assert_true(Diagnostics._class_reference_matches("# Café is a comment", "Café", null))
+	assert_false(Diagnostics._class_reference_matches("Cafe.speed()", "Café", null))
+	assert_false(Diagnostics._class_reference_matches("café.speed()", "Café", null))
+	assert_false(Diagnostics._class_reference_matches("Café!", "Café!", null))
+	assert_false(Diagnostics._class_reference_matches("any source", "", null))
+
+
+func test_unicode_prefilter_candidate_cap_is_preserved() -> void:
+	var state := Diagnostics._state(Callable())
+	for i in 60:
+		var source := "# Café mention %d" % i
+		if Diagnostics._class_reference_matches(source, "Café", null):
+			Diagnostics._add_candidate(state, "res://tests/caller_%d.gd" % i, source)
+	assert_eq(state.candidates.size(), 50)
+	assert_eq(state.skipped, 10)
+	assert_true(state.reasons.has("candidate_cap"))
+	assert_true(state.scan_complete, "candidate cap is distinct from incomplete scan")

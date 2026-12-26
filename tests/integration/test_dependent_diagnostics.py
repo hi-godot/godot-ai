@@ -121,7 +121,7 @@ async def test_opt_in_dependent_diagnostics(tmp_path, monkeypatch):
         async with _editor(client, godot, project, log) as (tool, _session):
             assert (await tool("scene_open", path="res://main.tscn"))["path"] == "res://main.tscn"
             suite = await tool("test_run", suite="dependent_diagnostics", verbose=True)
-            assert suite["passed"] == 5 and suite["failed"] == suite["skipped"] == 0, suite
+            assert suite["passed"] == 7 and suite["failed"] == suite["skipped"] == 0, suite
             (tmp_path / "budget_unit.json").write_text(json.dumps(suite), encoding="utf-8")
             unused = await tool("script_create", path=path, content=LIB)
             assert unused["diagnostics_scope"] == "this_file"
@@ -430,3 +430,88 @@ async def test_class_name_registration_transition_and_continuations(tmp_path, mo
                 assert {row["path"] for row in result["dependents_broken"]} == {
                     f"res://dep_test/{key}_caller.gd",
                 }, result
+
+
+async def test_unicode_class_only_discovery_and_conservative_candidates(tmp_path, monkeypatch):
+    godot = godot_bin_or_skip()
+    _isolate_editor(monkeypatch, tmp_path / "profile", godot)
+    project = tmp_path / "project"
+    target = "res://dep_test/unicode_lib.gd"
+    caller = "res://dep_test/unicode_caller.gd"
+    source = "class_name Café\nextends RefCounted\nstatic func speed() -> int:\n    return 17\n"
+    caller_source = "extends Node\nfunc probe() -> int:\n    return Café.speed()\n"
+    assert target not in caller_source and "uid://" not in caller_source
+    # Similar spellings and comments are intentionally conservative candidates.
+    # Only a compiler result that became broken may enter dependents_broken.
+    controls = {
+        "unicode_similar.gd": (
+            "class_name Caféteria\nextends RefCounted\n"
+            "static func speed() -> int:\n    return 23\n"
+        ),
+        "unicode_similar_caller.gd": (
+            "extends Node\nfunc probe() -> int:\n    return Caféteria.speed()\n"
+        ),
+        "unicode_comment.gd": (
+            "extends Node\n# Café is documentation, not a reference.\n"
+            "func probe() -> int:\n    return 31\n"
+        ),
+    }
+    prebroken = "extends Node\nfunc probe() -> int:\n    return Café.does_not_exist()\n"
+    log = tmp_path / "editor.log"
+    rows = {}
+    async with _backend() as (client, http_port, ws_port):
+        _project(project, http_port, ws_port)
+        dep = project / "dep_test"
+        (dep / "unicode_lib.gd").write_text(source, encoding="utf-8")
+        (dep / "unicode_caller.gd").write_text(caller_source, encoding="utf-8")
+        (dep / "unicode_prebroken.gd").write_text(prebroken, encoding="utf-8")
+        for filename, body in controls.items():
+            (dep / filename).write_text(body, encoding="utf-8")
+        async with _editor(client, godot, project, log) as (tool, _session):
+            assert (await tool("scene_open", path="res://main.tscn"))["path"] == "res://main.tscn"
+            rows["target_before"] = await tool("script_create", path=target, content=source)
+            rows["caller_before"] = await tool(
+                "script_create", path=caller, content=caller_source,
+            )
+            rows["symbols"] = await tool(
+                "script_manage", op="find_symbols", params={"path": target},
+            )
+            assert rows["target_before"]["diagnostics"] == []
+            assert rows["caller_before"]["diagnostics"] == []
+            assert rows["symbols"]["class_name"] == "Café"
+            rows["controls_before"] = {}
+            for filename, body in controls.items():
+                control = await tool(
+                    "script_create", path=f"res://dep_test/{filename}", content=body,
+                )
+                rows["controls_before"][filename] = control
+                assert control["diagnostics"] == [], control
+            rows["patched"] = await tool(
+                "script_patch", path=target, old_text="speed()",
+                new_text="new_speed()", check_dependents=True,
+            )
+            rows["controls_after"] = {}
+            for filename, body in controls.items():
+                control = await tool(
+                    "script_create", path=f"res://dep_test/{filename}", content=body,
+                )
+                rows["controls_after"][filename] = control
+                assert control["diagnostics"] == [], control
+            rows["restored"] = await tool(
+                "script_create", path=target, content=source, check_dependents=True,
+            )
+            (tmp_path / "unicode_positive_result.json").write_text(
+                json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8",
+            )
+            patched = rows["patched"]
+            assert patched["diagnostics"] == [], patched
+            _require_complete(patched)
+            # Four explicit controls + actual caller are all text candidates.
+            # The copied helper-suite source also mentions the Unicode name.
+            assert patched["dependents_checked"] >= 5, patched
+            assert {row["path"] for row in patched["dependents_broken"]} == {caller}, patched
+            assert "speed()" in patched["dependents_broken"][0]["message"]
+            restored = rows["restored"]
+            _require_complete(restored)
+            assert not restored["dependents_broken"], restored
+            assert set(restored["dependents_fixed"]) == {caller}, restored

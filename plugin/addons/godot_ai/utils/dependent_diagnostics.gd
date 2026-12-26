@@ -81,6 +81,18 @@ static func _partial(state: Dictionary, reason: String, incomplete_scan: bool = 
 		state.scan_complete = false
 
 
+## The ASCII token-boundary filter stays unchanged. A valid non-ASCII class
+## name cannot use that ASCII-only regex, so conservatively match its literal
+## spelling as a candidate prefilter (including incidental text). The bounded
+## before/after compiler comparisons, not this text match, decide what's broken.
+static func _class_reference_matches(source: String, class_text: String, name_re: RegEx) -> bool:
+	if class_text.is_empty() or not source.contains(class_text):
+		return false
+	if name_re != null:
+		return name_re.search(source) != null
+	return not class_text.is_valid_identifier() and class_text.is_valid_unicode_identifier()
+
+
 static func _scan(dir: EditorFileSystemDirectory, target: String, uid: String, class_text: String,
 		name_re: RegEx, state: Dictionary, deadline: int) -> void:
 	# Use the same no-link, project-confined policy as direct source reads.
@@ -113,7 +125,7 @@ static func _scan(dir: EditorFileSystemDirectory, target: String, uid: String, c
 		state.scanned_bytes += size
 		state.scanned_files += 1
 		if not source.contains(target) and (uid.is_empty() or not source.contains(uid)) \
-				and (name_re == null or not source.contains(class_text) or name_re.search(source) == null):
+				and not _class_reference_matches(source, class_text, name_re):
 			continue
 		_add_candidate(state, candidate_path, source)
 	for i in dir.get_subdir_count():
