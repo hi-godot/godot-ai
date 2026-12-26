@@ -158,10 +158,12 @@ static func unknown_suite_error(suite_filter: String, suites: Array) -> Dictiona
 		+ " If it should exist, discovery may be truncated —"
 		+ " re-import and restart the editor (#882)."
 	) % [suite_filter, names.size()]
-	## A name shared by files in two folders would point at the wrong suite.
-	var wanted := "/" + suite_filter.trim_prefix("res://").trim_suffix(".gd")
+	## A name shared by files in two folders would point at the wrong suite. A
+	## res:// path names one file; anything shorter matches the end of a path.
+	var wanted := suite_filter.trim_suffix(".gd")
 	var matches := suites.filter(func(suite: McpTestSuite) -> bool:
-		return ("/" + suite.get_script().resource_path.trim_prefix("res://").trim_suffix(".gd")).ends_with(wanted)
+		var file: String = suite.get_script().resource_path.trim_suffix(".gd")
+		return file == wanted if wanted.begins_with("res://") else file.ends_with("/" + wanted)
 	)
 	if matches.size() == 1:
 		sub_code = ErrorCodes.TEST_SUB_SUITE_FILE_NAME

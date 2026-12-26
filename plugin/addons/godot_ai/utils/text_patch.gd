@@ -10,18 +10,14 @@ const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 ## whose `data.sub_code` says why the text cannot be placed.
 static func locate(path: String, content: String, old_text: String, new_text: String, replace_all: bool) -> Dictionary:
 	var count := content.count(old_text)
-	if count == 0 and "\n" in old_text:
-		# Callers send "\n" for a file saved with "\r\n", or the reverse. Match in
-		# the file's own line endings and write the replacement in them too.
-		var file_old_text := _with_line_endings_of(content, old_text)
-		count = content.count(file_old_text)
-		if count > 0:
-			old_text = file_old_text
-			new_text = _with_line_endings_of(content, new_text)
-	elif count > 0 and _has_one_line_ending(content) and _unix(old_text) != _unix(new_text):
-		# One line replaced by several must not leave mixed endings either. A
-		# patch that only changes line endings is taken as written.
+	# Callers send "\n" for a file saved with "\r\n", or the reverse. Match and
+	# replace in the file's own line endings. Both texts are converted together:
+	# an old_text that starts with "\n" also matches inside a "\r\n". A patch that
+	# only changes line endings, or that fits a file with both kinds, stays as sent.
+	if count == 0 or (_has_one_line_ending(content) and _unix(old_text) != _unix(new_text)):
+		old_text = _with_line_endings_of(content, old_text)
 		new_text = _with_line_endings_of(content, new_text)
+		count = content.count(old_text)
 	if count == 0:
 		return _not_found(path, content, old_text, new_text)
 	if count > 1 and not replace_all:

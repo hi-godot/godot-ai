@@ -576,6 +576,17 @@ func test_patch_script_matches_across_line_endings() -> void:
 func test_patch_script_replacement_takes_the_file_line_endings() -> void:
 	var grown := _patch_fixture("extends Node\r\nvar a = 1\r\n", "var a = 1", "var a = 1\nvar b = 2")
 	assert_eq(grown.content, "extends Node\r\nvar a = 1\r\nvar b = 2\r\n")
+	## Whatever the anchor, a Windows file ends up as the same patch leaves a plain one.
+	var plain := "extends Node\nvar a = 1\n\nvar b = 2\n"
+	for patch: Array in [
+		["\nvar a = 1", "\nvar a = 2"], ["var a = 1\n", "var a = 2\n"], ["\n\nvar b", "\nvar c = 3\nvar b"],
+		["\nvar a = 1\n", "\n"], ["var a = 1\n\nvar b = 2", "var c = 3"], ["Node", "Node\n\n"],
+	]:
+		var expected: String = plain.replace(patch[0], patch[1]).replace("\n", "\r\n")
+		for crlf_patch in [false, true]:
+			var sent := patch.map(func(text: String) -> String: return text.replace("\n", "\r\n") if crlf_patch else text)
+			var result := _patch_fixture(plain.replace("\n", "\r\n"), sent[0], sent[1])
+			assert_eq(result.content, expected, str(sent))
 	## A patch that only changes line endings, or a file with both kinds, is left as asked.
 	var converted := _patch_fixture("extends Node\r\nvar a = 1\r\n", "Node\r\nvar a = 1\r\n", "Node\nvar a = 1\n")
 	assert_eq(converted.content, "extends Node\nvar a = 1\n")
