@@ -1345,6 +1345,28 @@ func test_ready_waits_stop_when_the_run_ends() -> void:
 	conn.free()
 
 
+func test_ready_wait_ignores_another_games_break() -> void:
+	var host := EditorPlugin.new()
+	var plugin := _IdleSessionPlugin.new()
+	host.add_debugger_plugin(plugin)
+	var conn := _StubConnection.new()
+	plugin.begin_game_run()
+	var frames := [0]
+	plugin._eval_ready_frame_waiter = func() -> void:
+		frames[0] += 1
+		if frames[0] == 1:
+			plugin.note_debug_break(false, "Invalid call.")
+		elif frames[0] == 3:
+			plugin.parked = true
+	await plugin._settle_capture_ready(Engine.get_main_loop(), "shot", 0, conn, 1.0)
+	plugin._eval_ready_frame_waiter = Callable()
+	host.remove_debugger_plugin(plugin)
+	host.free()
+	assert_eq(frames[0], 3, "only a break in the game that was asked ends the wait")
+	assert_eq(conn.captured.size(), 1)
+	conn.free()
+
+
 func test_ready_waits_refuse_a_replacement_run() -> void:
 	var tree := Engine.get_main_loop() as SceneTree
 	var plugin := McpDebuggerPlugin.new()

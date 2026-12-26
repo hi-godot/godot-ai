@@ -550,6 +550,8 @@ func clear_debug_break() -> void:
 
 ## True when the bound game itself is parked. `_break_active` alone can come from
 ## another attached game: the script debugger's own signal names no session.
+## With no session bound yet the break is taken as this game's, because a game
+## that breaks while it starts never binds one (#645).
 func _bound_game_is_parked() -> bool:
 	var session: EditorDebuggerSession = _game_session()
 	return _break_active and (session == null or session.is_breaked())
@@ -1156,7 +1158,7 @@ func _await_capture_ready(tree: SceneTree, request_id: String, connection: McpCo
 			return false
 		if is_game_capture_ready():
 			return true
-		if _break_active or (run_token != -1 and not _game_run_active) or Time.get_ticks_msec() >= deadline:
+		if _bound_game_is_parked() or (run_token != -1 and not _game_run_active) or Time.get_ticks_msec() >= deadline:
 			_send_error_response(connection, request_id,
 				_explain_not_live(get_game_status(-1, GAME_READY_WAIT_SEC), ErrorCodes.INTERNAL_ERROR))
 			return false
