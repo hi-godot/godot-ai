@@ -5,6 +5,15 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](releasing.md).
 
+## Unreleased
+
+### Fixed
+
+- Game profiler frame-cap settings come from the running game when available,
+  with the source named and stale tagged replies ignored. A separate nullable
+  `fps_limited` indication uses measured FPS near `max_fps`, without treating
+  the software cap as vsync wait.
+
 ## 4.6.5 (2026-12-26)
 
 ### Fixed

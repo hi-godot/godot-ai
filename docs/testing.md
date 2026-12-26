@@ -170,8 +170,16 @@ Monitors panels show for the game attached to the debugger:
 3. Read the results with `profiler_get`. Use `last_frames` to look at the
    newest frames only and `per_frame=true` for frame-by-frame rows.
 
-Check `frame_cap.capped` before reading frame times: with vsync on, frame time
-measures the wait for the screen, not the game. A capture shares the game-side
+Check `frame_cap.capped` before reading frame times: a median near the vsync
+interval may measure waiting for the screen rather than the game's work.
+`frame_cap.source` is `game` for the running game's settings sampled at
+capture start, or `editor` for the fallback estimate read by `profiler_get`;
+start a new capture after changing caps or display. `fps_limited` separately indicates the
+whole-capture median FPS monitor was near the configured `max_fps`; it is
+`null` without positive FPS samples. This is a heuristic, not proof of causation.
+The software FPS delay is outside the engine profiler's timed frame; it
+does not set `capped`. The two per-frame streams have independent counters
+and are never joined by numeric frame number. A capture shares the game-side
 profilers with the editor's panels, so leave those panels alone while it runs.
 A game paused at a debugger break records nothing; `profiler_status` reports it
 as `game_paused`. The op descriptions list every result field and limit.

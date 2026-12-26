@@ -237,7 +237,7 @@ func _on_debug_message(message: String, data: Array) -> bool:
 			_handle_game_command(data)
 			return true
 		"monitor_names":
-			_reply_monitor_names()
+			_reply_monitor_names(data)
 			return true
 	return false
 
@@ -246,11 +246,26 @@ func _on_debug_message(message: String, data: Array) -> bool:
 ## changes ("performance:profile_names"), usually once at boot, so a profiler
 ## capture started later would see unlabeled values. The editor asks here
 ## when a capture starts.
-func _reply_monitor_names() -> void:
-	var names: Array = Performance.get_custom_monitor_names().map(func(n): return str(n))
-	_last_monitor_names_reply = names
+func _reply_monitor_names(request: Array = []) -> void:
+	var reply := _monitor_names_reply_payload(request)
+	_last_monitor_names_reply = reply[0]
 	if EngineDebugger.is_active():
-		EngineDebugger.send_message("mcp:monitor_names_response", [names, OS.get_processor_count()])
+		EngineDebugger.send_message("mcp:monitor_names_response", reply)
+
+
+## Preserve the old two-element reply for editors that send no request id.
+## The actual running game may use another monitor or runtime cap.
+func _monitor_names_reply_payload(request: Array) -> Array:
+	var names: Array = Performance.get_custom_monitor_names().map(func(n): return str(n))
+	var reply: Array = [names, OS.get_processor_count()]
+	if request.size() == 1 and request[0] is int and request[0] > 0:
+		reply.append({
+			"max_fps": Engine.max_fps,
+			"vsync_mode": DisplayServer.window_get_vsync_mode(),
+			"refresh_rate": DisplayServer.screen_get_refresh_rate(DisplayServer.window_get_current_screen()),
+		})
+		reply.append(request[0])
+	return reply
 
 
 ## #859: answer from the debugger capture without awaiting a game frame. The

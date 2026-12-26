@@ -303,6 +303,36 @@ func test_frame_cap_flags_a_capture_sitting_at_the_cap() -> void:
 	assert_true(absf(vsync_cap_ms - 6.944) < 0.001, "cap_ms should be the 144 Hz interval, got %s" % vsync_cap_ms)
 
 
+func test_frame_cap_distinguishes_fps_limit_from_vsync_wait() -> void:
+	var cap: Dictionary = ProfilerHandler.frame_cap(60, DisplayServer.VSYNC_DISABLED, 144.0, 3.0, 59.0, "game")
+	assert_true(cap.fps_limited, "a 60 fps software cap is not frame cost")
+	assert_false(cap.capped)
+	assert_eq(cap.source, "game")
+	assert_eq(cap.cap_ms, 0.0)
+	var vsync: Dictionary = ProfilerHandler.frame_cap(120, DisplayServer.VSYNC_ENABLED, 60.0, 16.7, 60.0, "game")
+	assert_true(vsync.capped)
+	assert_false(vsync.fps_limited)
+	assert_eq(ProfilerHandler.frame_cap(60, 0, 60.0, 3.0).fps_limited, null)
+	assert_eq(ProfilerHandler.frame_cap(60, 0, 60.0, 3.0, 0.0).fps_limited, null)
+	assert_eq(ProfilerHandler.frame_cap(0, 0, 60.0, 3.0, 59.0).fps_limited, false)
+
+
+func test_per_frame_skipped_draw_is_not_joined_with_process_tick() -> void:
+	var capture = ProfilerHandler.Capture.new()
+	for n in [41, 42, 43]:
+		capture.add_servers_frame(ProfilerHandler.decode_servers_frame(_servers_frame(n)))
+	for n in [40, 40, 41]:
+		capture.add_visual_frame(ProfilerHandler.decode_visual_frame(_visual_frame(n)))
+	var first: Dictionary = ProfilerHandler.per_frame_page(capture, 0, 0, 3)
+	assert_eq(first.total, 5, "a repeated render frame is recorded only once")
+	assert_eq(first.rows.map(func(r): return r.frame), [41, 42, 43])
+	assert_false(first.rows[0].has("gpu_render_ms"))
+	var second: Dictionary = ProfilerHandler.per_frame_page(capture, 0, first.next_offset, 3)
+	assert_eq(second.rows.map(func(r): return r.frame), [40, 41])
+	assert_false(second.rows[1].has("frame_ms"), "equal counters are not evidence of the same frame")
+	assert_eq(second.next_offset, null)
+
+
 # --- handler -----------------------------------------------------------------------
 
 func test_debug_data_feeds_profiler_get() -> void:
@@ -337,6 +367,84 @@ func test_debug_data_feeds_profiler_get() -> void:
 	assert_eq(data.per_frame[1].gpu_render_ms, 4.5)
 	assert_eq(data.per_frame_page.total, 2)
 	assert_false(data.per_frame_page.has("rows"), "rows travel once, under per_frame")
+
+
+func test_game_frame_cap_settings_and_fps_survive_stop() -> void:
+	var session := _fake_session()
+	var debugger := _fake_debugger()
+	_handler._target_finder = func(): return {"session": session, "debugger": debugger}
+	_handler.profiler_start({"profilers": ["monitors"]})
+	var id: int = session.sent[0][1][0]
+	var settings := {"max_fps": 60, "vsync_mode": DisplayServer.VSYNC_DISABLED, "refresh_rate": 144.0}
+	debugger.emit_signal("debug_data", "mcp:monitor_names_response", [[], 4, settings, id])
+	var monitor := _monitor_frame([])
+	monitor[Performance.TIME_FPS] = 59
+	debugger.emit_signal("debug_data", "performance:profile_frame", monitor)
+	_handler.profiler_stop({})
+	var cap: Dictionary = _handler.profiler_get({}).data.frame_cap
+	assert_eq(cap.source, "game")
+	assert_eq(cap.max_fps, 60)
+	assert_eq(cap.vsync_mode, "disabled")
+	assert_eq(cap.refresh_rate, 144.0)
+	assert_true(cap.fps_limited)
+	assert_false(cap.capped)
+
+
+func test_game_frame_cap_visual_only_has_unknown_fps() -> void:
+	var session := _fake_session()
+	var debugger := _fake_debugger()
+	_handler._target_finder = func(): return {"session": session, "debugger": debugger}
+	_handler.profiler_start({"profilers": ["visual"]})
+	assert_eq(session.sent.size(), 1)
+	var id: int = session.sent[0][1][0]
+	debugger.emit_signal("debug_data", "mcp:monitor_names_response",
+		[[], 4, {"max_fps": 73, "vsync_mode": DisplayServer.VSYNC_DISABLED, "refresh_rate": -1.0}, id])
+	var cap: Dictionary = _handler.profiler_get({}).data.frame_cap
+	assert_eq(cap.source, "game")
+	assert_eq(cap.max_fps, 73)
+	assert_eq(cap.refresh_rate, -1.0)
+	assert_eq(cap.fps_limited, null)
+	_handler.on_teardown()
+
+
+func test_game_frame_cap_stale_and_malformed_replies_do_not_change_source() -> void:
+	var session := _fake_session()
+	var debugger := _fake_debugger()
+	_handler._target_finder = func(): return {"session": session, "debugger": debugger}
+	_handler.profiler_start({"profilers": ["monitors"]})
+	var old_id: int = session.sent[0][1][0]
+	_handler.profiler_start({"profilers": ["monitors"]})
+	var new_id: int = session.sent[1][1][0]
+	assert_ne(old_id, new_id)
+	var settings := {"max_fps": 77, "vsync_mode": DisplayServer.VSYNC_ENABLED, "refresh_rate": 144.0}
+	debugger.emit_signal("debug_data", "mcp:monitor_names_response", [["stale"], 4, settings, old_id])
+	assert_eq(_handler.profiler_get({}).data.frame_cap.source, "editor")
+	assert_eq(_handler._custom_monitor_names, [])
+	debugger.emit_signal("debug_data", "mcp:monitor_names_response", [[], 4, {"max_fps": "77"}, new_id])
+	assert_eq(_handler.profiler_get({}).data.frame_cap.source, "editor")
+	var invalid_refresh := settings.duplicate()
+	invalid_refresh.refresh_rate = -0.5
+	debugger.emit_signal("debug_data", "mcp:monitor_names_response", [[], 4, invalid_refresh, new_id])
+	assert_eq(_handler.profiler_get({}).data.frame_cap.source, "editor")
+	debugger.emit_signal("debug_data", "mcp:monitor_names_response", [[], 4, settings, new_id])
+	assert_eq(_handler.profiler_get({}).data.frame_cap.max_fps, 77)
+	assert_eq(_handler.profiler_get({}).data.frame_cap.source, "game")
+	_handler.profiler_stop({})
+
+
+func test_game_frame_cap_legacy_helper_remains_editor_fallback() -> void:
+	var session := _fake_session()
+	var debugger := _fake_debugger()
+	_handler._target_finder = func(): return {"session": session, "debugger": debugger}
+	_handler.profiler_start({"profilers": ["monitors"]})
+	debugger.emit_signal("debug_data", "mcp:monitor_names_response", [["old/monitor"], 4])
+	var data: Dictionary = _handler.profiler_get({}).data
+	assert_eq(data.frame_cap.source, "editor")
+	assert_eq(data.frame_cap.fps_limited, null)
+	assert_eq(data.frame_cap.max_fps, ProjectSettings.get_setting("application/run/max_fps", 0))
+	assert_eq(_handler._custom_monitor_names, ["old/monitor"])
+	assert_eq(_handler._game_threads, 4)
+	_handler.profiler_stop({})
 
 
 func test_frames_ignored_while_not_capturing() -> void:
@@ -453,7 +561,9 @@ func test_start_asks_the_game_for_custom_monitor_names() -> void:
 	var debugger := _fake_debugger()
 	_handler._target_finder = func(): return {"session": session, "debugger": debugger}
 	_handler.profiler_start({"profilers": ["monitors"]})
-	assert_eq(session.sent, [["mcp:monitor_names", []]])
+	assert_eq(session.sent.size(), 1)
+	assert_eq(session.sent[0][0], "mcp:monitor_names")
+	assert_true(session.sent[0][1][0] > 0)
 	## A late list cannot establish the identity of earlier columns.
 	debugger.emit_signal("debug_data", "performance:profile_frame", _monitor_frame([3]))
 	debugger.emit_signal("debug_data", "mcp:monitor_names_response", [["ai/agents"]])

@@ -418,6 +418,22 @@ func test_monitor_names_request_replies_with_the_custom_monitors() -> void:
 	helper.free()
 
 
+func test_monitor_names_payload_samples_running_game_settings_and_echoes_id() -> void:
+	var helper: Node = GameHelper.new()
+	var old_max_fps := Engine.max_fps
+	Engine.max_fps = 73
+	var reply: Array = helper._monitor_names_reply_payload([12345])
+	Engine.max_fps = old_max_fps
+	assert_eq(reply.size(), 4)
+	assert_eq(reply[2].max_fps, 73)
+	assert_eq(reply[2].vsync_mode, DisplayServer.window_get_vsync_mode())
+	assert_eq(reply[2].refresh_rate, DisplayServer.screen_get_refresh_rate(DisplayServer.window_get_current_screen()))
+	assert_eq(reply[3], 12345)
+	assert_eq(helper._monitor_names_reply_payload([]).size(), 2, "old editor requests are compatible")
+	assert_eq(helper._monitor_names_reply_payload(["invalid"]).size(), 2)
+	helper.free()
+
+
 func test_debug_status_probe_reports_tick_counter() -> void:
 	var helper: Node = GameHelper.new()
 	helper._mcp_runtime_process_ticks = 7
