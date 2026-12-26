@@ -16,6 +16,14 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
 - After an update within 4.x, an AI app set to another port is listed with
   that port instead of "client setup needed". Its settings are still left
   alone.
+- `editor_screenshot(source="game")` answers at once when a script error has
+  paused the game. It returns the last frame the game drew, or the error if
+  it drew none. Before, it could wait 8 seconds and fail
+  ([#1358](https://github.com/hi-godot/godot-ai/issues/1358)).
+- A game command whose input makes the game fail or quit now says so within
+  about half a second instead of timing out after 10 seconds, or 30 for
+  `input_sequence`. A screenshot of a game that stops while starting no
+  longer waits 20 seconds.
 
 ## 4.6.4 (2026-12-25)
 

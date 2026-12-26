@@ -296,6 +296,9 @@ func _reply_debug_status(data: Array) -> void:
 func _handle_take_screenshot(data: Array) -> void:
 	var request_id: String = data[0] if data.size() > 0 else ""
 	var max_resolution: int = int(data[1]) if data.size() > 1 else 0
+	## #1358: the editor knows this game is parked at a debugger break, so no
+	## frame will be drawn, before MAIN_LOOP_STALL_MSEC can show it here.
+	var at_break: bool = bool(data[2]) if data.size() > 2 else false
 
 	var tree := get_tree()
 	var viewport := tree.root if tree != null else null
@@ -312,12 +315,16 @@ func _handle_take_screenshot(data: Array) -> void:
 	## real image, flagged as such in the reply. Only fall through to the
 	## fresh-frame awaits when the loop is demonstrably alive.
 	if _should_capture_stale_sync(
-		_main_loop_appears_stalled(),
+		at_break or _main_loop_appears_stalled(),
 		_rendering_appears_stalled(),
 		tree.current_scene != null,
 		Engine.get_frames_drawn()
 	):
 		_capture_and_reply(request_id, viewport, max_resolution, Engine.get_frames_drawn())
+		return
+
+	if at_break:
+		_reply_error(request_id, "The game paused before it drew its first frame")
 		return
 
 	## Wait (bounded — see FIRST_FRAME_WAIT_SEC) until the main scene is in
