@@ -2001,17 +2001,21 @@ func _proven_owned_instance_id() -> String:
 	return str(evidence.get("instance_id", "")) if bool(proven[0]) else ""
 
 
-## Only two servers are ours to replace without a click:
+## Only these servers are ours to replace without a click:
 ## - the exact server this editor owned when it started the update (its
 ##   instance id is in the update marker), whatever its owner_type says;
 ## - a backend an AI client's attach bridge started (owner_type "attach"), at
 ##   the version the update superseded or an older one of our major (a client
 ##   pinned further back). Unless the record shows this editor owned a server
 ##   before the update, that backend goes only when it reports no other editor
-##   connected.
-## Another editor's server (owner_type "plugin" with another instance id), a
-## hand-started one ("external"), one that does not say, and any newer server
-## stay put: the dock's Restart Server, with its confirmation, decides there.
+##   connected;
+## - when this editor owned no server before the update, one an editor started
+##   (owner_type "plugin"), under the same version and no-other-editor rules.
+##   An editor that closes or reloads while an AI client is attached leaves
+##   its server running and no longer owns it.
+## Another editor's server when this editor had its own, a hand-started one
+## ("external"), one that does not say, and any newer server stay put: the
+## dock's Restart Server, with its confirmation, decides there.
 ## owner_type is self-reported, so it only ever narrows this rule.
 func _update_may_replace(snapshot: Dictionary) -> bool:
 	if not ClientConfigurator.session_ports.is_empty():
@@ -2022,12 +2026,16 @@ func _update_may_replace(snapshot: Dictionary) -> bool:
 	var instance_id := str(snapshot.get("conflict_instance_id", ""))
 	if not _post_update_owned_instance_id.is_empty() and instance_id == _post_update_owned_instance_id:
 		return true
-	if str(snapshot.get("conflict_owner_type", "")) != "attach":
+	var owner_type := str(snapshot.get("conflict_owner_type", ""))
+	var left_running := (
+		owner_type == "plugin" and _post_update_owned_instance_id.is_empty() and not instance_id.is_empty()
+	)
+	if owner_type != "attach" and not left_running:
 		return false
-	## An AI client's bridge started this backend. When this editor only
-	## adopted it before the update, it may still serve other editors, so
-	## the replacement worker asks it first (#1449). A refusal comes back as
-	## a shared conflict and leaves the choice to the user.
+	## An AI client's bridge or an editor started this backend. When this
+	## editor only adopted it before the update, it may still serve other
+	## editors, so the replacement worker asks it first (#1449). A refusal
+	## comes back as a shared conflict and leaves the choice to the user.
 	if bool(snapshot.get("conflict_shared", false)):
 		return false
 	if conflict_version == _post_update_replaced_version:
