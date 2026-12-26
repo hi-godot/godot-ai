@@ -746,7 +746,7 @@ func save_scene(_params: Dictionary) -> Dictionary:
 	if disk_changed:
 		data["disk_changed_since_load"] = true
 		data["message"] = (
-			"%s was changed outside the editor since it was last loaded or saved here, and this save overwrote that version. Redo the outside edit if it is still needed. To pick up outside edits before changing a scene, call scene_open(path=\"%s\", force_reload=true); it discards unsaved editor changes."
+			"%s was changed outside the editor since it was last loaded or saved here, and this save overwrote that version. Redo the outside edit if it is still needed. To pick up outside edits before changing a scene, make it the active scene, then call scene_open(path=\"%s\", force_reload=true); it discards unsaved editor changes. A scene in a background tab is only brought to the front, not re-read."
 			% [path, path]
 		)
 	return {"data": data}

@@ -534,6 +534,7 @@ func test_save_scene_reports_outside_change() -> void:
 	assert_eq(changed.data.undoable, false)
 	assert_eq(changed.data.disk_changed_since_load, true)
 	assert_contains(changed.data.message, "force_reload=true")
+	assert_contains(changed.data.message, "make it the active scene")
 	assert_contains(changed.data.message, _DISK_FIXTURE_PATH)
 	assert_false(after_save.data.has("disk_changed_since_load"), "a save refreshes the record")
 	assert_false(after_save.data.has("message"))
