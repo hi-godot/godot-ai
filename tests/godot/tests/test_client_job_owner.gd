@@ -98,6 +98,36 @@ func test_ready_with_work_in_flight_keeps_processing() -> void:
 	parent.free()
 
 
+func test_deferred_entry_names_another_port_and_does_not_wait_for_the_user() -> void:
+	var context := {"http_port": 8005}
+	var values := PackedStringArray(["uvx", "--from", "godot-ai==4.6.2", "godot-ai", "attach", "--port", "8001"])
+	assert_eq(ClientJobOwner._deferred_entry("cursor", {"owned": true, "launch_values": values}, context), {
+		"id": "cursor", "reason": "set to port 8001; this editor uses port 8005",
+		"preserved": true, "other_port": 8001,
+	})
+	var same_port := values.duplicate()
+	same_port[6] = "8005"
+	var no_such_port := values.duplicate()
+	no_such_port[6] = "65536"
+	for details in [
+		{"owned": true, "launch_values": no_such_port},
+		{"owned": true, "launch_values": same_port},
+		{"owned": false, "launch_values": values},
+		{"owned": true, "launch_values": PackedStringArray(["http://192.0.2.1:8001/mcp"])},
+		{"owned": true, "launch_values": PackedStringArray(["godot-ai", "attach"])},
+		{},
+	]:
+		var entry: Dictionary = ClientJobOwner._deferred_entry("cursor", details, context)
+		assert_false(entry.has("other_port"), str(details))
+		assert_false(entry.preserved, "an entry this editor cannot place still needs the user: %s" % details)
+		assert_contains(entry.reason, "differs from what Configure wrote")
+	context["temporary_ports"] = true
+	assert_eq(
+		ClientJobOwner._deferred_entry("cursor", {"owned": true, "launch_values": values}, context).reason,
+		"this editor is using temporary ports"
+	)
+
+
 func test_activate_is_inert_after_shutdown() -> void:
 	## `quiesce()` makes SHUTTING_DOWN sticky; a late activate() must not
 	## reopen the owner or restart its poll loop behind a drained worker pool.

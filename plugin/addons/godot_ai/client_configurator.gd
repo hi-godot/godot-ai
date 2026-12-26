@@ -897,6 +897,39 @@ static func entry_drift_is_version_pin_only(
 	return status == Client.Status.CONFIGURED
 
 
+## True when <id>'s entry is exactly what an older release of this major would
+## have written for this editor's settings, though not the release this update
+## replaced. That happens when an update missed the entry, or when another
+## project on the same port updated first and already moved it. Without this,
+## one missed update leaves the client behind at every later one.
+##
+## Only the replaced release's dependency policy is on disk, so the entry's own
+## cutoff and Python range stand in for it. Both must have the released form,
+## and everything else must match. An entry pinned to `from_version` is not
+## decided here: its policy is known, so another cutoff there is a hand edit.
+static func entry_missed_earlier_update(
+	id: String, from_version: String, launch_values: PackedStringArray, launch_context: Dictionary
+) -> bool:
+	var replaced := _pypi_pin_version(from_version.strip_edges())
+	var pinned := pinned_version_from_launch(launch_values)
+	if replaced.is_empty() or pinned.is_empty() or pinned == replaced:
+		return false
+	if not McpServerVersionCheck.is_older_same_major(pinned, str(launch_context.get("plugin_version", ""))):
+		return false
+	var context := launch_context.duplicate(true)
+	context["previous_dependency_policy"] = {
+		"known": true,
+		"cutoff": _launch_option(launch_values, "--exclude-newer"),
+		"python": _launch_option(launch_values, "--python"),
+	}
+	return entry_drift_is_version_pin_only(id, pinned, context)
+
+
+static func _launch_option(launch_values: PackedStringArray, option: String) -> String:
+	var index := launch_values.find(option)
+	return launch_values[index + 1] if index >= 0 and index + 1 < launch_values.size() else ""
+
+
 ## Detailed variant used by the dock refresh worker. Returns
 ## `{"status": Status, "error_msg": String}` so the worker can surface
 ## "probe timed out" on the row instead of silently flipping it to

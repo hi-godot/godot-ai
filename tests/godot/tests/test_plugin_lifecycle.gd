@@ -903,6 +903,24 @@ func test_deferred_clients_do_not_block_startup_and_are_named_for_configure() ->
 	assert_true(dock._update_label.has_theme_color_override("font_color"))
 	assert_eq(dock._update_label.get_theme_color("font_color"), Dock.Palette.accent,
 		"deferred migrations must not display green success")
+	## Clients on another port are not a setup step: they are named with the
+	## port, and only the others ask for Configure.
+	var port_entry := {
+		"id": "cursor", "reason": "set to port 8001; this editor uses port 8005",
+		"preserved": true, "other_port": 8001,
+	}
+	plugin._post_update_deferred = [port_entry]
+	plugin._present_post_update_complete()
+	assert_eq(dock._update_status_label.text, "Godot AI installed")
+	assert_contains(dock._update_label.text,
+		"Left unchanged: Cursor (set to port 8001; this editor uses port 8005).")
+	assert_false(dock._update_label.text.contains("Not migrated"))
+	assert_eq(dock._update_details_btn.text, "Update Details")
+	plugin._post_update_deferred = [port_entry, {"id": "pi", "reason": drift}]
+	plugin._present_post_update_complete()
+	assert_eq(dock._update_status_label.text, "Installed — client setup needed")
+	assert_contains(dock._update_label.text, "Left unchanged: Cursor (set to port 8001")
+	assert_contains(dock._update_label.text, "Not migrated: Pi Agent (")
 	plugin._post_update_deferred = []
 	assert_false(plugin._post_update_complete_label().contains("Not migrated"))
 	plugin._present_post_update_complete()

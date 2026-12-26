@@ -1694,6 +1694,72 @@ func test_old_cutoff_client_migrates_only_with_matching_backup_policy() -> void:
 	_check_previous_cutoff_migration("2025-01-02T03:04:05Z")
 
 
+## An entry left at 4.0.1 when this editor goes from 4.0.2 to 4.0.3: either an
+## update missed it, or (as 4.0.2 from 4.0.1) another project moved it first.
+func test_entry_left_behind_by_an_earlier_update_is_still_recognized() -> void:
+	var path := _scratch_dir.path_join("missed-update.toml")
+	var client := _codex_client(path)
+	client.id = "missed_update_fixture"
+	var context := _context("audio")
+	context.plugin_version = "4.0.3"
+	var discovery := _prewarm_overrides("uvx")
+	var cached := {}
+	McpClientConfigurator._attach_launch_cache_mutex.lock()
+	for version in ["4.0.1", "4.0.3", "4.0.4", "3.9.9"]:
+		var at := context.duplicate(true)
+		at.plugin_version = version
+		var key := McpClientConfigurator._attach_launch_cache_key(at)
+		cached[key] = McpClientConfigurator._attach_launch_cache.get(key)
+		McpClientConfigurator._attach_launch_cache[key] = McpClientConfigurator.resolve_attach_launch(at, discovery)
+	McpClientConfigurator._attach_launch_cache_mutex.unlock()
+	McpClientRegistry._by_id[client.id] = client
+
+	var old_context := context.duplicate(true)
+	old_context.plugin_version = "4.0.1"
+	var old_launch := McpClientConfigurator.resolve_attach_launch(old_context, discovery)
+	old_launch.args[old_launch.args.find("--exclude-newer") + 1] = "2025-01-02T03:04:05Z"
+	assert_eq(McpTomlStrategy.configure(client, "godot-ai", "", old_launch).get("status"), "ok")
+	var original := _read(path)
+	context.previous_dependency_policy = {"known": true, "cutoff": "2025-02-02T03:04:05Z", "python": ""}
+	assert_false(McpClientConfigurator.entry_drift_is_version_pin_only(client.id, "4.0.2", context))
+	assert_true(_missed_update(client.id, "4.0.2", context), "an older release's own entry")
+	assert_true(_missed_update(client.id, "4.0.0", context), "another project already moved it past 4.0.0")
+	assert_false(_missed_update(client.id, "4.0.1", context), "the replaced release is judged by its recorded policy")
+	assert_false(_missed_update(client.id, "", context), "nothing was replaced")
+	assert_eq(_read(path), original, "the check is read-only")
+	for changed in [
+		original.replace("8123", "8124"),
+		original.replace("audio", "particle"),
+		original.replace("https://pypi.org/simple", "https://foreign.example/simple"),
+		original.replace("2025-01-02T03:04:05Z", "yesterday"),
+		original.replace(">=3.11,<3.15", "3.12"),
+		original.replace("godot-ai==4.0.1", "godot-ai==4.0.4"),
+		original.replace("godot-ai==4.0.1", "godot-ai==3.9.9"),
+		original.replace("godot-ai==4.0.1", "foreign-package==4.0.1"),
+	]:
+		assert_ne(changed, original)
+		_write(path, changed)
+		assert_false(_missed_update(client.id, "4.0.2", context), changed)
+
+	McpClientRegistry._by_id.erase(client.id)
+	McpClientConfigurator._attach_launch_cache_mutex.lock()
+	for key in cached:
+		if cached[key] == null:
+			McpClientConfigurator._attach_launch_cache.erase(key)
+		else:
+			McpClientConfigurator._attach_launch_cache[key] = cached[key]
+	McpClientConfigurator._attach_launch_cache_mutex.unlock()
+
+
+func _missed_update(id: String, from_version: String, context: Dictionary) -> bool:
+	var details := McpClientConfigurator.check_status_details_for_url_with_cli_path(
+		id, context.server_url, "", context
+	)
+	return McpClientConfigurator.entry_missed_earlier_update(
+		id, from_version, details.get("launch_values", PackedStringArray()), context
+	)
+
+
 func _check_previous_cutoff_migration(cutoff: String) -> void:
 	var path := _scratch_dir.path_join("cutoff-migration.toml")
 	var client := _codex_client(path)

@@ -1244,15 +1244,22 @@ func _on_post_update_repin_completed(result: Dictionary) -> void:
 			% str(client_id)
 		)
 	_post_update_deferred = []
+	var on_other_port: Array[String] = []
 	for entry in result.get("deferred", []):
 		if entry is Dictionary:
 			_post_update_deferred.append((entry as Dictionary).duplicate(true))
+			if entry.has("other_port"):
+				on_other_port.append("%s (%d)" % [str(entry.get("id", "")), int(entry.other_port)])
 			if bool(entry.get("preserved", false)):
 				continue
 			push_warning(
 				"MCP | %s was not migrated automatically because %s; it was left unchanged. Use Configure in the dock."
 				% [str(entry.get("id", "")), str(entry.get("reason", ""))]
 			)
+	if not on_other_port.is_empty():
+		print("MCP | left clients set to another port alone: %s; this editor uses port %d" % [
+			", ".join(on_other_port), ClientConfigurator.http_port(),
+		])
 	## A click cannot prove that an external client restarted. The enforceable
 	## boundary is the one we own: repin its configuration, mark the update
 	## complete, then start and authenticate that server. A major upgrade can
@@ -1355,14 +1362,19 @@ func _present_post_update_complete(refresh := false) -> void:
 			"to_version": str(_post_update_outcome.get("to_version", "")),
 		}
 	if _dock != null:
+		var setup_needed := _post_update_deferred.any(
+			func(entry: Dictionary) -> bool: return not bool(entry.get("preserved", false))
+		)
 		var state := {
-			"status_text": "Godot AI installed" if _post_update_deferred.is_empty() else "Installed — client setup needed",
+			"status_text": "Installed — client setup needed" if setup_needed else "Godot AI installed",
 			"button_disabled": true,
 			"label_text": _post_update_complete_label(),
 			"banner_visible": true,
 			"post_update_action": "",
 		}
 		state["deferred_count"] = _post_update_deferred.size()
+		if not setup_needed and not _post_update_deferred.is_empty():
+			state["preserved_clients"] = true
 		if not _update_port_notice.is_empty():
 			state["status_text"] = _update_port_notice
 			state["preserved_clients"] = true
@@ -1389,6 +1401,7 @@ func _post_update_complete_label() -> String:
 	## Clients sharing a reason are named together and the reason is said once:
 	## an update that defers every client must not repeat one sentence per client.
 	var reasons: Array[String] = []
+	var other_port_reasons := {}
 	var names_by_reason := {}
 	for entry in _post_update_deferred:
 		var client_id := str(entry.get("id", ""))
@@ -1398,15 +1411,22 @@ func _post_update_complete_label() -> String:
 		if not names_by_reason.has(reason):
 			reasons.append(reason)
 			names_by_reason[reason] = []
+			if entry.has("other_port"):
+				other_port_reasons[reason] = true
 		names_by_reason[reason].append(name)
 	var named: Array[String] = []
+	var elsewhere: Array[String] = []
 	for reason in reasons:
 		var names: Array = names_by_reason[reason]
 		## "its ..." describes one client; several share the reason without it.
 		var shown := reason if names.size() == 1 else reason.trim_prefix("its ")
-		named.append("%s (%s)" % [", ".join(names), shown])
+		(elsewhere if other_port_reasons.has(reason) else named).append("%s (%s)" % [", ".join(names), shown])
 	if not _update_port_notice.is_empty():
 		return text + " Unchanged: %s." % "; ".join(named)
+	if not elsewhere.is_empty():
+		text += " Left unchanged: %s. To use one with this editor, use the button on its row in Clients & Tools." % "; ".join(elsewhere)
+	if named.is_empty():
+		return text
 	return text + " Not migrated: %s. Use Configure to replace them." % "; ".join(named)
 
 

@@ -349,6 +349,34 @@ func begin_post_update_repin(
 	return {"ok": true}
 
 
+## Why the update left this client's entry alone. `preserved` marks one that
+## is not waiting for the user: while this editor runs on temporary ports, and
+## when the entry names another local port, where it may be right for another
+## editor. The status sweep still lists that client in the dock.
+static func _deferred_entry(client_id: String, details: Dictionary, context: Dictionary) -> Dictionary:
+	if bool(context.get("temporary_ports", false)):
+		return {"id": client_id, "reason": "this editor is using temporary ports", "preserved": true}
+	var endpoint := ClientConfigurator.entry_endpoint(details.get("launch_values", PackedStringArray()))
+	var port := int(endpoint.get("port", 0))
+	var our_port := int(context.get("http_port", 0))
+	if (
+		bool(details.get("owned", false)) and bool(endpoint.get("known", false))
+		and str(endpoint.get("host", "")).is_empty() and port != our_port
+		and port > 0 and port <= ClientConfigurator.MAX_PORT
+	):
+		return {
+			"id": client_id,
+			"reason": "set to port %d; this editor uses port %d" % [port, our_port],
+			"preserved": true,
+			"other_port": port,
+		}
+	return {
+		"id": client_id,
+		"reason": "its godot-ai entry differs from what Configure wrote before the update",
+		"preserved": false,
+	}
+
+
 func _run_post_update_repin(
 	probes: Array[Dictionary],
 	context: Dictionary,
@@ -413,22 +441,18 @@ func _run_post_update_repin(
 			if not bool(details.get("owned", false)):
 				foreign_ids.append(client_id)
 				continue
-		elif bool(context.get("temporary_ports", false)) or not ClientConfigurator.entry_drift_is_version_pin_only(
-			client_id, from_version, context
+		elif bool(context.get("temporary_ports", false)) or not (
+			ClientConfigurator.entry_drift_is_version_pin_only(client_id, from_version, context)
+			or ClientConfigurator.entry_missed_earlier_update(
+				client_id, from_version, details.get("launch_values", PackedStringArray()), context
+			)
 		):
 			## #890's write restriction stands: an entry that is not provably
 			## what Configure wrote before the update is never rewritten here.
 			## But refusing the write is not a reason to refuse the server
 			## (#999): the entry is left untouched, named, and deferred to
 			## the dock's Configure, and startup continues.
-			deferred.append({
-				"id": client_id,
-				"reason": (
-					"this editor is using temporary ports" if bool(context.get("temporary_ports", false))
-					else "its godot-ai entry differs from what Configure wrote before the update"
-				),
-				"preserved": bool(context.get("temporary_ports", false)),
-			})
+			deferred.append(_deferred_entry(client_id, details, context))
 			continue
 		var configured := ClientConfigurator.configure(client_id, server_url, context, false)
 		if str(configured.get("status", "error")) != "ok":
