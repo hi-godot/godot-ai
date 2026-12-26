@@ -486,6 +486,104 @@ func test_save_scene_succeeds_for_saved_scene() -> void:
 	assert_eq(result.data.path, scene_root.scene_file_path)
 
 
+# ----- outside changes to the scene file (#1427) -----
+
+const SceneDiskState := preload("res://addons/godot_ai/utils/scene_disk_state.gd")
+const _DISK_FIXTURE_PATH := "res://tests/_mcp_test_disk_state.txt"
+
+
+## Not a .tscn: the editor's own filesystem scan has no reason to touch it.
+func _write_disk_fixture(text: String) -> void:
+	var file := FileAccess.open(_DISK_FIXTURE_PATH, FileAccess.WRITE)
+	file.store_string(text)
+	file.close()
+
+
+func _remove_disk_fixture() -> void:
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(_DISK_FIXTURE_PATH))
+
+
+## Points the edited scene at the fixture for one save through a spy.
+func _save_over_fixture(state: SceneDiskState) -> Dictionary:
+	var scene_root := EditorInterface.get_edited_scene_root()
+	var original_path := scene_root.scene_file_path
+	var spy := SaveSpy.new()
+	var handler := SceneHandler.new(null, null, state)
+	handler._save_scene_callable = spy.save_scene
+	scene_root.scene_file_path = _DISK_FIXTURE_PATH
+	var result := handler.save_scene({})
+	scene_root.scene_file_path = original_path
+	assert_true(spy.save_called, "an outside change must not block the save")
+	return result
+
+
+func test_save_scene_reports_outside_change() -> void:
+	if EditorInterface.get_edited_scene_root() == null:
+		skip("No scene open")
+		return
+	var state := SceneDiskState.new()
+	_write_disk_fixture("loaded")
+	state.on_scene_saved(_DISK_FIXTURE_PATH)
+	_write_disk_fixture("edited outside")
+	var changed := _save_over_fixture(state)
+	state.on_scene_saved(_DISK_FIXTURE_PATH)
+	var after_save := _save_over_fixture(state)
+	_remove_disk_fixture()
+
+	assert_eq(changed.data.path, _DISK_FIXTURE_PATH)
+	assert_eq(changed.data.undoable, false)
+	assert_eq(changed.data.disk_changed_since_load, true)
+	assert_contains(changed.data.message, "force_reload=true")
+	assert_contains(changed.data.message, _DISK_FIXTURE_PATH)
+	assert_false(after_save.data.has("disk_changed_since_load"), "a save refreshes the record")
+	assert_false(after_save.data.has("message"))
+
+
+func test_save_scene_is_quiet_without_a_known_outside_change() -> void:
+	if EditorInterface.get_edited_scene_root() == null:
+		skip("No scene open")
+		return
+	_write_disk_fixture("loaded")
+	var untracked := _save_over_fixture(SceneDiskState.new())
+	var no_state := _save_over_fixture(null)
+	var state := SceneDiskState.new()
+	state.on_scene_saved(_DISK_FIXTURE_PATH)
+	_write_disk_fixture("loaded")
+	var rewritten_same := _save_over_fixture(state)
+	_remove_disk_fixture()
+	var missing := _save_over_fixture(state)
+
+	for result in [untracked, no_state, rewritten_same, missing]:
+		assert_eq(result.data.path, _DISK_FIXTURE_PATH)
+		assert_false(result.data.has("disk_changed_since_load"))
+
+
+func test_scene_disk_state_tells_a_tab_switch_from_a_load() -> void:
+	var state := SceneDiskState.new()
+	var first := Node.new()
+	var reloaded := Node.new()
+	first.scene_file_path = _DISK_FIXTURE_PATH
+	reloaded.scene_file_path = _DISK_FIXTURE_PATH
+	_write_disk_fixture("loaded")
+	state.on_scene_changed(first)
+	_write_disk_fixture("edited outside")
+	state.on_scene_changed(null)
+	state.on_scene_changed(first)
+	var after_switch := state.changed_on_disk(_DISK_FIXTURE_PATH)
+	state.on_scene_changed(reloaded)
+	var after_reload := state.changed_on_disk(_DISK_FIXTURE_PATH)
+	_write_disk_fixture("edited again")
+	state.on_scene_closed(_DISK_FIXTURE_PATH)
+	var after_close := state.changed_on_disk(_DISK_FIXTURE_PATH)
+	_remove_disk_fixture()
+	first.free()
+	reloaded.free()
+
+	assert_true(after_switch, "bringing a tab to the front does not re-read the file")
+	assert_false(after_reload, "a new root means the file was read again")
+	assert_false(after_close, "a closed scene has no record")
+
+
 func test_save_scene_as_supports_never_saved_scene() -> void:
 	var scene_root := EditorInterface.get_edited_scene_root()
 	if scene_root == null:

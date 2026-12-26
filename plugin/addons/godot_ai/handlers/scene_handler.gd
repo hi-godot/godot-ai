@@ -3,11 +3,13 @@ extends "res://addons/godot_ai/handlers/command_handler.gd"
 
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 const ScenePlacement := preload("res://addons/godot_ai/handlers/scene_instance_placement.gd")
+const SceneDiskState := preload("res://addons/godot_ai/utils/scene_disk_state.gd")
 
 ## Handles scene tree reading and node search.
 
 var _connection: McpConnection
 var _undo_redo: EditorUndoRedoManager
+var _disk_state: SceneDiskState
 var _save_scene_callable: Callable = Callable()
 var _save_scene_as_callable: Callable = Callable()
 var _scene_tabs: SceneTabs = SceneTabs.new()
@@ -47,9 +49,14 @@ class SceneTabs:
 		return EditorInterface.close_scene()
 
 
-func _init(connection: McpConnection = null, undo_redo: EditorUndoRedoManager = null) -> void:
+func _init(
+	connection: McpConnection = null,
+	undo_redo: EditorUndoRedoManager = null,
+	disk_state: SceneDiskState = null,
+) -> void:
 	_connection = connection
 	_undo_redo = undo_redo
+	_disk_state = disk_state
 
 
 func get_scene_tree(params: Dictionary) -> Dictionary:
@@ -720,6 +727,8 @@ func save_scene(_params: Dictionary) -> Dictionary:
 	if external_err != null:
 		return external_err
 
+	## Compare before the save: it rewrites the file and refreshes the record.
+	var disk_changed := _disk_state != null and _disk_state.changed_on_disk(path)
 	if _connection:
 		_connection.pause_processing = true
 	var err := _save_current_scene()
@@ -729,13 +738,18 @@ func save_scene(_params: Dictionary) -> Dictionary:
 	if err != OK:
 		return ErrorCodes.make(ErrorCodes.INTERNAL_ERROR, "Failed to save scene: %s" % error_string(err))
 
-	return {
-		"data": {
-			"path": path,
-			"undoable": false,
-			"reason": "File save cannot be undone via editor undo",
-		}
+	var data := {
+		"path": path,
+		"undoable": false,
+		"reason": "File save cannot be undone via editor undo",
 	}
+	if disk_changed:
+		data["disk_changed_since_load"] = true
+		data["message"] = (
+			"%s was changed outside the editor since it was last loaded or saved here, and this save overwrote that version. Redo the outside edit if it is still needed. To pick up outside edits before changing a scene, call scene_open(path=\"%s\", force_reload=true); it discards unsaved editor changes."
+			% [path, path]
+		)
+	return {"data": data}
 
 
 ## Save the currently edited scene to a new file path.
