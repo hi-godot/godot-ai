@@ -594,6 +594,26 @@ func test_patch_script_replacement_takes_the_file_line_endings() -> void:
 	assert_eq(mixed.content, "extends Node\r\nvar a = 1\nvar b = 2\n")
 
 
+func test_patch_script_does_not_guess_in_a_file_with_both_line_endings() -> void:
+	## The first copy was already patched. A retry must not edit the second one.
+	var original := "extends Node\nvar a = 9\nvar b = 9\n# copy\nvar a = 1\r\nvar b = 2\r\n"
+	var retried := _patch_fixture(original, "var a = 1\nvar b = 2", "var a = 9\nvar b = 9")
+	assert_is_error(retried, ErrorCodes.INVALID_PARAMS)
+	assert_eq(retried.error.data.sub_code, "PATCH_TEXT_WHITESPACE")
+	assert_contains(retried.error.message, "line endings")
+	assert_eq(retried.content, original, "a refused patch leaves the file alone")
+
+
+func test_patch_script_refusal_reports_the_first_and_last_line() -> void:
+	var original := "\textends Node\nvar a = 1\n\tvar b = 2"
+	for expected: Array in [["  extends Node", "line 1 "], ["  var b = 2", "line 3 "]]:
+		var result := _patch_fixture(original, expected[0], "x")
+		assert_eq(result.error.data.sub_code, "PATCH_TEXT_WHITESPACE")
+		assert_contains(result.error.message, expected[1])
+	var part := _patch_fixture(original, "  var a =", "x")
+	assert_eq(part.error.data.sub_code, "PATCH_TEXT_NOT_FOUND", "whole lines only")
+
+
 func test_patch_script_says_why_the_text_was_not_found() -> void:
 	var original := "extends Node\n\nfunc f():\n\tvar a = 1\n\treturn a\n"
 	var spaces := _patch_fixture(original, "    var a = 1\n    return a", "\tpass")
