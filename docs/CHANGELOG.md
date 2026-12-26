@@ -19,7 +19,8 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
 - `script_patch` and `shader_patch` can edit several lines of a file saved
   with Windows line endings when the caller sends plain newlines, and the
   reverse. The file keeps its own line endings. Before, this failed with
-  "old_text not found".
+  "old_text not found". A file that mixes both kinds still needs an exact
+  match.
 - When a patch does not match, the error now says whether only the
   indentation differs, and on which line, or whether the new text is already
   there. `test_run` given a test file name now answers with the suite's name.

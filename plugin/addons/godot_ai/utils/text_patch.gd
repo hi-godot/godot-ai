@@ -13,8 +13,9 @@ static func locate(path: String, content: String, old_text: String, new_text: St
 	# Callers send "\n" for a file saved with "\r\n", or the reverse. Match and
 	# replace in the file's own line endings. Both texts are converted together:
 	# an old_text that starts with "\n" also matches inside a "\r\n". A patch that
-	# only changes line endings, or that fits a file with both kinds, stays as sent.
-	if count == 0 or (_has_one_line_ending(content) and _unix(old_text) != _unix(new_text)):
+	# only changes line endings stays as sent. So does any patch to a file with both
+	# kinds: converted, it could match a different copy of the same lines.
+	if _has_one_line_ending(content) and (count == 0 or _unix(old_text) != _unix(new_text)):
 		old_text = _with_line_endings_of(content, old_text)
 		new_text = _with_line_endings_of(content, new_text)
 		count = content.count(old_text)
@@ -46,6 +47,9 @@ static func _has_one_line_ending(content: String) -> bool:
 ## Say why old_text is missing, so the caller can correct it without guessing.
 static func _not_found(path: String, content: String, old_text: String, new_text: String) -> Dictionary:
 	var message := "old_text not found in %s" % path
+	if not _has_one_line_ending(content) and _unix(old_text) in _unix(content):
+		return ErrorCodes.make_invalid_params(ErrorCodes.PATCH_SUB_WHITESPACE,
+			"%s, but the same lines are there with other line endings. The file mixes \"\\r\\n\" and \"\\n\". Patch one line at a time, or send the line endings it has there." % message)
 	var line := _line_matching_without_edge_spaces(content, old_text)
 	if line > 0:
 		var indent := "tabs" if "\n\t" in content else "spaces"
@@ -62,15 +66,17 @@ static func _not_found(path: String, content: String, old_text: String, new_text
 ## First line (from 1) where old_text's lines match the file's once spaces and
 ## tabs at both ends of each line are ignored, or 0.
 static func _line_matching_without_edge_spaces(content: String, old_text: String) -> int:
-	var wanted := _stripped_lines(old_text.strip_edges())
-	if wanted == [""]:
+	var wanted := _strip_lines(old_text.strip_edges())
+	if wanted.is_empty():
 		return 0
-	var lines := _stripped_lines(content)
-	for start in lines.size() - wanted.size() + 1:
-		if lines[start] == wanted[0] and lines.slice(start, start + wanted.size()) == wanted:
-			return start + 1
-	return 0
+	# One text search, so that a file of repeated lines costs no more than old_text itself did.
+	var lines := "\n%s\n" % _strip_lines(content)
+	var at := lines.find("\n%s\n" % wanted)
+	return lines.left(at).count("\n") + 1 if at >= 0 else 0
 
 
-static func _stripped_lines(text: String) -> Array:
-	return Array(text.split("\n")).map(func(line: String) -> String: return line.strip_edges())
+static func _strip_lines(text: String) -> String:
+	var lines := text.split("\n")
+	for i in lines.size():
+		lines[i] = lines[i].strip_edges()
+	return "\n".join(lines)
