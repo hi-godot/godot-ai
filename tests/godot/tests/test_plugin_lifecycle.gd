@@ -754,6 +754,30 @@ func test_post_update_replaces_an_adopted_attach_backend_only_if_unshared() -> v
 	plugin.free()
 
 
+func test_post_update_replaces_a_server_an_editor_left_running_only_if_unshared() -> void:
+	## An editor that reloads or closes while an AI client is attached leaves
+	## its server running and then only adopts it. The server still says
+	## "plugin", so the worker has to ask it whether another editor uses it.
+	var plugin := Plugin.new()
+	var lifecycle := FakeLifecycleActions.new()
+	plugin._lifecycle = lifecycle
+	var left := {
+		"connection_blocked": true, "can_recover_incompatible": true,
+		"episode_state": "BLOCKED", "episode_id": 7, "conflict_port": 8000,
+		"conflict_version": "4.1.0", "conflict_owner_type": "plugin", "conflict_instance_id": "left",
+	}
+	plugin._adopt_post_update_identity({"from_version": "4.1.0", "owned_server_instance_id": ""})
+	plugin._post_update_replacements_left = 3
+	plugin._replace_server_left_by_update(left)
+	assert_eq(lifecycle.recover_calls, 1)
+	assert_eq(lifecycle.replacement_only_if_unshared, [true], "never without asking the server")
+	for refused in [{"conflict_shared": true}, {"conflict_version": "9.9.9"}, {"conflict_owner_type": "external"}]:
+		plugin._replace_server_left_by_update(left.merged(refused, true))
+	assert_eq(lifecycle.recover_calls, 1, "a shared, newer or hand-started server waits for the user")
+	plugin._lifecycle = null
+	plugin.free()
+
+
 func _assert_post_update_retry_presentation(reason: String, pending_proof: String, scheduled: bool, amber: bool) -> void:
 	var plugin := Plugin.new()
 	var manager := _manual_lifecycle()

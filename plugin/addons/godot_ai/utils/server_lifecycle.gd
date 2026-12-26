@@ -1875,12 +1875,14 @@ func _read_capability(port: int) -> Dictionary:
 
 ## A matching status can justify leaving a peer alone. It grants no
 ## authority to replace a process, even when the peer reports plugin ownership.
+## A server that lists no other editor is no peer: it is the one this editor
+## (or an earlier run of it) left running for an attached AI client.
 static func probe_update_peer(port: int, ws_port: int, path: String, version: String) -> Dictionary:
 	var record := TransportCapability.read_for_http_port(port, path)
 	var live := _probe_with_capability(port, record, 500)
 	if not is_update_peer(live, record, ws_port, version):
 		return {}
-	return live
+	return live if _may_serve_another_editor(port, record, DEFAULT_PROBE_TIMEOUT_MS) else {}
 
 
 static func is_update_peer(live: Dictionary, record: Dictionary, ws_port: int, version: String) -> bool:
