@@ -4,6 +4,7 @@ extends "res://addons/godot_ai/handlers/command_handler.gd"
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
 const TextPatch := preload("res://addons/godot_ai/utils/text_patch.gd")
 const DiagnosticsCapture := preload("res://addons/godot_ai/utils/diagnostics_capture.gd")
+const DependentDiagnostics := preload("res://addons/godot_ai/utils/dependent_diagnostics.gd")
 const ValidationLogger := preload("res://addons/godot_ai/runtime/validation_logger.gd")
 
 ## Handles script creation, reading, attaching, detaching, and symbol inspection.
@@ -65,6 +66,7 @@ func create_script(params: Dictionary) -> Dictionary:
 	var can_settle := not is_csharp or editor_has_dotnet()
 
 	var existed_before := FileAccess.file_exists(path)
+	var dependents := prepare_dependents(path, content, params)
 
 	# Shared write path (#714): parent mkdir + write/flush + explicit error
 	# check live on McpResourceIO so write_file can't drift from this again.
@@ -127,6 +129,7 @@ func create_script(params: Dictionary) -> Dictionary:
 			_refresh_loaded_gdscript(data, path, content)
 
 	_register_written_file(path)
+	finish_dependents(data, dependents)
 	# The loaded script is fresh; an open Script Editor tab is not (#1272).
 	refresh_open_script_tab(data, path, content)
 
@@ -197,23 +200,156 @@ static func _cleanup_paths(path: String, is_csharp: bool) -> Array:
 	return [path, path + ".uid"]
 
 
-## Extract the `class_name` a script declares, or "" if none. A cheap line scan
-## (no full parse) for create_script's "scan_required" hint. Stops at the first
-## space/tab or comma so all three valid forms yield just the name:
-## `class_name Foo`, `class_name Foo extends Bar`, and the icon form
-## `class_name Foo, "res://icon.svg"`.
+## Return the end of a backslash-newline continuation, or the unchanged
+## position. GDScript accepts LF and CRLF here.
+static func _header_continuation_end(content: String, pos: int) -> int:
+	if content.substr(pos, 2) == "\\\n":
+		return pos + 2
+	if content.substr(pos, 3) == "\\\r\n":
+		return pos + 3
+	return pos
+
+
+## Skip one single- or triple-quoted literal, including embedded newlines.
+## An odd run of backslashes escapes the first quote, including in raw strings.
+## Searching for delimiters avoids walking large literal bodies character by character.
+static func _skip_header_literal(content: String, pos: int) -> int:
+	var quote := content[pos]
+	var delimiter := quote.repeat(3) if content.substr(pos, 3) == quote.repeat(3) else quote
+	var start := pos + delimiter.length()
+	var cursor := start
+	while true:
+		var close := content.find(delimiter, cursor)
+		if close < 0:
+			return content.length()
+		var before := close - 1
+		while before >= start and content[before] == "\\":
+			before -= 1
+		if (close - before - 1) % 2 == 0:
+			return close + delimiter.length()
+		cursor = close + 1
+	return content.length()
+
+
+## Skip header trivia, reporting whether an explicit logical-line continuation
+## led to the next token. Inline mode does not consume an ordinary newline.
+static func _skip_header_trivia(content: String, pos: int, inline: bool = false) -> Vector2i:
+	var continued := false
+	while pos < content.length():
+		var ch := content[pos]
+		if ch in [" ", "\t"] or ((not inline or continued) and ch in ["\r", "\n"]):
+			pos += 1
+		elif not inline and ch == ";":
+			continued = false
+			pos += 1
+		elif (not inline or continued) and ch == "#":
+			var newline := content.find("\n", pos)
+			pos = content.length() if newline < 0 else newline + 1
+		else:
+			var next := _header_continuation_end(content, pos)
+			if next == pos:
+				break
+			continued = true
+			pos = next
+	return Vector2i(pos, int(continued))
+
+
+## Skip an extends statement or the argument list of a header annotation.
+## Quotes and comments are lexical, not declaration text.
+static func _skip_header_clause(content: String, pos: int, annotation: bool) -> int:
+	var depth := 0
+	while pos < content.length():
+		var ch := content[pos]
+		if ch in ["'", "\""]:
+			pos = _skip_header_literal(content, pos)
+			continue
+		if ch == "#":
+			var newline := content.find("\n", pos)
+			pos = content.length() if newline < 0 else newline
+			continue
+		var continuation := _header_continuation_end(content, pos)
+		if continuation != pos:
+			pos = continuation
+			continue
+		if ch == "(":
+			depth += 1
+		elif ch == ")":
+			depth -= 1
+			if annotation and depth == 0:
+				return pos + 1
+		elif depth == 0 and ch in ["\r", "\n", ";"]:
+			return pos + 1
+		pos += 1
+	return pos
+
+
+static func _header_class_identifier(content: String, pos: int) -> String:
+	# A keyword boundary is required. Only a continued logical line may
+	# contain a newline or comment before the identifier.
+	var start := pos
+	pos = _skip_header_trivia(content, pos, true).x
+	if pos == start:
+		return ""
+	start = pos
+	# Preserve the legacy comma/icon and same-line extends forms. A comment
+	# requires no preceding whitespace; it terminates the identifier too.
+	while pos < content.length() and content[pos] not in [" ", "\t", "\r", "\n", "#", ",", ";", "\\"]:
+		pos += 1
+	if pos < content.length() and content[pos] == "\\" and _header_continuation_end(content, pos) == pos:
+		return ""
+	var name := content.substr(start, pos - start)
+	return name if name.is_valid_unicode_identifier() else ""
+
+
+## Extract the root class declaration, not text in a comment, literal or inner
+## class. GDScript's root header may contain annotations, standalone strings
+## and extends before class_name. Do not scan the script body: this is a small
+## lexical header reader, not a second GDScript parser; diagnostics still
+## determine whether the written script is valid.
 static func _extract_class_name(content: String) -> String:
-	for raw_line in content.split("\n"):
-		var line := raw_line.strip_edges()
-		if line.begins_with("class_name "):
-			var rest := line.substr(11).strip_edges()
-			var cut := rest.length()
-			for i in rest.length():
-				var ch := rest[i]
-				if ch == " " or ch == "\t" or ch == ",":
-					cut = i
-					break
-			return rest.substr(0, cut)
+	var pos := 1 if content.begins_with(String.chr(0xfeff)) else 0
+	var continued_annotation := false
+	while pos < content.length():
+		var trivia := _skip_header_trivia(content, pos)
+		pos = trivia.x
+		var continued := continued_annotation or trivia.y != 0
+		continued_annotation = false
+		if pos >= content.length():
+			break
+		# An indented statement is not a root header declaration. Spaces
+		# after a same-line annotation or semicolon are not indentation.
+		var before := pos - 1
+		while before >= 0 and content[before] in [" ", "\t"]:
+			before -= 1
+		if not continued and before < pos - 1 \
+				and (before < 0 or content[before] in ["\n", "\r", String.chr(0xfeff)]):
+			break
+		var ch := content[pos]
+		if content.substr(pos, 10) == "class_name":
+			return _header_class_identifier(content, pos + 10)
+		if content.substr(pos, 7) == "extends" and pos + 7 < content.length() \
+				and (content[pos + 7] in [" ", "\t", "'", "\""] \
+				or _header_continuation_end(content, pos + 7) != pos + 7):
+			pos = _skip_header_clause(content, pos + 7, false)
+		elif ch == "@":
+			pos += 1
+			while pos < content.length() and content[pos] not in [" ", "\t", "\r", "\n", "(", "#", ";", "\\"]:
+				pos += 1
+			var annotation_trivia := _skip_header_trivia(content, pos, true)
+			pos = annotation_trivia.x
+			if pos < content.length() and content[pos] == "(":
+				pos = _skip_header_clause(content, pos, true)
+			else:
+				# @tool followed by a continued class_name may legitimately
+				# place the declaration on an indented physical line.
+				continued_annotation = annotation_trivia.y != 0
+		elif ch in ["'", "\""]:
+			pos = _skip_header_literal(content, pos)
+		elif ch == "r" and pos + 1 < content.length() and content[pos + 1] in ["'", "\""]:
+			pos = _skip_header_literal(content, pos + 1)
+		else:
+			# The first non-header code starts the body.
+			break
 	return ""
 
 
@@ -483,6 +619,40 @@ static func _eol_normalized(text: String) -> String:
 	return text.replace("\r\n", "\n")
 
 
+## Shared opt-in across all three text write routes. Default is unchanged.
+static func prepare_dependents(path: String, new_content: String, params: Dictionary,
+		old_content: Variant = null) -> Dictionary:
+	if not path.ends_with(".gd") or params.get("check_dependents", false) != true:
+		return {}
+	var previous := ""
+	if old_content is String:
+		previous = old_content
+	elif FileAccess.file_exists(path):
+		if McpPathValidator.read_error(path) != null:
+			return DependentDiagnostics.unavailable("read_refused")
+		var file := FileAccess.open(path, FileAccess.READ)
+		if file == null or file.get_length() > DependentDiagnostics.MAX_FILE_BYTES:
+			return DependentDiagnostics.unavailable("target_source_unavailable")
+		previous = file.get_as_text()
+	var old_class := _extract_class_name(previous)
+	if not old_class.is_empty() and not _class_name_registered(old_class):
+		return DependentDiagnostics.unavailable("class_registration_changed")
+	return DependentDiagnostics.prepare(path, old_class,
+		_extract_class_name(new_content), _validate_gdscript_source)
+
+
+static func finish_dependents(data: Dictionary, state: Dictionary) -> void:
+	if state.is_empty():
+		return
+	var ready: bool = data.get("diagnostics_status") == "checked" \
+			and not _script_has_error_diagnostics(data)
+	# When the target had a cached dependency, a failed refresh cannot prove
+	# the second compile saw the new source.
+	if data.get("reload_reason") in ["reload_failed", "parse_error", "not_gdscript"]:
+		ready = false
+	DependentDiagnostics.finish(data, state, ready)
+
+
 static func _validate_gdscript_source(content: String, path: String) -> Dictionary:
 	var already_loaded := ResourceLoader.has_cached(path)
 	var script := GDScript.new()
@@ -591,6 +761,8 @@ func patch_script(params: Dictionary) -> Dictionary:
 		new_content = content.substr(0, idx) + new_text + content.substr(idx + old_text.length())
 		replacements = 1
 
+	var dependents := prepare_dependents(path, new_content, params, content)
+
 	# Shared write path (#714). No import-settle deferral here: the file
 	# already exists, so ResourceLoader knows it and there is no scan to wait
 	# for — same rationale as create_script's overwrite arm.
@@ -618,6 +790,7 @@ func patch_script(params: Dictionary) -> Dictionary:
 		# editor loads the script inside update_file() (see _refresh_loaded_gdscript).
 		_refresh_loaded_gdscript(data, path, new_content)
 	_register_written_file(path)
+	finish_dependents(data, dependents)
 	refresh_open_script_tab(data, path, new_content)
 
 	return {"data": data}
@@ -754,24 +927,12 @@ func find_symbols(params: Dictionary) -> Dictionary:
 	var functions: Array[Dictionary] = []
 	var signals_list: Array[String] = []
 	var exports: Array[Dictionary] = []
-	var class_name_str := ""
+	var class_name_str := _extract_class_name(content)
 	var extends_str := ""
 
 	var lines := content.split("\n")
 	for i in lines.size():
 		var line := lines[i].strip_edges()
-
-		# class_name — same cut logic as _extract_class_name so the
-		# `extends Bar` / icon-form tails don't leak into the symbol name.
-		if line.begins_with("class_name "):
-			var cn_rest := line.substr(11).strip_edges()
-			var cn_cut := cn_rest.length()
-			for ci in cn_rest.length():
-				var cn_ch := cn_rest[ci]
-				if cn_ch == " " or cn_ch == "\t" or cn_ch == ",":
-					cn_cut = ci
-					break
-			class_name_str = cn_rest.substr(0, cn_cut)
 
 		# extends
 		if line.begins_with("extends "):

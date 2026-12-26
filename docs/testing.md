@@ -188,3 +188,40 @@ Choose an image-capable model, enter its ID and key and click **Test Connection*
 stored in Editor Settings. Treat stored keys as locally recoverable.
 A successful call returns `vision_description`. On failure the original image
 passes through with a note. Turn routing off for image-capable clients.
+
+
+### Opt-in dependent diagnostics
+
+The default write response still covers only the written file. To prototype
+cross-file checking, pass `check_dependents=true` to `script_patch`,
+`script_create`, or as a write-text parameter to `filesystem_manage`.
+Check `dependents_status` and `dependents_scan_complete` before using the
+result. The prototype searches only editor-indexed GDScript files for
+direct class-name, resource path or UID references. It compiles each matched
+source before and after the edit, with no live script reloader for callers.
+An already-broken caller is not counted as newly broken. New/unregistered
+class names, changed caller bytes, incomplete diagnostic capture and budget
+limits yield an explicit partial result rather than a false clean assertion.
+
+Each check is limited to 50 candidate compilations per phase, 10,000 indexed
+entries, 8 MiB cumulative discovery reads, 1 MiB per script and 500 ms per
+phase (soft time limit: an individual synchronous native compile is not
+interruptible). Opted-in GDScript writes use a 30-second transport budget;
+this is not a hard compile deadline. A timeout without an editor receipt
+means the write outcome is unknown, not a rollback or a partial result.
+Do not retry blindly: inspect the file/editor state first. Repeating an edit
+cannot recover its original before-state comparison. Ordinary writes keep
+normal transport behavior. The skipped count is a lower bound if the indexed scan
+itself was incomplete. A checked result is not transitive, scene, relative/dynamic
+reference or not-yet-indexed file coverage. The project read policy is reused;
+refused content is not returned and the check is partial. Broken/fixed results
+share a 100-item and 64 KiB serialized UTF-8 output budget;
+`dependents_results_omitted` reports items excluded by it. Compiler errors carry their
+source line and message; column is null where Godot does not expose it.
+
+Native regression: `pytest tests/integration/test_dependent_diagnostics.py`.
+It exercises a real isolated editor through all three write tools, verifies
+class-name, path and UID references, pre-existing errors and fixes, preserves
+the default reply, and runs an observational budget check on 1,200 synthetic
+scripts. Deterministic native unit tests cover candidate and output caps;
+slow-host time cutoffs are reported as partial, not speed regressions.

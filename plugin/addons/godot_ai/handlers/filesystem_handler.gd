@@ -75,6 +75,7 @@ func write_file(params: Dictionary) -> Dictionary:
 		return path_err
 
 	var existed_before := FileAccess.file_exists(path)
+	var dependents := ScriptHandler.prepare_dependents(path, content, params)
 
 	# Shared write path (#714): parent mkdir + write/flush + explicit error
 	# check live on McpResourceIO so this can't drift from create_script.
@@ -87,7 +88,7 @@ func write_file(params: Dictionary) -> Dictionary:
 	# in the global-class update (see dsarno/godot#6 and create_script in
 	# script_handler.gd). update_file() is what reimport()/material/theme use.
 	var efs := EditorInterface.get_resource_filesystem()
-	if efs != null:
+	if efs != null and dependents.is_empty():
 		efs.update_file(path)
 
 	var data := {
@@ -105,6 +106,13 @@ func write_file(params: Dictionary) -> Dictionary:
 	## state (it stays an instance method only for test stubbing).
 	if is_gdscript:
 		ScriptHandler.new(null)._attach_gdscript_diagnostics(data, path, content)
+		if not dependents.is_empty():
+			# For opt-in, the second compilation must see the newly written
+			# target rather than its old cached resource.
+			ScriptHandler._refresh_loaded_gdscript(data, path, content)
+			if efs != null:
+				efs.update_file(path)
+			ScriptHandler.finish_dependents(data, dependents)
 		data["committed"] = true
 		data["import_settled"] = existed_before
 		data["import_settle"] = "already_known" if existed_before else "not_waited"

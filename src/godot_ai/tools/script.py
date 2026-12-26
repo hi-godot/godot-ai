@@ -42,6 +42,7 @@ def register_script_tools(mcp: FastMCP) -> None:
         path: str,
         content: str = "",
         session_id: str = "",
+        check_dependents: bool = False,
     ) -> dict:
         """Create a script file on disk: GDScript (.gd, validated) or C# (.cs, text only).
 
@@ -63,9 +64,15 @@ def register_script_tools(mcp: FastMCP) -> None:
             path: res:// path ending in .gd or .cs (e.g. "res://scripts/player.gd").
             content: GDScript or C# source. Empty creates a blank file.
             session_id: Optional Godot session to target. Empty = active session.
+            check_dependents: Opt-in before/after direct GDScript dependents check.
+                Bounded with soft native compile limits; reports newly broken files and
+                partial status. A timeout is an unknown write outcome; inspect editor
+                state before retrying. Default False.
         """
         runtime = DirectRuntime.from_context(ctx, session_id=session_id or None)
-        return await script_handlers.script_create(runtime, path=path, content=content)
+        return await script_handlers.script_create(
+            runtime, path=path, content=content, check_dependents=check_dependents
+        )
 
     @mcp.tool(meta=DEFER_META)
     async def script_patch(
@@ -75,6 +82,7 @@ def register_script_tools(mcp: FastMCP) -> None:
         new_text: str,
         replace_all: bool = False,
         session_id: str = "",
+        check_dependents: bool = False,
     ) -> dict:
         """Anchor-based string-replace edit on a .gd or .cs file.
 
@@ -94,6 +102,10 @@ def register_script_tools(mcp: FastMCP) -> None:
             new_text: Replacement (empty deletes).
             replace_all: Replace every occurrence. Default False.
             session_id: Optional Godot session to target. Empty = active session.
+            check_dependents: Opt-in before/after direct GDScript dependents check.
+                Bounded with soft native compile limits; reports newly broken files and
+                partial status. A timeout is an unknown write outcome; inspect editor
+                state before retrying. Default False.
         """
         runtime = DirectRuntime.from_context(ctx, session_id=session_id or None)
         return await script_handlers.script_patch(
@@ -102,6 +114,7 @@ def register_script_tools(mcp: FastMCP) -> None:
             old_text=old_text,
             new_text=new_text,
             replace_all=replace_all,
+            check_dependents=check_dependents,
         )
 
     @mcp.tool(meta=DEFER_META)
