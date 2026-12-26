@@ -1263,8 +1263,14 @@ func test_game_failures_keep_their_code_and_report_the_cause() -> void:
 class _IdleSessionPlugin:
 	extends McpDebuggerPlugin
 
+	## Stands in for the break state of a session that no game is attached to.
+	var parked := false
+
 	func _game_session() -> EditorDebuggerSession:
 		return get_session(0)
+
+	func _bound_game_is_parked() -> bool:
+		return parked or super._bound_game_is_parked()
 
 
 func test_command_and_control_timeouts_report_their_own_causes() -> void:
@@ -1295,6 +1301,155 @@ func test_command_and_control_timeouts_report_their_own_causes() -> void:
 		assert_eq(control.data.sub_code, "GAME_CONTROL_TIMEOUT")
 		assert_eq(control.data.action, "suspend")
 	conn.free()
+
+
+## #1358: a game that is gone, or parked at a debugger break, cannot finish a
+## request it had started. Each must be answered then, not at its own timeout.
+func test_pending_game_requests_are_answered_when_the_run_ends() -> void:
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	_mark_game_live(plugin)
+	plugin._pending["shot"] = {"kind": "screenshot", "connection": conn}
+	plugin._pending["command"] = {"kind": "game_command", "op": "input_key", "connection": conn}
+	plugin.end_game_run()
+	assert_true(plugin._pending.is_empty())
+	assert_eq(conn.captured.size(), 2)
+	for reply in conn.captured:
+		assert_eq(reply.payload.error.code, ErrorCodes.INTERNAL_ERROR)
+		assert_eq(reply.payload.error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_RUN_ENDED)
+	assert_contains(conn.captured[1].payload.error.message, "input_key")
+	conn.free()
+
+
+func test_ready_waits_stop_when_the_run_ends() -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	var frames := [0]
+	plugin._eval_ready_frame_waiter = func() -> void:
+		frames[0] += 1
+		if frames[0] == 3:
+			plugin.end_game_run()
+	for wait: Callable in [
+		func() -> void: await plugin._settle_capture_ready(tree, "shot", 0, conn, 1.0),
+		func() -> void: await plugin._settle_game_command_ready(tree, "input_key", {}, "command", conn, 1.0),
+	]:
+		frames[0] = 0
+		plugin.begin_game_run()
+		await wait.call()
+		assert_eq(frames[0], 3, "a launching game is waited for until its run ends")
+	plugin._eval_ready_frame_waiter = Callable()
+	assert_eq(conn.captured.size(), 2)
+	for reply in conn.captured:
+		assert_eq(reply.payload.error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_RUN_ENDED)
+	conn.free()
+
+
+func test_ready_wait_ignores_another_games_break() -> void:
+	var host := EditorPlugin.new()
+	var plugin := _IdleSessionPlugin.new()
+	host.add_debugger_plugin(plugin)
+	var conn := _StubConnection.new()
+	plugin.begin_game_run()
+	var frames := [0]
+	plugin._eval_ready_frame_waiter = func() -> void:
+		frames[0] += 1
+		if frames[0] == 1:
+			plugin.note_debug_break(false, "Invalid call.")
+		elif frames[0] == 3:
+			plugin.parked = true
+	await plugin._settle_capture_ready(Engine.get_main_loop(), "shot", 0, conn, 1.0)
+	plugin._eval_ready_frame_waiter = Callable()
+	host.remove_debugger_plugin(plugin)
+	host.free()
+	assert_eq(frames[0], 3, "only a break in the game that was asked ends the wait")
+	assert_eq(conn.captured.size(), 1)
+	conn.free()
+
+
+func test_ready_waits_refuse_a_replacement_run() -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	plugin.begin_game_run()
+	plugin._eval_ready_frame_waiter = func() -> void:
+		plugin.end_game_run()
+		plugin.begin_game_run()
+		_mark_game_live(plugin)
+	await plugin._settle_game_command_ready(tree, "input_key", {}, "command", conn, 1.0)
+	plugin._eval_ready_frame_waiter = Callable()
+	assert_eq(conn.captured.size(), 1)
+	assert_eq(conn.captured[0].payload.error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_RUN_CHANGED)
+	conn.free()
+
+
+func test_break_answers_only_the_command_it_caught() -> void:
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	_mark_game_live(plugin)
+	plugin.note_debug_break(false, "Invalid call.")
+	var started: int = plugin._break_started_msec
+	var session: int = plugin._game_session_id
+	plugin._pending["caught"] = {"kind": "game_command", "op": "input_key", "connection": conn, "session_id": session, "sent_msec": started - 5}
+	plugin._pending["later"] = {"kind": "game_command", "op": "get_scene_tree", "connection": conn, "session_id": session, "sent_msec": started + 5}
+	plugin._pending["eval"] = {"kind": "eval", "connection": conn}
+	plugin._settle_requests_caught_by_break(plugin._game_run_token, started)
+	assert_true(conn.captured.is_empty(), "a break with an eval pending may be the eval's own")
+	plugin._pending.erase("eval")
+	plugin._settle_requests_caught_by_break(plugin._game_run_token, started - 1)
+	assert_true(conn.captured.is_empty(), "an earlier break's timer settles nothing")
+	plugin._settle_requests_caught_by_break(plugin._game_run_token, started)
+	assert_false(plugin._pending.has("caught"))
+	assert_has_key(plugin._pending, "later", "a parked game still answers new commands")
+	assert_eq(conn.captured.size(), 1)
+	var error: Dictionary = conn.captured[0].payload.error
+	assert_eq(error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_BREAK)
+	assert_contains(error.message, "input_key")
+	assert_contains(error.message, "Invalid call")
+	plugin._pending.clear()
+	conn.free()
+
+
+func test_screenshot_at_a_break_names_the_break() -> void:
+	var plugin := McpDebuggerPlugin.new()
+	var conn := _StubConnection.new()
+	_mark_game_live(plugin)
+	plugin.note_debug_break(false, "Invalid call.")
+	for rid in ["frame", "no-frame"]:
+		plugin._pending[rid] = {"kind": "screenshot", "connection": conn, "at_break": true}
+	plugin._on_screenshot_response(["frame", "", 1, 1, 1, 1, 7, true])
+	plugin._on_screenshot_error(["no-frame", "The game paused before it drew its first frame"])
+	assert_eq(conn.captured.size(), 2)
+	var data: Dictionary = conn.captured[0].payload.data
+	assert_true(data.stale_frame)
+	assert_contains(data.note, "last frame")
+	assert_contains(data.note, "debugger break")
+	assert_eq(conn.captured[1].payload.error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_BREAK)
+	conn.free()
+
+
+func test_actions_that_need_frames_are_refused_at_a_break() -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	var host := EditorPlugin.new()
+	var plugin := _IdleSessionPlugin.new()
+	host.add_debugger_plugin(plugin)
+	var conn := _StubConnection.new()
+	_mark_game_live(plugin)
+	plugin.note_debug_break(false, "Invalid call.")
+	assert_false(plugin._bound_game_is_parked(), "another game's break does not park this one")
+	plugin.parked = true
+	plugin._send_game_command(tree, "input_sequence", {"steps": [{"action": "ui_accept", "at_frame": 5}]}, "sequence", conn, 60.0)
+	assert_true(conn.captured.is_empty(), "the dispatcher drops a reply sent before the handler returns")
+	plugin._begin_game_debug_control("next_frame", "step", conn, 60.0)
+	assert_true(plugin._pending.is_empty(), "neither is sent to the game")
+	host.remove_debugger_plugin(plugin)
+	host.free()
+	assert_eq(conn.captured.size(), 1)
+	assert_eq(conn.captured[0].payload.error.data.sub_code, ErrorCodes.GAME_NOT_READY_SUB_BREAK)
+	assert_false(McpDebuggerPlugin._sequence_spans_frames({"steps": [{"action": "ui_accept"}]}))
+	assert_true(McpDebuggerPlugin._sequence_spans_frames({"steps": [{"action": "ui_accept"}], "settle_frames": 2}))
+	## The refused sequence's own reply is still queued.
+	conn.free.call_deferred()
 
 
 func test_control_failures_report_their_own_causes() -> void:
