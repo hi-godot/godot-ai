@@ -434,6 +434,11 @@ var _slot_by_id := {}
 var _held_signatures := {}
 var _custom_monitor_names: Array = []
 var _game_threads := 0
+## The helper snapshots the running game's settings at capture start. Match
+## the request id so a reply from an interrupted/restarted capture cannot
+## replace the new capture's metadata.
+var _monitor_request_id := 0
+var _game_frame_cap := {}
 var _hardware := {}
 
 
@@ -486,8 +491,7 @@ func profiler_start(params: Dictionary) -> Dictionary:
 	_capturing = true
 	_started_msec = Time.get_ticks_msec()
 	_toggle(true, [max_functions, include_native])
-	if "monitors" in _profilers or "scripts" in _profilers:
-		_request_monitor_names()
+	_request_monitor_names()
 	return {"data": _status_data().merged({"restarted": restarted})}
 
 
@@ -539,15 +543,21 @@ func profiler_get(params: Dictionary) -> Dictionary:
 		return ErrorCodes.make(ErrorCodes.VALUE_OUT_OF_RANGE, "per_frame_offset must be 0 during capture. Stop and read from offset 0 for stable pagination.")
 	var data := _status_data()
 	data["frame_times"] = summarize_timing(_capture, last_frames)
-	data["frame_cap"] = frame_cap(
-		ProjectSettings.get_setting("application/run/max_fps", 0),
-		ProjectSettings.get_setting("display/window/vsync/vsync_mode", DisplayServer.VSYNC_ENABLED),
-		DisplayServer.screen_get_refresh_rate(),
-		data.frame_times.frame_ms.get("p50", 0.0))
 	data["functions"] = summarize_functions(_capture, top_n, sort_by)
 	data["servers"] = summarize_servers(_capture.servers, _capture.script_frames())
 	data["visual"] = summarize_visual(_capture, last_frames)
 	var monitors := summarize_monitors(_capture, ints.custom_monitors_offset)
+	var fps: Variant = monitors.builtin.get("time_fps", {}).get("p50")
+	if _game_frame_cap.is_empty():
+		data["frame_cap"] = frame_cap(
+			ProjectSettings.get_setting("application/run/max_fps", 0),
+			ProjectSettings.get_setting("display/window/vsync/vsync_mode", DisplayServer.VSYNC_ENABLED),
+			DisplayServer.screen_get_refresh_rate(),
+			data.frame_times.frame_ms.get("p50", 0.0), fps, "editor")
+	else:
+		data["frame_cap"] = frame_cap(
+			_game_frame_cap.max_fps, _game_frame_cap.vsync_mode, _game_frame_cap.refresh_rate,
+			data.frame_times.frame_ms.get("p50", 0.0), fps, "game")
 	data["monitors"] = monitors.builtin
 	data["custom_monitors"] = monitors.custom
 	data["custom_monitors_page"] = monitors.custom_page
@@ -606,6 +616,14 @@ func _on_debug_data(msg: String, data: Array) -> void:
 		"visual:hardware_info":
 			_set_hardware(data)
 		"performance:profile_names", "mcp:monitor_names_response":
+			if msg == "mcp:monitor_names_response" and data.size() > 2:
+				# Old helpers reply with names and (optionally) thread count only.
+				# New replies must match the request made for this capture.
+				if data.size() != 4 or not data[3] is int \
+						or _monitor_request_id <= 0 or data[3] != _monitor_request_id:
+					return
+				if _game_frame_cap.is_empty():
+					_game_frame_cap = validate_frame_cap_settings(data[2])
 			if data.size() >= 1 and data[0] is Array:
 				_capture.finish_unnamed_layout()
 				_custom_monitor_names = (data[0] as Array).map(func(n): return str(n))
@@ -720,10 +738,13 @@ func _send(profiler: String, enable: bool, opts: Array = []) -> void:
 
 ## The engine announces custom monitor names only when the set changes, usually
 ## once at boot, before any capture. The game helper re-sends them on request;
-## a game without the helper keeps placeholder names (custom_0, ...).
+## a game without the helper keeps placeholder names (custom_0, ...) and
+## editor-sourced frame-cap metadata. A visual-only capture needs cap metadata
+## too. The timestamp also distinguishes requests across plugin reloads.
 func _request_monitor_names() -> void:
 	if _session != null and _session.has_method("send_message"):
-		_session.send_message("mcp:monitor_names", [])
+		_monitor_request_id = maxi(Time.get_ticks_usec(), _monitor_request_id + 1)
+		_session.send_message("mcp:monitor_names", [_monitor_request_id])
 
 
 ## stop() with no capture of this handler's own: a previous plugin instance
@@ -835,6 +856,7 @@ func _reset() -> void:
 	_capture = Capture.new()
 	_custom_monitor_names = []
 	_game_threads = 0
+	_game_frame_cap = {}
 	_hardware = {}
 	_game_exited = false
 	_dropped_frames = 0
@@ -1115,20 +1137,45 @@ static func summarize_timing(capture: Capture, last_frames: int = 0) -> Dictiona
 ## timed part of the main loop, so frame time sits at the refresh interval.
 ## max_fps is reported but not part of the cap: Godot adds its delay after
 ## measuring frame time, so frame time stays the game's own cost under it.
-## The settings and refresh rate are the editor's view of the project.
-static func frame_cap(max_fps: int, vsync_mode: int, refresh_rate: float, frame_ms_p50: float) -> Dictionary:
+## The source is the game's capture-start snapshot, or the editor fallback.
+## fps_limited is a separate, approximate indication from the FPS monitor;
+## it is unknown without a positive measured FPS sample.
+static func frame_cap(max_fps: int, vsync_mode: int, refresh_rate: float, frame_ms_p50: float,
+		fps_p50: Variant = null, source := "editor") -> Dictionary:
 	var cap_ms := 0.0
 	var vsync_caps := vsync_mode == DisplayServer.VSYNC_ENABLED or vsync_mode == DisplayServer.VSYNC_ADAPTIVE
 	if vsync_caps and refresh_rate > 0.0:
 		cap_ms = 1000.0 / refresh_rate
 	var capped := cap_ms > 0.0 and frame_ms_p50 >= cap_ms * CAP_BAND_LOW and frame_ms_p50 <= cap_ms * CAP_BAND_HIGH
+	var fps_limited: Variant = null
+	if (fps_p50 is int or fps_p50 is float) and is_finite(float(fps_p50)) and fps_p50 > 0:
+		fps_limited = max_fps > 0 and fps_p50 >= max_fps * CAP_BAND_LOW and fps_p50 <= max_fps * CAP_BAND_HIGH
 	return {
 		"max_fps": max_fps,
 		"vsync_mode": ["disabled", "enabled", "adaptive", "mailbox"][clampi(vsync_mode, 0, 3)],
 		"refresh_rate": snappedf(refresh_rate, 0.01),
 		"cap_ms": snappedf(cap_ms, 0.001),
 		"capped": capped,
+		"source": source,
+		"fps_limited": fps_limited,
 	}
+
+
+## A partial/malformed helper reply is not evidence of game settings. An
+## unknown refresh rate (-1) is valid (e.g. a headless game).
+static func validate_frame_cap_settings(value: Variant) -> Dictionary:
+	if not value is Dictionary:
+		return {}
+	var max_fps: Variant = value.get("max_fps")
+	var vsync: Variant = value.get("vsync_mode")
+	var refresh: Variant = value.get("refresh_rate")
+	if not max_fps is int or max_fps < 0 or not vsync is int or vsync < 0 or vsync > 3:
+		return {}
+	if not (refresh is int or refresh is float) or not is_finite(float(refresh)):
+		return {}
+	if refresh < 0.0 and refresh != -1.0:
+		return {}
+	return {"max_fps": max_fps, "vsync_mode": vsync, "refresh_rate": float(refresh)}
 
 
 ## Per-function totals over the capture. Averages divide by every script

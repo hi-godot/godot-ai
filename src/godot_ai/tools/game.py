@@ -126,8 +126,13 @@ to this editor's debugger: one started with project_run, or one launched with
         plus last value; custom monitor IDs stay apart from built-in names;
         200 custom monitors per reply in name order, paged by
         custom_monitors_offset with custom_monitors_page.next_offset),
-        hardware, and frame_cap (capped=true when frames sat at the vsync
-        interval; max_fps never counts, as frame time excludes its delay).
+        hardware, and frame_cap (source=game for settings sampled at capture
+        start, or editor fallback read at profiler_get when the game helper
+        did not reply; capped=true
+        when frames sat at the vsync interval; max_fps never counts in
+        capped, as frame time excludes its delay). fps_limited separately
+        indicates observed median FPS near max_fps (null without measured
+        FPS monitors; a heuristic, not proof of the limiting cause).
         Functions, servers, render passes and monitors cover the whole
         capture; last_frames=N limits frame_times, visual times and per-frame
         rows to the newest N frames of each stream. per_frame=True adds
