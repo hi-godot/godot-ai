@@ -260,6 +260,17 @@ const GAME_FAILURE_SUB_REPORTED := "GAME_REPORTED_ERROR"
 const GAME_FAILURE_SUB_CONTROL_UNAVAILABLE := "GAME_CONTROL_UNAVAILABLE"
 const GAME_FAILURE_SUB_CONTROL_VERIFICATION := "GAME_CONTROL_VERIFICATION_FAILED"
 
+## INVALID_PARAMS sub-codes for text patches and test_run, naming why the text
+## or the suite was not found. Synced with ScriptPatchSubCode and
+## TestRunSubCode by tests/unit/test_invalid_params_sub_codes.py.
+const PATCH_SUB_NOT_FOUND := "PATCH_TEXT_NOT_FOUND"
+const PATCH_SUB_WHITESPACE := "PATCH_TEXT_WHITESPACE"
+const PATCH_SUB_ALREADY_APPLIED := "PATCH_TEXT_ALREADY_APPLIED"
+const PATCH_SUB_AMBIGUOUS := "PATCH_TEXT_AMBIGUOUS"
+const TEST_SUB_SUITE_UNKNOWN := "TEST_SUITE_UNKNOWN"
+const TEST_SUB_SUITE_FILE_NAME := "TEST_SUITE_FILE_NAME"
+const TEST_SUB_NO_SUITES := "TEST_SUITE_NONE_FOUND"
+
 ## Terminal code for a test run that hit its between-test abort ceiling
 ## before finishing. error.data carries the partial summary; full partial
 ## results stay retrievable via get_test_results.
@@ -292,6 +303,13 @@ static func make_not_ready(
 ## (one of the GAME_NOT_READY_SUB_* constants).
 static func make_game_not_ready(sub_code: String, message: String) -> Dictionary:
 	var err := make(EVAL_GAME_NOT_READY, message)
+	err["error"]["data"] = {"sub_code": sub_code}
+	return err
+
+
+## Build an INVALID_PARAMS error naming its cause in `data.sub_code`.
+static func make_invalid_params(sub_code: String, message: String) -> Dictionary:
+	var err := make(INVALID_PARAMS, message)
 	err["error"]["data"] = {"sub_code": sub_code}
 	return err
 

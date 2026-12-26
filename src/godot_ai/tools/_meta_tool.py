@@ -29,7 +29,7 @@ from typing import Annotated, Any, Literal, Union, get_args, get_origin, get_typ
 from fastmcp import Context, FastMCP
 
 from godot_ai.godot_client.client import GodotCommandError
-from godot_ai.protocol.errors import ErrorCode
+from godot_ai.protocol.errors import ErrorCode, InvalidParamsSubCode
 from godot_ai.runtime.direct import DirectRuntime
 from godot_ai.tools import DEFER_META
 
@@ -342,6 +342,7 @@ def _coerce_stringified_json_values(
                     "received malformed JSON string"
                 ),
                 data={
+                    "sub_code": InvalidParamsSubCode.PARAMS_BAD_JSON.value,
                     "tool": tool_name,
                     "op": op,
                     "param": key,
@@ -360,6 +361,7 @@ def _coerce_stringified_json_values(
                     f"received JSON {actual_kind}"
                 ),
                 data={
+                    "sub_code": InvalidParamsSubCode.PARAMS_WRONG_TYPE.value,
                     "tool": tool_name,
                     "op": op,
                     "param": key,
@@ -406,7 +408,12 @@ async def dispatch_manage_op(
         raise GodotCommandError(
             code=ErrorCode.INVALID_PARAMS,
             message=message,
-            data={"tool": tool_name, "op": op, "suggestions": suggestions},
+            data={
+                "sub_code": InvalidParamsSubCode.PARAMS_UNKNOWN_OP.value,
+                "tool": tool_name,
+                "op": op,
+                "suggestions": suggestions,
+            },
         )
 
     call_params = params if params is not None else {}
@@ -414,7 +421,12 @@ async def dispatch_manage_op(
         raise GodotCommandError(
             code=ErrorCode.INVALID_PARAMS,
             message=f"{tool_name}: 'params' must be an object/dict",
-            data={"tool": tool_name, "op": op, "type": type(call_params).__name__},
+            data={
+                "sub_code": InvalidParamsSubCode.PARAMS_NOT_OBJECT.value,
+                "tool": tool_name,
+                "op": op,
+                "type": type(call_params).__name__,
+            },
         )
 
     call_params = _coerce_stringified_json_values(
@@ -454,6 +466,7 @@ async def dispatch_manage_op(
                     f"got {type(value).__name__}"
                 ),
                 data={
+                    "sub_code": InvalidParamsSubCode.PARAMS_WRONG_TYPE.value,
                     "tool": tool_name,
                     "op": op,
                     "param": key,
@@ -531,10 +544,17 @@ async def dispatch_manage_op(
                     " 'op' is a top-level sibling of 'params' and 'session_id', "
                     "not nested inside 'params'."
                 )
+        if unexpected:
+            sub_code = InvalidParamsSubCode.PARAMS_UNEXPECTED
+        elif missing:
+            sub_code = InvalidParamsSubCode.PARAMS_MISSING
+        else:
+            sub_code = InvalidParamsSubCode.PARAMS_REJECTED
         raise GodotCommandError(
             code=ErrorCode.INVALID_PARAMS,
             message=hint,
             data={
+                "sub_code": sub_code.value,
                 "tool": tool_name,
                 "op": op,
                 "received": received,

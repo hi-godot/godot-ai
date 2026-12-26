@@ -152,15 +152,23 @@ static func unknown_suite_error(suite_filter: String, suites: Array) -> Dictiona
 		names.append(suite.suite_name())
 	if names.has(suite_filter):
 		return {}
-	var err := ErrorCodes.make(
-		ErrorCodes.INVALID_PARAMS,
-		(
-			"No suite named '%s' is registered (%d discovered)."
-			+ " If it should exist, discovery may be truncated —"
-			+ " re-import and restart the editor (#882)."
-		) % [suite_filter, names.size()],
-	)
+	var sub_code: String = ErrorCodes.TEST_SUB_NO_SUITES if suites.is_empty() else ErrorCodes.TEST_SUB_SUITE_UNKNOWN
+	var message := (
+		"No suite named '%s' is registered (%d discovered)."
+		+ " If it should exist, discovery may be truncated —"
+		+ " re-import and restart the editor (#882)."
+	) % [suite_filter, names.size()]
+	for suite: McpTestSuite in suites:
+		var file: String = suite.get_script().resource_path.get_file()
+		if not file.is_empty() and suite_filter.get_file().trim_suffix(".gd") == file.trim_suffix(".gd"):
+			sub_code = ErrorCodes.TEST_SUB_SUITE_FILE_NAME
+			message = "'%s' is a test file, not a suite name. Its suite_name() returns '%s': pass that as suite." % [suite_filter, suite.suite_name()]
+			if suite.suite_name() == "unnamed":
+				message = "'%s' is a test file whose suite has no name. Override suite_name() in it to run it alone, or pass suite='unnamed' to run every unnamed suite." % suite_filter
+			break
+	var err := ErrorCodes.make(ErrorCodes.INVALID_PARAMS, message)
 	err["error"]["data"] = {
+		"sub_code": sub_code,
 		"suite": suite_filter,
 		"suites_available": Array(names),
 		"cache_warning": CACHE_WARNING,

@@ -397,3 +397,12 @@ func test_unknown_suite_filter_is_an_error_not_an_empty_run() -> void:
 	assert_is_error(empty_unknown, ErrorCodes.INVALID_PARAMS)
 	assert_eq(empty_unknown["error"]["data"].get("suites_available"), [],
 		"zero discovered suites reads as an empty available list, not a crash")
+	assert_eq(unknown.error.data.sub_code, "TEST_SUITE_UNKNOWN")
+	assert_eq(empty_unknown.error.data.sub_code, "TEST_SUITE_NONE_FOUND")
+
+
+func test_suite_filter_given_as_a_file_names_the_suite() -> void:
+	for name in ["test_serviced_test_run", "test_serviced_test_run.gd", "res://tests/test_serviced_test_run.gd"]:
+		var error: Dictionary = TestHandlerScript.unknown_suite_error(name, [self]).error
+		assert_eq(error.data.sub_code, "TEST_SUITE_FILE_NAME")
+		assert_contains(error.message, "'%s'" % suite_name())
