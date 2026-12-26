@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from godot_ai.godot_client.client import GodotCommandError
-from godot_ai.protocol.errors import ErrorCode
+from godot_ai.protocol.errors import ErrorCode, InputSequenceSubCode
 from godot_ai.runtime.direct import DirectRuntime
 
 GAME_COMMAND_TIMEOUT_SEC = 15.0
@@ -286,6 +286,12 @@ def _invalid_params(message: str) -> GodotCommandError:
     return GodotCommandError(code=ErrorCode.INVALID_PARAMS, message=message)
 
 
+def _invalid_sequence(sub_code: InputSequenceSubCode, message: str) -> GodotCommandError:
+    return GodotCommandError(
+        code=ErrorCode.INVALID_PARAMS, message=message, data={"sub_code": sub_code.value}
+    )
+
+
 def _validate_input_sequence(
     steps: list[dict[str, Any]], settle_frames: int
 ) -> list[dict[str, Any]]:
@@ -297,26 +303,42 @@ def _validate_input_sequence(
     step list to forward to the game.
     """
     if not isinstance(steps, list) or not steps:
-        raise _invalid_params("steps must be a non-empty list")
+        raise _invalid_sequence(
+            InputSequenceSubCode.SEQUENCE_EMPTY, "steps must be a non-empty list"
+        )
     if len(steps) > MAX_SEQUENCE_STEPS:
-        raise _invalid_params(f"steps exceeds the {MAX_SEQUENCE_STEPS}-step cap (got {len(steps)})")
+        raise _invalid_sequence(
+            InputSequenceSubCode.SEQUENCE_LIMIT,
+            f"steps exceeds the {MAX_SEQUENCE_STEPS}-step cap (got {len(steps)})",
+        )
     if not isinstance(settle_frames, int) or isinstance(settle_frames, bool) or settle_frames < 0:
-        raise _invalid_params("settle_frames must be an integer >= 0")
+        raise _invalid_sequence(
+            InputSequenceSubCode.SEQUENCE_VALUE, "settle_frames must be an integer >= 0"
+        )
 
     normalized: list[dict[str, Any]] = []
     prev_frame = -1
     for i, step in enumerate(steps):
         if not isinstance(step, dict):
-            raise _invalid_params(f"steps[{i}] must be an object")
+            raise _invalid_sequence(
+                InputSequenceSubCode.SEQUENCE_VALUE, f"steps[{i}] must be an object"
+            )
         action = step.get("action")
         if not isinstance(action, str) or not action:
-            raise _invalid_params(f"steps[{i}].action is required and must be a non-empty string")
+            raise _invalid_sequence(
+                InputSequenceSubCode.SEQUENCE_ACTION_MISSING,
+                f"steps[{i}].action is required and must be a non-empty string",
+            )
         at_frame = step.get("at_frame", 0)
         if not isinstance(at_frame, int) or isinstance(at_frame, bool) or at_frame < 0:
-            raise _invalid_params(f"steps[{i}].at_frame must be an integer >= 0")
+            raise _invalid_sequence(
+                InputSequenceSubCode.SEQUENCE_VALUE, f"steps[{i}].at_frame must be an integer >= 0"
+            )
         if at_frame < prev_frame:
-            raise _invalid_params(
-                f"steps must be ordered by at_frame (steps[{i}]={at_frame} < previous {prev_frame})"
+            raise _invalid_sequence(
+                InputSequenceSubCode.SEQUENCE_ORDER,
+                "steps must be ordered by at_frame "
+                f"(steps[{i}]={at_frame} < previous {prev_frame})",
             )
         prev_frame = at_frame
 
@@ -325,10 +347,14 @@ def _validate_input_sequence(
         ## value would escape as an internal error instead of INVALID_PARAMS.
         pressed = step.get("pressed", True)
         if not isinstance(pressed, bool):
-            raise _invalid_params(f"steps[{i}].pressed must be a boolean")
+            raise _invalid_sequence(
+                InputSequenceSubCode.SEQUENCE_VALUE, f"steps[{i}].pressed must be a boolean"
+            )
         strength = step.get("strength", 1.0)
         if isinstance(strength, bool) or not isinstance(strength, (int, float)):
-            raise _invalid_params(f"steps[{i}].strength must be a number")
+            raise _invalid_sequence(
+                InputSequenceSubCode.SEQUENCE_VALUE, f"steps[{i}].strength must be a number"
+            )
         ## Clamp to [0, 1] to match the plugin's input_action semantics.
         strength = max(0.0, min(1.0, float(strength)))
 
@@ -343,8 +369,9 @@ def _validate_input_sequence(
 
     span = normalized[-1]["at_frame"] + settle_frames
     if span > MAX_SEQUENCE_FRAMES:
-        raise _invalid_params(
-            f"sequence spans {span} frames, exceeds the {MAX_SEQUENCE_FRAMES}-frame cap"
+        raise _invalid_sequence(
+            InputSequenceSubCode.SEQUENCE_LIMIT,
+            f"sequence spans {span} frames, exceeds the {MAX_SEQUENCE_FRAMES}-frame cap",
         )
     return normalized
 

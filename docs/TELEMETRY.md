@@ -47,6 +47,12 @@ refused an oversized owner or whether streaming had started when discovery
 expired. These are fixed categories. Filenames, UID values and file contents
 stay local.
 
+A call refused as `INVALID_PARAMS` can carry `error_sub_code`, which names
+the kind of mistake: a missing or unexpected parameter, a wrong type, an
+`input_sequence` rule, patch text that was not found, or an unknown test
+suite. These are fixed categories. Parameter names, values, file contents
+and suite names stay local.
+
 ### Startup
 
 The server reports `server_version`, `ws_port`, `http_port` when known,

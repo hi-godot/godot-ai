@@ -152,15 +152,27 @@ static func unknown_suite_error(suite_filter: String, suites: Array) -> Dictiona
 		names.append(suite.suite_name())
 	if names.has(suite_filter):
 		return {}
-	var err := ErrorCodes.make(
-		ErrorCodes.INVALID_PARAMS,
-		(
-			"No suite named '%s' is registered (%d discovered)."
-			+ " If it should exist, discovery may be truncated —"
-			+ " re-import and restart the editor (#882)."
-		) % [suite_filter, names.size()],
+	var sub_code: String = ErrorCodes.TEST_SUB_NO_SUITES if suites.is_empty() else ErrorCodes.TEST_SUB_SUITE_UNKNOWN
+	var message := (
+		"No suite named '%s' is registered (%d discovered)."
+		+ " If it should exist, discovery may be truncated —"
+		+ " re-import and restart the editor (#882)."
+	) % [suite_filter, names.size()]
+	## A name shared by files in two folders would point at the wrong suite. A
+	## res:// path names one file; anything shorter matches the end of a path.
+	var wanted := suite_filter.trim_suffix(".gd")
+	var matches := suites.filter(func(suite: McpTestSuite) -> bool:
+		var file: String = suite.get_script().resource_path.trim_suffix(".gd")
+		return file == wanted if wanted.begins_with("res://") else file.ends_with("/" + wanted)
 	)
+	if matches.size() == 1:
+		sub_code = ErrorCodes.TEST_SUB_SUITE_FILE_NAME
+		message = "'%s' is a test file, not a suite name. Its suite_name() returns '%s': pass that as suite." % [suite_filter, matches[0].suite_name()]
+		if matches[0].suite_name() == "unnamed":
+			message = "'%s' is a test file whose suite has no name of its own. Override suite_name() in it with a unique name, then pass that as suite." % suite_filter
+	var err := ErrorCodes.make(ErrorCodes.INVALID_PARAMS, message)
 	err["error"]["data"] = {
+		"sub_code": sub_code,
 		"suite": suite_filter,
 		"suites_available": Array(names),
 		"cache_warning": CACHE_WARNING,
