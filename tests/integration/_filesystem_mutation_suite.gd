@@ -206,16 +206,89 @@ func test_mutation_deadline_expiry_is_reported_as_expired() -> void:
 	_mutation_cleanup()
 
 
-func test_mutation_oversized_non_owner_is_a_bounded_read() -> void:
+## #1359: an image, sound or text file over MAX_FILE_BYTES names no other file,
+## so its size is no reason to refuse moving or removing it.
+func test_mutation_large_asset_can_be_moved_renamed_and_removed() -> void:
+	_mutation_cleanup()
+	var source := MUTATION_ROOT + ".txt"
+	var destination := MUTATION_ROOT + "_moved.txt"
+	_mutation_write(source, "a".repeat(Mutation.MAX_FILE_BYTES + 1))
+	var digest := FileAccess.get_sha256(source)
+	var moved: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_has_key(moved, "data", str(moved))
+	assert_false(FileAccess.file_exists(source))
+	assert_eq(FileAccess.get_sha256(destination), digest)
+	var renamed: Dictionary = await Mutation.new().run({"path": destination, "new_name": source.get_file()}, "rename")
+	assert_has_key(renamed, "data", str(renamed))
+	assert_eq(FileAccess.get_sha256(source), digest)
+	var removed: Dictionary = await Mutation.new().run({"path": source, "permanent": true}, "remove")
+	assert_has_key(removed, "data", str(removed))
+	assert_false(FileAccess.file_exists(source))
+	_mutation_cleanup()
+
+
+func test_mutation_referenced_large_asset_is_still_refused() -> void:
 	_mutation_cleanup()
 	var path := MUTATION_ROOT + ".txt"
 	_mutation_write(path, "a".repeat(Mutation.MAX_FILE_BYTES + 1))
+	_mutation_write(MUTATION_ROOT + "_owner.gd", "extends RefCounted\nconst PATH := \"%s\"\n" % path)
 	var result: Dictionary = await Mutation.new().run({"path": path, "permanent": true}, "remove")
-	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
-	assert_eq(result.error.data.sub_code, "DISCOVERY_OWNER_TOO_LARGE")
-	assert_eq(result.error.data.detail, "bounded_read")
+	assert_is_error(result, "INVALID_PARAMS")
+	assert_eq(result.error.data.sub_code, "MUTATION_STILL_REFERENCED")
 	assert_true(FileAccess.file_exists(path))
 	_mutation_cleanup()
+
+
+## The asset is not read, so a change is seen by size and modified time.
+func test_mutation_large_asset_changed_during_discovery_is_refused() -> void:
+	_mutation_cleanup()
+	var path := MUTATION_ROOT + ".txt"
+	_mutation_write(path, "a".repeat(Mutation.MAX_FILE_BYTES + 1))
+	var length := Mutation.MAX_FILE_BYTES + 1
+	var modified := FileAccess.get_modified_time(path)
+	for original: Dictionary in [{"size": length - 1, "modified": modified}, {"size": length, "modified": modified - 5}]:
+		var job := Mutation.new()
+		job._deadline = Time.get_ticks_msec() + 5000
+		job._large_members[path] = original
+		assert_false(await job._large_owners_unchanged(), str(original))
+		var result := job._fault_result()
+		assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+		assert_eq(result.error.data.sub_code, "DISCOVERY_CHANGED")
+	var unchanged := Mutation.new()
+	unchanged._deadline = Time.get_ticks_msec() + 5000
+	unchanged._large_members[path] = {"size": length, "modified": modified}
+	assert_true(await unchanged._large_owners_unchanged(), unchanged._fault)
+	_mutation_cleanup()
+
+
+func test_mutation_large_asset_rewritten_before_revalidation_is_refused() -> void:
+	_mutation_cleanup()
+	var path := MUTATION_ROOT + ".txt"
+	_mutation_write(path, "a".repeat(Mutation.MAX_FILE_BYTES + 1))
+	var job := StreamedOwnerRace.new()
+	job.before_revalidation = func() -> void:
+		_mutation_write(path, "a".repeat(Mutation.MAX_FILE_BYTES + 2))
+	var result: Dictionary = await job.run({"path": path, "permanent": true}, "remove")
+	assert_is_error(result, "FILESYSTEM_DISCOVERY_FAILED")
+	assert_eq(result.error.data.sub_code, "DISCOVERY_CHANGED")
+	assert_true(FileAccess.file_exists(path), "a rewritten asset must be preserved")
+	_mutation_cleanup()
+
+
+func test_mutation_folder_holding_a_large_asset_can_be_moved() -> void:
+	var source := MUTATION_ROOT + "_large_asset_dir"
+	var destination := source + "_moved"
+	for folder in [source, destination]:
+		DirAccess.remove_absolute(folder + "/asset.txt")
+		DirAccess.remove_absolute(folder)
+	DirAccess.make_dir_recursive_absolute(source)
+	_mutation_write(source + "/asset.txt", "a".repeat(Mutation.MAX_FILE_BYTES + 1))
+	var result: Dictionary = await Mutation.new().run({"path": source, "new_path": destination}, "move")
+	assert_has_key(result, "data", str(result))
+	assert_false(DirAccess.dir_exists_absolute(source))
+	assert_true(FileAccess.file_exists(destination + "/asset.txt"))
+	DirAccess.remove_absolute(destination + "/asset.txt")
+	DirAccess.remove_absolute(destination)
 
 
 func test_mutation_expiry_in_first_stream_is_attributed() -> void:

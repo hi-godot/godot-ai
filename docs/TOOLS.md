@@ -253,6 +253,11 @@ when the editor refuses a change.
   Inspect `referenced_by` and update the owner first.
 - `FILESYSTEM_DISCOVERY_FAILED` means the dependency scan could not finish.
   Resolve the reported scan problem before retrying.
+- `DISCOVERY_OWNER_TOO_LARGE` names a script, scene or text resource over
+  256 KiB that may refer to a target. It mentions the target's file name or
+  UID, holds a U+0130 or U+212A character or a NUL byte, or the target's
+  name is not ASCII. Images, sounds and other assets of any size can be
+  moved or removed.
 
 ### Run the game and diagnose errors
 
