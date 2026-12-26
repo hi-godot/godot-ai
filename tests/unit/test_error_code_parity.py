@@ -48,11 +48,21 @@ def _parse_gdscript_codes() -> dict[str, str]:
     ## are the EVAL_GAME_NOT_READY sub-codes, synced against
     ## GameNotReadySubCode by test_game_not_ready_sub_codes.py. The same
     ## test checks GAME_FAILURE_SUB_ against GameFailureSubCode.
+    ## `PATCH_SUB_` and `TEST_SUB_` are INVALID_PARAMS sub-codes, synced by
+    ## test_invalid_params_sub_codes.py.
     return {
         name: value
         for name, value in _CONST_RE.findall(text)
         if not name.startswith(
-            ("SUB_", "DISCOVERY_SUB_", "MUTATION_SUB_", "GAME_NOT_READY_SUB_", "GAME_FAILURE_SUB_")
+            (
+                "SUB_",
+                "DISCOVERY_SUB_",
+                "MUTATION_SUB_",
+                "GAME_NOT_READY_SUB_",
+                "GAME_FAILURE_SUB_",
+                "PATCH_SUB_",
+                "TEST_SUB_",
+            )
         )
     }
 

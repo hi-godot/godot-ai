@@ -549,6 +549,63 @@ func test_patch_script_no_match() -> void:
 		"new_text": "whatever",
 	})
 	assert_is_error(result)
+	assert_eq(result.error.data.sub_code, "PATCH_TEXT_NOT_FOUND")
+
+
+func _patch_fixture(original: String, old_text: String, new_text: String) -> Dictionary:
+	var path := "res://tests/_mcp_test_patch_reason.gd"
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string(original)
+	file.close()
+	var result := _handler.patch_script({"path": path, "old_text": old_text, "new_text": new_text})
+	result["content"] = FileAccess.get_file_as_bytes(path).get_string_from_utf8()
+	DirAccess.remove_absolute(path)
+	return result
+
+
+func test_patch_script_matches_across_line_endings() -> void:
+	## A caller that read "a\nb" sends "a\nb", whatever the file on disk uses.
+	var windows := _patch_fixture("extends Node\r\nvar a = 1\r\nvar b = 2\r\n", "var a = 1\nvar b = 2", "var a = 3\nvar b = 4")
+	assert_has_key(windows, "data", str(windows))
+	assert_eq(windows.content, "extends Node\r\nvar a = 3\r\nvar b = 4\r\n")
+	var unix := _patch_fixture("extends Node\nvar a = 1\nvar b = 2\n", "var a = 1\r\nvar b = 2", "var a = 3\r\nvar b = 4")
+	assert_has_key(unix, "data", str(unix))
+	assert_eq(unix.content, "extends Node\nvar a = 3\nvar b = 4\n")
+
+
+func test_patch_script_replacement_takes_the_file_line_endings() -> void:
+	var grown := _patch_fixture("extends Node\r\nvar a = 1\r\n", "var a = 1", "var a = 1\nvar b = 2")
+	assert_eq(grown.content, "extends Node\r\nvar a = 1\r\nvar b = 2\r\n")
+	## Whatever the anchor, a Windows file ends up as the same patch leaves a plain one.
+	var plain := "extends Node\nvar a = 1\n\nvar b = 2\n"
+	for patch: Array in [
+		["\nvar a = 1", "\nvar a = 2"], ["var a = 1\n", "var a = 2\n"], ["\n\nvar b", "\nvar c = 3\nvar b"],
+		["\nvar a = 1\n", "\n"], ["var a = 1\n\nvar b = 2", "var c = 3"], ["Node", "Node\n\n"],
+	]:
+		var expected: String = plain.replace(patch[0], patch[1]).replace("\n", "\r\n")
+		for crlf_patch in [false, true]:
+			var sent := patch.map(func(text: String) -> String: return text.replace("\n", "\r\n") if crlf_patch else text)
+			var result := _patch_fixture(plain.replace("\n", "\r\n"), sent[0], sent[1])
+			assert_eq(result.content, expected, str(sent))
+	## A patch that only changes line endings, or a file with both kinds, is left as asked.
+	var converted := _patch_fixture("extends Node\r\nvar a = 1\r\n", "Node\r\nvar a = 1\r\n", "Node\nvar a = 1\n")
+	assert_eq(converted.content, "extends Node\nvar a = 1\n")
+	var mixed := _patch_fixture("extends Node\r\nvar a = 1\n", "var a = 1", "var a = 1\nvar b = 2")
+	assert_eq(mixed.content, "extends Node\r\nvar a = 1\nvar b = 2\n")
+
+
+func test_patch_script_says_why_the_text_was_not_found() -> void:
+	var original := "extends Node\n\nfunc f():\n\tvar a = 1\n\treturn a\n"
+	var spaces := _patch_fixture(original, "    var a = 1\n    return a", "\tpass")
+	assert_is_error(spaces, ErrorCodes.INVALID_PARAMS)
+	assert_eq(spaces.error.data.sub_code, "PATCH_TEXT_WHITESPACE")
+	assert_contains(spaces.error.message, "line 4")
+	assert_contains(spaces.error.message, "tabs")
+	var applied := _patch_fixture(original, "var a = 0", "var a = 1")
+	assert_eq(applied.error.data.sub_code, "PATCH_TEXT_ALREADY_APPLIED")
+	assert_eq(applied.content, original, "a refused patch leaves the file alone")
+	var blank := _patch_fixture(original, " \n\n\n ", "x")
+	assert_eq(blank.error.data.sub_code, "PATCH_TEXT_NOT_FOUND")
 
 
 func test_patch_script_ambiguous_match_without_replace_all() -> void:
@@ -564,6 +621,7 @@ func test_patch_script_ambiguous_match_without_replace_all() -> void:
 		"new_text": "= 2",
 	})
 	assert_is_error(result)
+	assert_eq(result.error.data.sub_code, "PATCH_TEXT_AMBIGUOUS")
 	DirAccess.remove_absolute(path)
 
 

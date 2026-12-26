@@ -15,6 +15,7 @@ extends "res://addons/godot_ai/handlers/command_handler.gd"
 ## editor Output panel keeps the engine's line-tagged details.
 
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
+const TextPatch := preload("res://addons/godot_ai/utils/text_patch.gd")
 const MaterialValues := preload("res://addons/godot_ai/handlers/material_values.gd")
 
 const SHADER_EXT := "gdshader"
@@ -240,15 +241,12 @@ func patch_shader(params: Dictionary) -> Dictionary:
 	var content := read.get_as_text()
 	read.close()
 
-	var match_count := content.count(old_text)
-	if match_count == 0:
-		return ErrorCodes.make(ErrorCodes.INVALID_PARAMS, "old_text not found in %s" % path)
-	if match_count > 1 and not replace_all:
-		return ErrorCodes.make(
-			ErrorCodes.INVALID_PARAMS,
-			"old_text matches %d times; pass replace_all=true or provide a more specific snippet"
-			% match_count,
-		)
+	var found := TextPatch.locate(path, content, old_text, new_text, replace_all)
+	if found.has("error"):
+		return found
+	old_text = found.old_text
+	new_text = found.new_text
+	var match_count: int = found.count
 
 	var new_content: String
 	var replacements: int

@@ -16,7 +16,7 @@ from godot_ai.godot_client.session_diagnostics import (
     session_not_found_message,
 )
 from godot_ai.protocol.envelope import find_non_finite_float
-from godot_ai.protocol.errors import EditorTransportError, ErrorCode
+from godot_ai.protocol.errors import EditorTransportError, ErrorCode, InvalidParamsSubCode
 from godot_ai.sessions.registry import PendingCommandLimitError
 from godot_ai.transport.websocket import GodotWebSocketServer
 
@@ -182,6 +182,7 @@ class GodotClient:
                     "NaN/Infinity cannot be represented in JSON; send a finite "
                     "number or omit the param"
                 ),
+                data={"sub_code": InvalidParamsSubCode.PARAMS_NON_FINITE.value},
             )
 
         ## Resolve the active session first so the circuit check below

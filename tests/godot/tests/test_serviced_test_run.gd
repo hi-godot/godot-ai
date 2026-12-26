@@ -397,3 +397,20 @@ func test_unknown_suite_filter_is_an_error_not_an_empty_run() -> void:
 	assert_is_error(empty_unknown, ErrorCodes.INVALID_PARAMS)
 	assert_eq(empty_unknown["error"]["data"].get("suites_available"), [],
 		"zero discovered suites reads as an empty available list, not a crash")
+	assert_eq(unknown.error.data.sub_code, "TEST_SUITE_UNKNOWN")
+	assert_eq(empty_unknown.error.data.sub_code, "TEST_SUITE_NONE_FOUND")
+
+
+func test_suite_filter_given_as_a_file_names_the_suite() -> void:
+	for name in ["test_serviced_test_run", "test_serviced_test_run.gd", "res://tests/test_serviced_test_run.gd"]:
+		var error: Dictionary = TestHandlerScript.unknown_suite_error(name, [self]).error
+		assert_eq(error.data.sub_code, "TEST_SUITE_FILE_NAME")
+		assert_contains(error.message, "'%s'" % suite_name())
+	var unnamed := McpTestSuite.new()
+	var file: String = unnamed.get_script().resource_path.get_file()
+	var unnamed_error: Dictionary = TestHandlerScript.unknown_suite_error(file, [unnamed]).error
+	assert_contains(unnamed_error.message, "unique name")
+	for name in ["test_serviced_test_run.gd", "res://other/test_serviced_test_run.gd", "res://test_serviced_test_run.gd"]:
+		var suites := [self, self] if name.get_base_dir().is_empty() else [self]
+		var error: Dictionary = TestHandlerScript.unknown_suite_error(name, suites).error
+		assert_eq(error.data.sub_code, "TEST_SUITE_UNKNOWN", "%s does not say which file is meant" % name)

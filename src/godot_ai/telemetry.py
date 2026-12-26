@@ -62,6 +62,10 @@ from godot_ai.protocol.errors import (
     FilesystemMutationSubCode,
     GameFailureSubCode,
     GameNotReadySubCode,
+    InputSequenceSubCode,
+    InvalidParamsSubCode,
+    ScriptPatchSubCode,
+    TestRunSubCode,
 )
 
 logger = logging.getLogger("godot-ai-telemetry")
@@ -1050,7 +1054,13 @@ def _safe_exception_category(exc: Exception) -> str:
 ## refusals define them. INVALID_PARAMS from any other tool stays a bare code.
 _INVALID_PARAMS_SUB_CODE_TOOLS: dict[str, frozenset[str]] = {
     "filesystem_manage": frozenset(m.value for m in FilesystemMutationSubCode),
+    "game_manage": frozenset(m.value for m in InputSequenceSubCode),
+    "material_manage": frozenset(m.value for m in ScriptPatchSubCode),  # shader_patch
+    "script_patch": frozenset(m.value for m in ScriptPatchSubCode),
+    "test_run": frozenset(m.value for m in TestRunSubCode),
 }
+## The server's own check of ``params`` can refuse a call to any tool.
+_ANY_TOOL_PARAMS_SUB_CODES = frozenset(m.value for m in InvalidParamsSubCode)
 
 # Keep the existing discovery subcodes comparable across versions. Never
 # forward arbitrary details, including the owner path or the matching needle.
@@ -1083,8 +1093,10 @@ def _safe_error_sub_code(exc: Exception, tool_name: str | None = None) -> str | 
         allowed = {m.value for m in GameNotReadySubCode}
     elif code == ErrorCode.INTERNAL_ERROR and tool_name in {"game_manage", "editor_screenshot"}:
         allowed = {m.value for m in GameNotReadySubCode} | {m.value for m in GameFailureSubCode}
-    elif code == ErrorCode.INVALID_PARAMS and tool_name in _INVALID_PARAMS_SUB_CODE_TOOLS:
-        allowed = _INVALID_PARAMS_SUB_CODE_TOOLS[tool_name]
+    elif code == ErrorCode.INVALID_PARAMS and tool_name is not None:
+        allowed = _ANY_TOOL_PARAMS_SUB_CODES | _INVALID_PARAMS_SUB_CODE_TOOLS.get(
+            tool_name, frozenset()
+        )
     else:
         return None
     data = getattr(exc, "data", None)

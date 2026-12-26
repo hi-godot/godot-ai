@@ -220,6 +220,60 @@ class FilesystemMutationSubCode(StrEnum):
     MUTATION_UID_UNKNOWN = "MUTATION_UID_UNKNOWN"
 
 
+class InvalidParamsSubCode(StrEnum):
+    """Why the server refused a call's ``params`` before running the op.
+
+    Carried in ``error.data.sub_code`` on INVALID_PARAMS from any tool. No
+    value holds a parameter name or value.
+    """
+
+    PARAMS_UNKNOWN_OP = "PARAMS_UNKNOWN_OP"
+    PARAMS_NOT_OBJECT = "PARAMS_NOT_OBJECT"
+    PARAMS_BAD_JSON = "PARAMS_BAD_JSON"
+    PARAMS_WRONG_TYPE = "PARAMS_WRONG_TYPE"
+    PARAMS_UNEXPECTED = "PARAMS_UNEXPECTED"
+    PARAMS_MISSING = "PARAMS_MISSING"
+    PARAMS_REJECTED = "PARAMS_REJECTED"
+    PARAMS_NON_FINITE = "PARAMS_NON_FINITE"
+
+
+class InputSequenceSubCode(StrEnum):
+    """Which rule an ``input_sequence`` timeline broke (INVALID_PARAMS)."""
+
+    SEQUENCE_EMPTY = "SEQUENCE_EMPTY"
+    SEQUENCE_ACTION_MISSING = "SEQUENCE_ACTION_MISSING"
+    SEQUENCE_ORDER = "SEQUENCE_ORDER"
+    SEQUENCE_LIMIT = "SEQUENCE_LIMIT"
+    SEQUENCE_VALUE = "SEQUENCE_VALUE"
+
+
+class ScriptPatchSubCode(StrEnum):
+    """Why ``script_patch`` or ``shader_patch`` could not place its edit.
+
+    Synced with the ``PATCH_SUB_*`` constants in utils/error_codes.gd by
+    tests/unit/test_invalid_params_sub_codes.py.
+    """
+
+    PATCH_TEXT_NOT_FOUND = "PATCH_TEXT_NOT_FOUND"
+    PATCH_TEXT_WHITESPACE = "PATCH_TEXT_WHITESPACE"
+    PATCH_TEXT_ALREADY_APPLIED = "PATCH_TEXT_ALREADY_APPLIED"
+    PATCH_TEXT_AMBIGUOUS = "PATCH_TEXT_AMBIGUOUS"
+
+
+class TestRunSubCode(StrEnum):
+    """Why ``test_run`` found no suite to run (INVALID_PARAMS).
+
+    Synced with the ``TEST_SUB_*`` constants in utils/error_codes.gd by
+    tests/unit/test_invalid_params_sub_codes.py.
+    """
+
+    __test__ = False  # not a pytest class
+
+    TEST_SUITE_UNKNOWN = "TEST_SUITE_UNKNOWN"
+    TEST_SUITE_FILE_NAME = "TEST_SUITE_FILE_NAME"
+    TEST_SUITE_NONE_FOUND = "TEST_SUITE_NONE_FOUND"
+
+
 class EditorTransportSubCode(StrEnum):
     EDITOR_DISCONNECTED = "EDITOR_DISCONNECTED"
     MALFORMED_EDITOR_RESPONSE = "MALFORMED_EDITOR_RESPONSE"

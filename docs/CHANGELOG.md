@@ -16,6 +16,13 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
 - After an update within 4.x, an AI app set to another port is listed with
   that port instead of "client setup needed". Its settings are still left
   alone.
+- `script_patch` and `shader_patch` can edit several lines of a file saved
+  with Windows line endings when the caller sends plain newlines, and the
+  reverse. The file keeps its own line endings. Before, this failed with
+  "old_text not found".
+- When a patch does not match, the error now says whether only the
+  indentation differs, and on which line, or whether the new text is already
+  there. `test_run` given a test file name now answers with the suite's name.
 - `filesystem_manage` can move, rename and remove images, sounds and other
   assets over 256 KiB, alone or inside a folder. Before, any such file was
   refused with `DISCOVERY_OWNER_TOO_LARGE`
