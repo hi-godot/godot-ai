@@ -743,6 +743,203 @@ func test_backpressure_error_is_structured_and_actionable() -> void:
 	assert_contains(err.error.message, "max_resolution")
 
 
+# ----- marked batch responses: actual outbound path -----
+
+## Capture the real _send_json serialization with only the socket I/O replaced.
+## Keep _peer's native type and _send_json's two-argument signature: other
+## test suites override _send_json for their own deferred-reply fixtures.
+class _RecordingOutboundConnection extends McpConnection:
+	var buffered_bytes: int = 0
+	var sent_texts: Array[String] = []
+
+	func _outbound_buffered_amount() -> int:
+		return buffered_bytes
+
+	func _send_peer_text(text: String) -> int:
+		sent_texts.append(text)
+		return OK
+
+
+const _BATCH_WIRE_MARKER := "_batch_dependents_budget"
+const _BATCH_WIRE_REASON := "batch_diagnostic_output_budget"
+const _BATCH_WIRE_AVAILABLE := 2500
+
+
+func _recording_outbound(available: int) -> _RecordingOutboundConnection:
+	var conn := _RecordingOutboundConnection.new()
+	track(conn)
+	# This is an in-memory test; no socket is opened or connected.
+	conn._connected = true
+	conn._handshake_complete = true
+	conn.buffered_bytes = McpConnection.OUTBOUND_BUFFER_LIMIT_BYTES - available
+	return conn
+
+
+func _wire_write_result(seq: int) -> Dictionary:
+	var broken: Array = []
+	for i in range(6):
+		broken.append({"path": "res://fixture_%d.gd" % i, "line": i + 1,
+			"column": null, "message": "龍\"\\\n".repeat(80)})
+	return {
+		"path": "res://write_%d.gd" % seq, "receipt_id": seq, "undoable": false,
+		"diagnostics_scope": "this_file_and_dependents",
+		"dependents_status": "partial" if seq == 0 else "checked",
+		"dependents_checked": 8, "dependents_skipped": 0, "dependents_scan_complete": true,
+		"dependents_broken": broken, "dependents_fixed": ["res://fixed1.gd", "res://fixed2.gd"],
+		"dependents_partial_reasons": ["diagnostic_output_budget"] if seq == 0 else [],
+		"dependents_results_omitted": 2 if seq == 0 else 0,
+		"dependents_scanned_files": 8, "dependents_scanned_bytes": 1000,
+		"dependents_before_ms": 3, "dependents_after_ms": 4,
+	}
+
+
+func _marked_wire_batch() -> Dictionary:
+	var failure := {"code": ErrorCodes.INVALID_PARAMS, "message": "failure \"龍\"\n"}
+	return {
+		"_batch_dependents_budget": true,
+		"request_id": "id-龍-\"\\\n", "status": "ok", "readiness": "ready", "error_watermark": 5,
+		"data": {"succeeded": 3, "stopped_at": 3, "undo": true,
+			"undoable": false, "rolled_back": true, "error": failure,
+			"results": [
+				{"command": "_ok_pure", "status": "ok", "data": {"receipt": "untouched", "undoable": false}},
+				{"command": "create_script", "status": "ok", "data": _wire_write_result(0)},
+				{"command": "patch_script", "status": "ok", "data": _wire_write_result(1)},
+				{"command": "_fail_pure", "status": "error", "error": failure},
+			],
+		},
+	}
+
+
+func test_send_json_batch_marked_compacts_actual_wire() -> void:
+	var reply := _marked_wire_batch()
+	var untouched := reply.duplicate(true)
+	var expected := reply.duplicate(true)
+	expected.erase(_BATCH_WIRE_MARKER)
+	# Normalize JSON numeric types for comparison with the actual wire.
+	var normalized: Dictionary = JSON.parse_string(JSON.stringify(expected))
+	var conn := _recording_outbound(_BATCH_WIRE_AVAILABLE)
+	assert_true(JSON.stringify(expected).to_utf8_buffer().size() > _BATCH_WIRE_AVAILABLE,
+		"fixture must actually require compaction")
+	var sent_ok := conn._send_json(reply)
+	assert_eq(conn.sent_texts.size(), 1, "_send_json must use the observable outbound transport seam")
+	if conn.sent_texts.size() != 1:
+		return
+	assert_true(sent_ok)
+	var text: String = conn.sent_texts[0]
+	var parsed: Variant = JSON.parse_string(text)
+	assert_true(parsed is Dictionary)
+	if not parsed is Dictionary:
+		return
+	var wire: Dictionary = parsed
+	assert_false(wire.has(_BATCH_WIRE_MARKER), "internal batch marker must not escape to wire")
+	assert_eq(wire.get("status"), "ok", "marked batch must be compacted rather than replaced by a backpressure error")
+	if wire.get("status") != "ok":
+		return
+	assert_true(conn.buffered_bytes + text.to_utf8_buffer().size() <= McpConnection.OUTBOUND_BUFFER_LIMIT_BYTES)
+	assert_eq(reply, untouched, "sending must not mutate the caller's response")
+	for key in ["request_id", "status", "readiness", "error_watermark"]:
+		assert_eq(wire.get(key), normalized.get(key), key)
+	assert_true(wire.get("data") is Dictionary)
+	if not wire.get("data") is Dictionary:
+		return
+	var body: Dictionary = wire.data
+	for key in ["succeeded", "stopped_at", "undo", "undoable", "rolled_back", "error"]:
+		assert_eq(body.get(key), normalized.data.get(key), key)
+	assert_true(body.get("results") is Array)
+	if not body.get("results") is Array:
+		return
+	assert_eq(body.results.size(), normalized.data.results.size())
+	if body.results.size() != normalized.data.results.size():
+		return
+	assert_eq(body.results[0], normalized.data.results[0])
+	assert_eq(body.results[3], normalized.data.results[3])
+	var retained_total := 0
+	var removed_total := 0
+	for i in range(1, 3):
+		var row: Dictionary = body.results[i]
+		var original_row: Dictionary = normalized.data.results[i]
+		assert_eq(row.get("command"), original_row.command)
+		assert_eq(row.get("status"), original_row.status)
+		assert_true(row.get("data") is Dictionary)
+		if not row.get("data") is Dictionary:
+			return
+		var d: Dictionary = row.data
+		var original: Dictionary = original_row.data
+		for key in original.keys():
+			if key not in ["dependents_broken", "dependents_fixed", "dependents_status",
+				"dependents_partial_reasons", "dependents_results_omitted"]:
+				assert_eq(d.get(key), original[key], str(key))
+		var retained: int = d.dependents_broken.size() + d.dependents_fixed.size()
+		var removed: int = original.dependents_broken.size() + original.dependents_fixed.size() - retained
+		assert_eq(int(d.dependents_results_omitted), int(original.dependents_results_omitted) + removed)
+		if removed > 0:
+			assert_eq(d.dependents_status, "partial")
+			assert_eq(d.dependents_partial_reasons.count(_BATCH_WIRE_REASON), 1)
+			retained_total += retained
+			removed_total += removed
+		else:
+			assert_eq(d, original)
+			retained_total += retained
+	assert_true(removed_total > 0, "wire must have compacted diagnostic entries")
+	assert_true(retained_total > 0, "fixture should retain some optional entries")
+
+
+func test_send_json_batch_small_marked_and_unmarked_unchanged() -> void:
+	for marked in [true, false]:
+		var reply := _marked_wire_batch()
+		if not marked:
+			reply.erase(_BATCH_WIRE_MARKER)
+		var untouched := reply.duplicate(true)
+		var expected := reply.duplicate(true)
+		expected.erase(_BATCH_WIRE_MARKER)
+		var conn := _recording_outbound(McpConnection.OUTBOUND_BUFFER_LIMIT_BYTES)
+		var sent_ok := conn._send_json(reply)
+		assert_eq(conn.sent_texts.size(), 1, "actual outbound transport seam")
+		if conn.sent_texts.size() != 1:
+			return
+		assert_true(sent_ok)
+		assert_eq(conn.sent_texts[0], JSON.stringify(expected))
+		assert_eq(reply, untouched)
+
+
+func _assert_batch_wire_backpressure(reply: Dictionary, available: int) -> void:
+	var untouched := reply.duplicate(true)
+	var conn := _recording_outbound(available)
+	var sent_ok := conn._send_json(reply)
+	assert_eq(conn.sent_texts.size(), 1, "only the existing compact backpressure error may be sent")
+	if conn.sent_texts.size() != 1:
+		return
+	assert_true(sent_ok)
+	var text: String = conn.sent_texts[0]
+	assert_true(conn.buffered_bytes + text.to_utf8_buffer().size() <= McpConnection.OUTBOUND_BUFFER_LIMIT_BYTES)
+	var parsed: Variant = JSON.parse_string(text)
+	assert_true(parsed is Dictionary)
+	if not parsed is Dictionary:
+		return
+	assert_false(parsed.has(_BATCH_WIRE_MARKER))
+	assert_eq(parsed.get("request_id"), reply.request_id)
+	assert_eq(parsed.get("status"), "error")
+	assert_is_error(parsed, ErrorCodes.INTERNAL_ERROR)
+	assert_eq(int(parsed.error.data.buffered_bytes), conn.buffered_bytes)
+	assert_true(int(parsed.error.data.message_bytes) > available)
+	assert_eq(reply, untouched)
+
+
+func test_send_json_batch_unmarked_overflow_keeps_existing_backpressure() -> void:
+	var reply := _marked_wire_batch()
+	reply.erase(_BATCH_WIRE_MARKER)
+	assert_true(JSON.stringify(reply).to_utf8_buffer().size() > _BATCH_WIRE_AVAILABLE)
+	_assert_batch_wire_backpressure(reply, _BATCH_WIRE_AVAILABLE)
+
+
+func test_send_json_batch_marked_irreducible_keeps_existing_backpressure() -> void:
+	var reply := _marked_wire_batch()
+	# Non-diagnostic receipt data alone exceeds headroom; compaction must not
+	# erase it just to make the successful response appear deliverable.
+	reply.data.results[0].data["blob"] = "x".repeat(_BATCH_WIRE_AVAILABLE + 16)
+	_assert_batch_wire_backpressure(reply, _BATCH_WIRE_AVAILABLE)
+
+
 # ----- inbound packet drain cap (audit-v2 #12 / issue #356) -----
 
 

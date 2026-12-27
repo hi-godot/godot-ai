@@ -1309,6 +1309,16 @@ func _get_current_scene_path() -> String:
 	return scene_root.scene_file_path if scene_root else ""
 
 
+## Socket I/O seams keep the native peer and production behavior unchanged.
+## Tests can observe the real serialization and backpressure path without a socket.
+func _outbound_buffered_amount() -> int:
+	return _peer.get_current_outbound_buffered_amount()
+
+
+func _send_peer_text(text: String) -> int:
+	return _peer.send_text(text)
+
+
 func _send_json(data: Dictionary, allow_pre_auth := false) -> bool:
 	if not _connected or (not _handshake_complete and not allow_pre_auth):
 		return false
@@ -1319,7 +1329,7 @@ func _send_json(data: Dictionary, allow_pre_auth := false) -> bool:
 	var text := JSON.stringify(data)
 	if allow_pre_auth and text.to_utf8_buffer().size() > MAX_HANDSHAKE_FRAME_BYTES:
 		return false
-	var buffered_bytes := _peer.get_current_outbound_buffered_amount()
+	var buffered_bytes := _outbound_buffered_amount()
 	## `send_text` encodes the string to UTF-8 internally, so an exact
 	## `to_utf8_buffer().size()` here would encode every payload twice. Almost
 	## all payloads sit far below the limit, so gate on a cheap upper bound
@@ -1335,7 +1345,7 @@ func _send_json(data: Dictionary, allow_pre_auth := false) -> bool:
 			message_bytes = text.to_utf8_buffer().size()
 		if _would_exceed_outbound_backpressure(buffered_bytes, message_bytes):
 			return _handle_outbound_backpressure(data, buffered_bytes, message_bytes)
-	var err := _peer.send_text(text)
+	var err := _send_peer_text(text)
 	if err != OK:
 		if log_buffer:
 			log_buffer.log("[send] websocket send_text failed: %s" % error_string(err))
@@ -1383,7 +1393,7 @@ func _handle_outbound_backpressure(
 			)
 		return false
 
-	var send_err := _peer.send_text(err_text)
+	var send_err := _send_peer_text(err_text)
 	if send_err != OK:
 		if log_buffer:
 			log_buffer.log("[send] websocket backpressure error send failed: %s" % error_string(send_err))

@@ -62,6 +62,9 @@ static func limit_result(data: Dictionary, remaining: int) -> int:
 ## entries omitted, including the real request id, error, readiness/watermark
 ## and partial metadata. Refill it once in the same deterministic order.
 ## Each refill's count and reason overhead is no larger than the skeleton.
+## Deliberately keep any surplus reserved metadata instead of a second refill
+## or serialization pass. A few bytes may remain unused; the bound is
+## conservative, deterministic, and never misreports omitted entries.
 ## If even the skeleton won't fit, the existing backpressure path still owns
 ## the outcome: never erase a receipt/status/error or invent a success.
 static func fit_envelope(response: Dictionary, max_bytes: int) -> void:

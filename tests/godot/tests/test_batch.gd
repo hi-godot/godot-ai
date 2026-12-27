@@ -552,6 +552,7 @@ func test_batch_caps_opted_dependents_without_losing_receipts() -> void:
 	commands.append({"command": "_ok_pure"}) # must not execute
 	var result := _handler.batch_execute({"commands": commands, "undo": true})
 	var batch: Dictionary = result.data
+	assert_true(result.get("_batch_dependents_budget", false), "opted batch must carry the internal wire marker")
 	assert_eq(batch.succeeded, names.size() - 1)
 	assert_eq(batch.stopped_at, names.size() - 1)
 	assert_eq(batch.results.size(), names.size())
