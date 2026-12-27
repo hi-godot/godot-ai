@@ -2,6 +2,7 @@
 extends "res://addons/godot_ai/handlers/command_handler.gd"
 
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
+const BatchDiagnosticsBudget := preload("res://addons/godot_ai/utils/batch_diagnostics_budget.gd")
 
 ## Executes a list of sub-commands through the dispatcher with stop-on-first-error
 ## semantics. When undo=true (default), any successful sub-commands are rolled
@@ -131,6 +132,8 @@ func batch_execute(params: Dictionary) -> Dictionary:
 	var succeeded := 0
 	var stopped_at = null
 	var all_undoable := true
+	var diagnostic_remaining := BatchDiagnosticsBudget.MAX_BATCH_ENTRY_BYTES
+	var has_dependent_diagnostics := false
 	## One entry per action a sub-command actually committed, in commit order,
 	## naming the UndoRedo that received it. Rollback replays this in reverse.
 	##
@@ -170,6 +173,13 @@ func batch_execute(params: Dictionary) -> Dictionary:
 			break
 		else:
 			var data: Dictionary = raw_result.get("data", raw_result)
+			if sub_params.get("check_dependents", false) == true \
+					and BatchDiagnosticsBudget.is_dependent_write(cmd_name, data):
+				# Bound the retained diagnostics as each write completes. Never alter
+				# the handler-owned dictionary or the successful write receipt.
+				data = data.duplicate()
+				diagnostic_remaining = BatchDiagnosticsBudget.limit_result(data, diagnostic_remaining)
+				has_dependent_diagnostics = true
 			result_entry["data"] = data
 			if typeof(data) == TYPE_DICTIONARY and data.get("undoable", false) != true:
 				all_undoable = false
@@ -190,7 +200,12 @@ func batch_execute(params: Dictionary) -> Dictionary:
 	}
 	if stopped_at != null:
 		response_data["error"] = results[-1]["error"]
-	return {"data": response_data}
+	var response := {"data": response_data}
+	if has_dependent_diagnostics:
+		# Internal transport hint, removed before serialization; default batches
+		# keep their previous response shape.
+		response[BatchDiagnosticsBudget.WIRE_MARKER] = true
+	return response
 
 
 ## The histories a batch sub-command can commit into.

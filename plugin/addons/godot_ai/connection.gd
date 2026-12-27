@@ -31,6 +31,7 @@ const _SERVER_PROOF_DOMAIN := "godot-ai-ws-v2/server-proof"
 const _CLIENT_PROOF_DOMAIN := "godot-ai-ws-v2/client-proof"
 const ClientConfigurator := preload("res://addons/godot_ai/client_configurator.gd")
 const ErrorCodes := preload("res://addons/godot_ai/utils/error_codes.gd")
+const BatchDiagnosticsBudget := preload("res://addons/godot_ai/utils/batch_diagnostics_budget.gd")
 
 ## Emitted whenever the authenticated v4 editor channel becomes usable/unusable.
 ## Subscribers (e.g. the plugin-side telemetry helper) use this to drain
@@ -1311,6 +1312,10 @@ func _get_current_scene_path() -> String:
 func _send_json(data: Dictionary, allow_pre_auth := false) -> bool:
 	if not _connected or (not _handshake_complete and not allow_pre_auth):
 		return false
+	var compact_batch: bool = not allow_pre_auth and data.get(BatchDiagnosticsBudget.WIRE_MARKER, false) == true
+	if data.has(BatchDiagnosticsBudget.WIRE_MARKER):
+		data = data.duplicate()
+		data.erase(BatchDiagnosticsBudget.WIRE_MARKER)
 	var text := JSON.stringify(data)
 	if allow_pre_auth and text.to_utf8_buffer().size() > MAX_HANDSHAKE_FRAME_BYTES:
 		return false
@@ -1322,6 +1327,12 @@ func _send_json(data: Dictionary, allow_pre_auth := false) -> bool:
 	## the estimate lands near the backpressure ceiling.
 	if _might_exceed_outbound_backpressure(buffered_bytes, text.length()):
 		var message_bytes := text.to_utf8_buffer().size()
+		if _would_exceed_outbound_backpressure(buffered_bytes, message_bytes) and compact_batch:
+			# The real envelope and current buffered amount are now known.
+			# Omit optional batch diagnostics, not any command receipt.
+			BatchDiagnosticsBudget.fit_envelope(data, maxi(0, OUTBOUND_BUFFER_LIMIT_BYTES - buffered_bytes))
+			text = JSON.stringify(data)
+			message_bytes = text.to_utf8_buffer().size()
 		if _would_exceed_outbound_backpressure(buffered_bytes, message_bytes):
 			return _handle_outbound_backpressure(data, buffered_bytes, message_bytes)
 	var err := _peer.send_text(text)

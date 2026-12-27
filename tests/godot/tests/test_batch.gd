@@ -494,3 +494,191 @@ func test_batch_sub_command_cannot_carry_reserved_request_id() -> void:
 	assert_true(not seen[0].has("_request_id"),
 		"dispatch_direct must strip the reserved deferred-reply key")
 	assert_eq(seen[0].get("x"), 1)
+
+
+## A synthetic per-write result stays under the existing 64 KiB entry cap.
+## Non-ASCII, quotes, backslashes and a literal newline exercise wire accounting,
+## without reading files or invoking the editor/compiler in this regression.
+func _large_dependents_result(params: Dictionary) -> Dictionary:
+	var broken: Array = []
+	for i in range(16):
+		broken.append({"path": "res://fixture_%d.gd" % i, "line": i + 1,
+			"column": null, "message": "龍\"\\\n".repeat(400)})
+	var already_omitted: int = 2 if int(params.get("seq", 0)) % 5 == 0 else 0
+	return {"data": {
+		"path": "res://fixture.gd", "receipt_id": params.get("seq", 0), "undoable": false,
+		"diagnostics_scope": "this_file_and_dependents",
+		"dependents_status": "partial" if already_omitted > 0 else "checked",
+		"dependents_checked": 18, "dependents_skipped": 0, "dependents_scan_complete": true,
+		"dependents_broken": broken, "dependents_fixed": ["res://fixed1.gd", "res://fixed2.gd"],
+		"dependents_partial_reasons": ["diagnostic_output_budget"] if already_omitted > 0 else [],
+		"dependents_results_omitted": already_omitted,
+		"dependents_scanned_files": 18, "dependents_scanned_bytes": 1000,
+		"dependents_before_ms": 3, "dependents_after_ms": 4,
+	}}
+
+
+func _encoded_entry_bytes(entries: Array) -> int:
+	var total := 0
+	for i in range(entries.size()):
+		total += JSON.stringify(entries[i]).to_utf8_buffer().size() + (1 if i > 0 else 0)
+	return total
+
+
+func test_batch_caps_opted_dependents_without_losing_receipts() -> void:
+	# The original batch handler exceeds 4 MiB on these otherwise deliverable
+	# receipts. Each synthetic diagnostic result is individually within 64 KiB.
+	var probe: Dictionary = _large_dependents_result({}).data
+	assert_true(_encoded_entry_bytes(probe.dependents_broken) + _encoded_entry_bytes(probe.dependents_fixed) <= 64 * 1024)
+	_dispatcher.register("create_script", _large_dependents_result)
+	_dispatcher.register("patch_script", _large_dependents_result)
+	_dispatcher.register("write_file", _large_dependents_result)
+	var scene_root := EditorInterface.get_edited_scene_root()
+	var child_count := scene_root.get_child_count()
+	var commands: Array = [{"command": "create_node", "params": {
+		"type": "Node3D", "name": "_BatchBudgetSentinel", "parent_path": "/Main",
+	}}]
+	var names: Array = ["create_node"]
+	var writes := ["create_script", "patch_script", "write_file"]
+	for i in range(96):
+		var command: String = writes[i % writes.size()]
+		commands.append({"command": command, "params": {"check_dependents": true, "seq": i}})
+		names.append(command)
+		if i % 8 == 0:
+			commands.append({"command": "_ok_pure"})
+			names.append("_ok_pure")
+	commands.append({"command": "_fail_pure"})
+	names.append("_fail_pure")
+	commands.append({"command": "_ok_pure"}) # must not execute
+	var result := _handler.batch_execute({"commands": commands, "undo": true})
+	var batch: Dictionary = result.data
+	assert_eq(batch.succeeded, names.size() - 1)
+	assert_eq(batch.stopped_at, names.size() - 1)
+	assert_eq(batch.results.size(), names.size())
+	assert_eq(batch.error, batch.results[-1].error)
+	assert_true(batch.rolled_back)
+	assert_false(batch.undoable)
+	assert_eq(scene_root.get_child_count(), child_count)
+	assert_eq(scene_root.get_node_or_null("_BatchBudgetSentinel"), null)
+	assert_true(JSON.stringify(result).to_utf8_buffer().size() <= 4 * 1024 * 1024,
+		"batch must not lose all command receipts to dependent diagnostic output")
+	var seen := 0
+	var entry_bytes := 0
+	var omitted_by_batch := 0
+	for i in range(batch.results.size()):
+		var entry: Dictionary = batch.results[i]
+		assert_eq(entry.command, names[i])
+		assert_eq(entry.status, "error" if i == names.size() - 1 else "ok")
+		if not entry.command in writes:
+			continue
+		var data: Dictionary = entry.data
+		assert_eq(data.receipt_id, seen)
+		assert_eq(data.path, "res://fixture.gd")
+		assert_false(data.undoable)
+		assert_eq(data.dependents_checked, 18)
+		assert_eq(data.dependents_skipped, 0)
+		assert_true(data.dependents_scan_complete)
+		assert_eq(data.dependents_scanned_files, 18)
+		var retained: int = data.dependents_broken.size() + data.dependents_fixed.size()
+		var old_omitted := 2 if seen % 5 == 0 else 0
+		assert_eq(retained + data.dependents_results_omitted, 18 + old_omitted)
+		if retained < 18:
+			assert_eq(data.dependents_status, "partial")
+			assert_eq(data.dependents_partial_reasons.count("batch_diagnostic_output_budget"), 1)
+			omitted_by_batch += 18 - retained
+		entry_bytes += _encoded_entry_bytes(data.dependents_broken) + _encoded_entry_bytes(data.dependents_fixed)
+		seen += 1
+	assert_eq(seen, 96)
+	assert_true(omitted_by_batch > 0)
+	assert_true(entry_bytes <= 1024 * 1024)
+	assert_eq(_call_log.count("_ok_pure"), 12)
+	assert_eq(_call_log.count("_fail_pure"), 1)
+
+
+func test_batch_without_opt_in_keeps_the_previous_shape() -> void:
+	_dispatcher.register("write_file", func(_p: Dictionary) -> Dictionary:
+		return {"data": {"undoable": false, "receipt": "untouched", "other": ["x", "y"]}})
+	var result := _handler.batch_execute({"commands": [
+		{"command": "write_file"}, {"command": "_ok_pure"},
+	]})
+	assert_eq(result.keys(), ["data"])
+	assert_eq(result.data.results[0].data, {"undoable": false, "receipt": "untouched", "other": ["x", "y"]})
+
+
+func test_batch_envelope_compaction_preserves_unrelated_results_and_exact_wire_budget() -> void:
+	var budget_path := "res://addons/godot_ai/utils/batch_diagnostics_budget.gd"
+	if not ResourceLoader.exists(budget_path):
+		assert_true(false, "batch budget helper must exist")
+		return
+	var budget: Variant = load(budget_path)
+	var queued := 12345
+	var available := McpConnection.OUTBOUND_BUFFER_LIMIT_BYTES - queued
+	var huge := "x".repeat(available - 16000)
+	var mixed := {"data": {
+		"results": [
+			{"command": "_ok_pure", "status": "ok", "data": {"blob": huge, "undoable": false}},
+			{"command": "write_file", "status": "ok", "data": _large_dependents_result({"seq": 0}).data},
+			{"command": "patch_script", "status": "ok", "data": _large_dependents_result({"seq": 1}).data},
+			{"command": "_fail_pure", "status": "error", "error": {"code": "TEST", "message": "failure \"龍\"\n"}},
+		],
+		"succeeded": 3, "stopped_at": 3, "undo": true, "undoable": false, "rolled_back": true,
+		"error": {"code": "TEST", "message": "failure \"龍\"\n"},
+	}, "request_id": "id-龍-\"\\\n", "status": "ok", "readiness": "ready", "error_watermark": 5}
+	var second: Dictionary = mixed.duplicate(true)
+	var original_error: Dictionary = mixed.data.error.duplicate(true)
+	assert_true(McpConnection._would_exceed_outbound_backpressure(queued, JSON.stringify(mixed).to_utf8_buffer().size()))
+	budget.fit_envelope(mixed, available)
+	budget.fit_envelope(second, available)
+	var final_bytes := JSON.stringify(mixed).to_utf8_buffer().size()
+	assert_true(final_bytes <= available)
+	assert_false(McpConnection._would_exceed_outbound_backpressure(queued, final_bytes))
+	assert_eq(JSON.stringify(mixed), JSON.stringify(second), "truncation is deterministic")
+	assert_eq(mixed.data.results.size(), 4)
+	assert_eq(mixed.data.succeeded, 3)
+	assert_eq(mixed.data.stopped_at, 3)
+	assert_true(mixed.data.undo)
+	assert_false(mixed.data.undoable)
+	assert_true(mixed.data.rolled_back)
+	assert_eq(mixed.data.results[0].data.blob, huge)
+	assert_eq(mixed.data.error, original_error)
+	assert_eq(mixed.data.results[3].error, original_error)
+	assert_eq(mixed.request_id, "id-龍-\"\\\n")
+	for i in range(1, 3):
+		var data: Dictionary = mixed.data.results[i].data
+		assert_eq(data.path, "res://fixture.gd")
+		assert_eq(data.receipt_id, i - 1)
+		assert_eq(data.dependents_checked, 18)
+		assert_true(data.dependents_scan_complete)
+		assert_eq(data.dependents_results_omitted + data.dependents_broken.size() + data.dependents_fixed.size(), 20 if i == 1 else 18)
+
+
+func test_batch_wire_budget_does_not_discard_receipts_when_minimal_payload_cannot_fit() -> void:
+	var budget_path := "res://addons/godot_ai/utils/batch_diagnostics_budget.gd"
+	if not ResourceLoader.exists(budget_path):
+		assert_true(false, "batch budget helper must exist")
+		return
+	var budget: Variant = load(budget_path)
+	var reply := {"data": {"results": [
+		{"command": "create_script", "status": "ok", "data": _large_dependents_result({}).data},
+		{"command": "_fail_pure", "status": "error", "error": {"code": "TEST", "message": "keep error"}},
+	], "succeeded": 1, "stopped_at": 1, "rolled_back": false, "undo": false,
+		"undoable": false, "error": {"code": "TEST", "message": "keep error"}}, "request_id": "id", "status": "ok"}
+	budget.fit_envelope(reply, 64)
+	assert_true(JSON.stringify(reply).to_utf8_buffer().size() > 64,
+		"if even minimum receipts are too large, preserve them for normal backpressure")
+	assert_eq(reply.data.results.size(), 2)
+	assert_eq(reply.data.results[0].data.path, "res://fixture.gd")
+	assert_eq(reply.data.results[1].error.message, "keep error")
+	assert_eq(reply.data.error.message, "keep error")
+	assert_eq(reply.data.succeeded, 1)
+	assert_eq(reply.data.stopped_at, 1)
+
+
+func test_batch_small_opt_in_keeps_full_diagnostic_result() -> void:
+	_dispatcher.register("create_script", _large_dependents_result)
+	var original: Dictionary = _large_dependents_result({"seq": 0}).data
+	var result := _handler.batch_execute({"commands": [
+		{"command": "create_script", "params": {"check_dependents": true, "seq": 0}},
+	]})
+	assert_eq(result.data.succeeded, 1)
+	assert_eq(result.data.results[0].data, original)
