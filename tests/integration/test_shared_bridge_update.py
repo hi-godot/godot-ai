@@ -121,7 +121,7 @@ async def test_update_replaces_a_bridge_server_only_when_no_other_editor_uses_it
     else:
         assert result["instance"] != result["old"]
         assert result["version"] == after
-        assert f"replacing the v{before} server left on port {http} by the update" in log
+        assert f"replacing the v{before} server left on port {http}" in log
         assert "leaving it running" not in log
         assert [session["plugin_version"] for session in sessions] == [after]
         assert [session["server_version"] for session in sessions] == [after]

@@ -22,6 +22,17 @@ func _process(_delta: float) -> void:
 	var connection: Variant = plugin.get("_connection")
 	if dock == null or connection == null:
 		return
+	if OS.get_environment("PEER_EDITOR") == "reopened":
+		## An ordinary start with a newer plugin, while logo uses the server.
+		var status: Dictionary = plugin.get("_lifecycle").get_status_dict()
+		if connection.is_connected:
+			_finish(25, "the reopened editor connected instead of leaving logo's server")
+		elif bool(status.get("conflict_shared", false)) and dock._crash_restart_btn.visible:
+			if not FileAccess.file_exists("res://hud.reopened"):
+				_write("hud.reopened", str(status.get("conflict_instance_id", "")))
+			elif FileAccess.file_exists("res://stop"):
+				_finish(0, "reopened done")
+		return
 	if not connection.is_connected:
 		if updating and dock._crash_restart_btn.visible:
 			_finish(13, "blocked on " + dock._crash_output.get_parsed_text())

@@ -5,6 +5,21 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](releasing.md).
 
+## 4.6.7 (2026-12-27)
+
+### Fixed
+
+- An older server left running for an AI app is now replaced on any start,
+  not only the first one after an update. Before, closing Godot before an
+  update finished, or installing it by hand, ended in "Port … is in use by
+  godot-ai" and a click on **Replace Server…**. A server that another editor
+  uses, that doesn't answer, or that has another WebSocket port or other
+  excluded tools still waits for that click
+  ([#1467](https://github.com/hi-godot/godot-ai/issues/1467)).
+- On macOS and Linux, a server told to stop while it is still starting now
+  always stops. Before, the request could be lost and the server kept running
+  ([#1469](https://github.com/hi-godot/godot-ai/issues/1469)).
+
 ## 4.6.6 (2026-12-26)
 
 ### Fixed

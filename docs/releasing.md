@@ -16,9 +16,9 @@ Before preparing candidate A, explicitly set `dependency_cutoff` in
 formatted as `YYYY-MM-DDTHH:MM:SSZ`. Keep it unchanged in candidate B. Advancing
 it changes the dependency set eligible for resolution and requires new
 qualification. A release may keep the previous cutoff on purpose; say so in its
-pull request. The cutoff limits upload times only, so the release ships the same
-dependencies only if the requirements in `pyproject.toml` have not changed
-either; compare the resolved packages. Startup never replaces the cutoff with
+pull request. The cutoff limits upload times only, so a changed
+requirement in `pyproject.toml` can still change which packages are resolved;
+compare them. Startup never replaces the cutoff with
 the current time.
 
 Production uv launches pass this value as `--exclude-newer`, with
