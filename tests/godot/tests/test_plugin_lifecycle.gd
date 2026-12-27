@@ -499,7 +499,7 @@ func test_blocked_target_carries_owner_type_and_instance_to_the_status() -> void
 	## server blocks the port; the status dict exposes it, the target keeps it.
 	var live := Lifecycle.project_status_payload({
 		"name": "godot-ai", "server_version": "4.0.2", "ws_port": 9500,
-		"instance_id": INSTANCE, "owner_type": "plugin",
+		"instance_id": INSTANCE, "owner_type": "plugin", "exclude_domains": ["ui", "audio"],
 	})
 	assert_eq(live.owner_type, "plugin")
 	var blocked := Lifecycle._blocked_probe_result("incompatible", 8000, live, true)
@@ -511,6 +511,8 @@ func test_blocked_target_carries_owner_type_and_instance_to_the_status() -> void
 	var status := manager.get_status_dict()
 	assert_eq(status.conflict_instance_id, INSTANCE)
 	assert_eq(status.conflict_owner_type, "plugin")
+	assert_eq(status.conflict_ws_port, 9500)
+	assert_eq(status.conflict_excluded_domains, "audio,ui", "sorted like the editor's own setting")
 	assert_eq(status.conflict_version, "4.0.2")
 	assert_eq(manager.owned_server_instance_id(), "", "a blocked editor owns no server")
 
@@ -616,21 +618,21 @@ func test_post_update_replaces_only_older_attach_backends_of_our_major() -> void
 		"episode_state": "BLOCKED", "conflict_port": 8000,
 		"conflict_owner_type": "attach", "conflict_instance_id": "b".repeat(32),
 	}
-	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "4.0.2", "episode_id": 41}))
+	plugin._replace_leftover_server(blocked.merged({"conflict_version": "4.0.2", "episode_id": 41}))
 	assert_eq(lifecycle.recover_calls, 1, "the version the update replaced")
 	assert_eq(plugin._auto_recovery_episode, 41,
 		"the replaced episode is marked as recovering without a click (#1435)")
-	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "4.0.0", "episode_id": 41}))
+	plugin._replace_leftover_server(blocked.merged({"conflict_version": "4.0.0", "episode_id": 41}))
 	assert_eq(lifecycle.recover_calls, 2, "an older server of our major")
 	assert_eq(plugin._auto_recovery_episode, 41, "still recovering on its own before the refusal")
-	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "9.9.9", "episode_id": 41}))
+	plugin._replace_leftover_server(blocked.merged({"conflict_version": "9.9.9", "episode_id": 41}))
 	assert_eq(plugin._auto_recovery_episode, 0,
 		"a refused target on the same episode is no longer recovering on its own")
-	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "3.2.5"}))
-	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": ""}))
+	plugin._replace_leftover_server(blocked.merged({"conflict_version": "3.2.5"}))
+	plugin._replace_leftover_server(blocked.merged({"conflict_version": ""}))
 	assert_eq(lifecycle.recover_calls, 2, "never a newer server, another major, or an unnamed one")
-	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "4.0.1"}))
-	plugin._replace_server_left_by_update(blocked.merged({"conflict_version": "4.0.1"}))
+	plugin._replace_leftover_server(blocked.merged({"conflict_version": "4.0.1"}))
+	plugin._replace_leftover_server(blocked.merged({"conflict_version": "4.0.1"}))
 	assert_eq(lifecycle.recover_calls, 3, "bounded by the replacement limit")
 	plugin._lifecycle = null
 	plugin.free()
@@ -659,10 +661,10 @@ func test_post_update_never_replaces_another_editors_server() -> void:
 		{"conflict_owner_type": "plugin", "conflict_instance_id": ""},
 		{"conflict_owner_type": "plugin", "conflict_version": "4.0.0", "conflict_instance_id": "d".repeat(32)},
 	]:
-		plugin._replace_server_left_by_update(blocked.merged(other, true))
+		plugin._replace_leftover_server(blocked.merged(other, true))
 	assert_eq(lifecycle.recover_calls, 0, "another editor's or an unidentified server is never replaced")
 	assert_eq(plugin._post_update_replacements_left, 3, "a refusal spends no replacement")
-	plugin._replace_server_left_by_update(blocked.merged(
+	plugin._replace_leftover_server(blocked.merged(
 		{"conflict_owner_type": "plugin", "conflict_instance_id": "a".repeat(32)}, true
 	))
 	assert_eq(lifecycle.recover_calls, 1, "the exact server this editor owned before the update")
@@ -683,7 +685,7 @@ func test_post_update_without_a_recorded_instance_replaces_no_editor_server() ->
 	plugin._lifecycle = lifecycle
 	plugin._post_update_replaced_version = "4.0.2"
 	plugin._post_update_replacements_left = 3
-	plugin._replace_server_left_by_update({
+	plugin._replace_leftover_server({
 		"connection_blocked": true, "can_recover_incompatible": true,
 		"episode_state": "BLOCKED", "conflict_port": 8000, "conflict_version": "4.0.2",
 		"conflict_owner_type": "plugin", "conflict_instance_id": "",
@@ -742,12 +744,12 @@ func test_post_update_replaces_an_adopted_attach_backend_only_if_unshared() -> v
 	]:
 		plugin._adopt_post_update_identity(record[0])
 		plugin._post_update_replacements_left = 1
-		plugin._replace_server_left_by_update(attach)
+		plugin._replace_leftover_server(attach)
 		assert_eq(lifecycle.replacement_only_if_unshared.pop_back(), record[1], str(record[0]))
 	assert_eq(lifecycle.recover_calls, 3)
 	plugin._adopt_post_update_identity({"from_version": "4.1.0", "owned_server_instance_id": ""})
 	plugin._post_update_replacements_left = 1
-	plugin._replace_server_left_by_update(attach.merged({"conflict_shared": true}))
+	plugin._replace_leftover_server(attach.merged({"conflict_shared": true}))
 	assert_eq(lifecycle.recover_calls, 3, "a backend found to be shared waits for the user")
 	assert_eq(plugin._auto_recovery_episode, 0, "and is no longer recovering on its own")
 	plugin._lifecycle = null
@@ -768,12 +770,73 @@ func test_post_update_replaces_a_server_an_editor_left_running_only_if_unshared(
 	}
 	plugin._adopt_post_update_identity({"from_version": "4.1.0", "owned_server_instance_id": ""})
 	plugin._post_update_replacements_left = 3
-	plugin._replace_server_left_by_update(left)
+	plugin._replace_leftover_server(left)
 	assert_eq(lifecycle.recover_calls, 1)
 	assert_eq(lifecycle.replacement_only_if_unshared, [true], "never without asking the server")
 	for refused in [{"conflict_shared": true}, {"conflict_version": "9.9.9"}, {"conflict_owner_type": "external"}]:
-		plugin._replace_server_left_by_update(left.merged(refused, true))
+		plugin._replace_leftover_server(left.merged(refused, true))
 	assert_eq(lifecycle.recover_calls, 1, "a shared, newer or hand-started server waits for the user")
+	plugin._lifecycle = null
+	plugin.free()
+
+
+func test_any_start_replaces_an_older_leftover_server_only_if_unshared() -> void:
+	## #1467: Godot closed before the first start after an update finished, or
+	## the update was installed by hand. No update is being finished, so the
+	## rule is the narrow one: older, same major, left by an editor or a
+	## bridge, and the worker asks the server whether another editor uses it.
+	var plugin := Plugin.new()
+	var lifecycle := FakeLifecycleActions.new()
+	plugin._lifecycle = lifecycle
+	var current := McpClientConfigurator.get_plugin_version()
+	var major := current.get_slice(".", 0)
+	var excluded := McpClientConfigurator.excluded_domains()
+	var left := {
+		"connection_blocked": true, "can_recover_incompatible": true,
+		"episode_state": "BLOCKED", "episode_id": 7, "conflict_port": 8000,
+		"conflict_version": major + ".0.0", "conflict_owner_type": "plugin", "conflict_instance_id": "left",
+		"conflict_ws_port": Plugin._resolved_ws_port, "conflict_excluded_domains": excluded,
+	}
+	for refused in [
+		## A bridge using the server would refuse ours if these differ.
+		{"conflict_ws_port": Plugin._resolved_ws_port + 1}, {"conflict_ws_port": 0},
+		{"conflict_excluded_domains": "not_" + excluded}, {"conflict_excluded_domains": null},
+		{"conflict_shared": true}, {"conflict_owner_type": "external"}, {"conflict_owner_type": ""},
+		{"conflict_instance_id": ""}, {"conflict_version": current}, {"conflict_version": major + ".999.0"},
+		{"conflict_version": "3.2.5"}, {"conflict_version": ""}, {"can_recover_incompatible": false},
+	]:
+		for owner in ["plugin", "attach"]:
+			if refused.get("conflict_instance_id") == "" and owner == "attach":
+				continue
+			plugin._replace_leftover_server(left.merged({"conflict_owner_type": owner}, true).merged(refused, true))
+			assert_eq(lifecycle.recover_calls, 0, "%s %s" % [owner, refused])
+			assert_eq(plugin._auto_recovery_episode, 0, "%s %s" % [owner, refused])
+	plugin._replace_leftover_server(left)
+	assert_eq(plugin._auto_recovery_episode, 7, "recovering without a click")
+	plugin._replace_leftover_server(left.merged({"conflict_owner_type": "attach"}, true))
+	assert_eq(lifecycle.recover_calls, 2)
+	assert_eq(lifecycle.replacement_only_if_unshared, [true, true], "never without asking the server")
+	plugin._lifecycle = null
+	plugin.free()
+
+
+func test_a_connected_start_ends_the_updates_ownership_proof() -> void:
+	## The id of the server this editor owned before an update lets it skip the
+	## sharing question. Once connected, a later block has to ask again.
+	var plugin := Plugin.new()
+	var lifecycle := FakeLifecycleActions.new()
+	plugin._lifecycle = lifecycle
+	plugin._adopt_post_update_identity({"from_version": "4.1.0", "owned_server_instance_id": "mine"})
+	plugin._replace_leftover_server({"connection_blocked": false})
+	assert_eq(plugin._post_update_replaced_version, "")
+	plugin._replace_leftover_server({
+		"connection_blocked": true, "can_recover_incompatible": true,
+		"episode_state": "BLOCKED", "episode_id": 8, "conflict_port": 8000,
+		"conflict_version": "4.1.0", "conflict_owner_type": "attach", "conflict_instance_id": "bridge",
+		"conflict_ws_port": Plugin._resolved_ws_port,
+		"conflict_excluded_domains": McpClientConfigurator.excluded_domains(),
+	})
+	assert_eq(lifecycle.replacement_only_if_unshared, [true])
 	plugin._lifecycle = null
 	plugin.free()
 

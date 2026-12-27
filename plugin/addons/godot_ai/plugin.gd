@@ -159,7 +159,7 @@ const POST_UPDATE_BANNER_MIN_MSEC := 20000
 var _last_logged_block := ""
 var _last_reported_block_state := ""
 ## The blocked episode the plugin is already recovering without a click: a
-## replacement or re-probe after an update. Telemetry reads it so a handoff
+## replacement, or a re-probe after an update. Telemetry reads it so a handoff
 ## that resolves itself is not counted as one that needed the user.
 var _auto_recovery_episode := 0
 ## Bounded re-probes while that backend is still binding its port: a port
@@ -177,7 +177,8 @@ const POST_UPDATE_STALE_REPROBE_SECONDS := 10.0
 const POST_UPDATE_STALE_REPROBE_LIMIT := 21
 var _post_update_stale_reprobes_left := POST_UPDATE_STALE_REPROBE_LIMIT
 ## An old bridge spawns again as soon as the port frees, so one replacement
-## may not be the last; a few are allowed before the dock takes over.
+## may not be the last; a few are allowed before the dock takes over. Starts
+## that follow no update share this budget.
 const POST_UPDATE_REPLACEMENT_LIMIT := 3
 var _post_update_replacements_left := POST_UPDATE_REPLACEMENT_LIMIT
 ## Set once the live tree has been renamed; the lock then belongs to the restart.
@@ -1828,7 +1829,7 @@ func _on_lifecycle_snapshot_changed(snapshot: Dictionary) -> void:
 	if _connection != null and bool(snapshot.get("connection_blocked", true)):
 		_connection.connect_blocked = true
 		_connection.connect_block_reason = str(snapshot.get("message", ""))
-	_replace_server_left_by_update(snapshot)
+	_replace_leftover_server(snapshot)
 	_refresh_post_update_banner(snapshot)
 	_log_lifecycle_block(snapshot)
 	_report_lifecycle_block(snapshot)
@@ -1890,18 +1891,23 @@ func _log_lifecycle_block(snapshot: Dictionary) -> void:
 	print("MCP | %s: %s" % ["server handoff retry pending" if retry_pending else "server start blocked", message])
 
 
-## Once, right after an update: a godot-ai server left on our port by the
-## update itself (this editor's own pre-update server, or a backend an attach
-## bridge spawned when it lost that server) is replaced instead of asking the
-## user to. `_update_may_replace` decides; any other conflict, including
+## An older godot-ai server left on our port (this editor's own pre-update
+## server, one an editor left running for an attached AI client, or a backend
+## an attach bridge spawned) is replaced instead of asking the user to. Any
+## start may do this, not only the first one after an update: Godot can close
+## before that start finishes, and an update installed by hand has none
+## (#1467). `_update_may_replace` decides; any other conflict, including
 ## another editor's server, keeps the dock's explicit Restart Server authority.
-func _replace_server_left_by_update(snapshot: Dictionary) -> void:
-	if _post_update_replaced_version.is_empty():
-		return
+func _replace_leftover_server(snapshot: Dictionary) -> void:
 	if not bool(snapshot.get("connection_blocked", true)):
+		## The update is over, and so is its proof of which server was ours:
+		## from here on a server is replaced only if no other editor uses it.
 		_post_update_replaced_version = ""
+		_post_update_owned_instance_id = ""
 		return
 	if not bool(snapshot.get("can_recover_incompatible", false)):
+		if _post_update_replaced_version.is_empty():
+			return
 		## Any other block right after an update is the bridge's backend in
 		## flight: bound but not answering yet, or bound between our probe and
 		## our launch so our server exited on bind. Probe again shortly, a
@@ -1961,7 +1967,7 @@ func _replace_server_left_by_update(snapshot: Dictionary) -> void:
 	_post_update_replacements_left -= 1
 	_auto_recovery_episode = int(snapshot.get("episode_id", 0))
 	print(
-		"MCP | replacing the v%s server left on port %d by the update"
+		"MCP | replacing the v%s server left on port %d"
 		% [version, int(snapshot.get("conflict_port", 0))]
 	)
 	## Name the server just judged, so the lifecycle replaces exactly that one.
@@ -2013,6 +2019,8 @@ func _proven_owned_instance_id() -> String:
 ##   (owner_type "plugin"), under the same version and no-other-editor rules.
 ##   An editor that closes or reloads while an AI client is attached leaves
 ##   its server running and no longer owns it.
+## On a start that follows no update the last two apply, to older servers only,
+## with this editor's WebSocket port and tool exclusions.
 ## Another editor's server when this editor had its own, a hand-started one
 ## ("external"), one that does not say, and any newer server stay put: the
 ## dock's Restart Server, with its confirmation, decides there.
@@ -2040,6 +2048,15 @@ func _update_may_replace(snapshot: Dictionary) -> bool:
 		return false
 	if conflict_version == _post_update_replaced_version:
 		return true
+	## A leftover server is usually alive because a bridge uses it, whoever
+	## started it, and a bridge accepts only a server with its own WebSocket
+	## port and tool exclusions. If ours differ it would be cut off; with no
+	## update to finish, the server can stay.
+	if _post_update_replaced_version.is_empty() and (
+		int(snapshot.get("conflict_ws_port", 0)) != _resolved_ws_port
+		or snapshot.get("conflict_excluded_domains") != ClientConfigurator.excluded_domains()
+	):
+		return false
 	return McpServerVersionCheck.is_older_same_major(
 		conflict_version, ClientConfigurator.get_plugin_version()
 	)

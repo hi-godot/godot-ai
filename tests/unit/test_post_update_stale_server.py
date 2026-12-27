@@ -342,7 +342,7 @@ def test_untrusted_pre_v4_peek_never_enters_the_trusted_probe_outcome() -> None:
 def test_post_update_stale_pre_v4_block_is_reprobed_slowly_within_a_bound() -> None:
     plugin_source = (PLUGIN / "plugin.gd").read_text(encoding="utf-8")
     block = get_func_block(
-        plugin_source, "func _replace_server_left_by_update(snapshot: Dictionary) -> void:"
+        plugin_source, "func _replace_leftover_server(snapshot: Dictionary) -> void:"
     )
 
     assert "const POST_UPDATE_STALE_REPROBE_SECONDS := 10.0" in plugin_source

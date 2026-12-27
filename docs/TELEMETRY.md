@@ -85,7 +85,7 @@ Allowlist (mirrored in `plugin/addons/godot_ai/telemetry.gd` and
     `telemetry.gd::SERVER_START_BLOCKED_REASONS`; anything else is `other`.
   - `after_update` — whether this was the first start after a plugin update.
   - `auto_recovery` — whether the plugin was already recovering without a
-    click: replacing the server the update left behind, or re-probing a lost
+    click: replacing an older server left on the port, or re-probing a lost
     connection.
   - `resolved` — how long the block lasted before the editor connected:
     `under_5s`, `under_30s`, `under_5m` or `over_5m`. `later_session` means

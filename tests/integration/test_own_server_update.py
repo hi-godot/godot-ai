@@ -23,7 +23,7 @@ from tests.integration.test_shared_bridge_update import _sessions, _stop_server_
 pytestmark = pytest.mark.editor
 
 
-@pytest.mark.parametrize("leave_by", ["reload", "reopen"])
+@pytest.mark.parametrize("leave_by", ["reload", "reopen", "interrupted"])
 async def test_update_replaces_the_server_this_editor_left_running(
     tmp_path: Path, leave_by: str
 ) -> None:
@@ -84,7 +84,7 @@ async def test_update_replaces_the_server_this_editor_left_running(
                     last = first
                     result, sessions = await updated(bridge, first)
                 else:
-                    await asyncio.to_thread(first[0].wait, 30)
+                    await asyncio.to_thread(first[0].wait, 80)
                     with _editor(godot, project, env, "reopened") as last:
                         result, sessions = await updated(bridge, last)
     finally:
@@ -92,6 +92,10 @@ async def test_update_replaces_the_server_this_editor_left_running(
 
     log = last[1].read_text(encoding="utf-8", errors="replace")
     print("\n".join(line for line in log.splitlines() if "MCP |" in line or "_TEST |" in line))
+    assert "MCP | replacing the v" in log
+    if last is not first:
+        first_log = first[1].read_text(encoding="utf-8", errors="replace")
+        assert "MCP | replacing the v" not in first_log
     assert result["outcome"] == "connected", result
     assert result["version"] == after
     assert result["instance"] != owned["instance"]
