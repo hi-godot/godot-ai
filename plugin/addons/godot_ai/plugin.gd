@@ -2054,7 +2054,7 @@ func _update_may_replace(snapshot: Dictionary) -> bool:
 	## update to finish, the server can stay.
 	if _post_update_replaced_version.is_empty() and (
 		int(snapshot.get("conflict_ws_port", 0)) != _resolved_ws_port
-		or snapshot.get("conflict_excluded_domains") != ClientConfigurator.excluded_domains()
+		or snapshot.get("conflict_excluded_domains") != str(_endpoint_policy.get("excluded_domains", ""))
 	):
 		return false
 	return McpServerVersionCheck.is_older_same_major(

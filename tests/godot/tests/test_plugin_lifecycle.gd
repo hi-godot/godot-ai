@@ -790,7 +790,9 @@ func test_any_start_replaces_an_older_leftover_server_only_if_unshared() -> void
 	plugin._lifecycle = lifecycle
 	var current := McpClientConfigurator.get_plugin_version()
 	var major := current.get_slice(".", 0)
-	var excluded := McpClientConfigurator.excluded_domains()
+	## What the replacement launches with, not a setting edited since.
+	var excluded := "audio,ui"
+	plugin._endpoint_policy = {"excluded_domains": excluded}
 	var left := {
 		"connection_blocked": true, "can_recover_incompatible": true,
 		"episode_state": "BLOCKED", "episode_id": 7, "conflict_port": 8000,
@@ -834,7 +836,7 @@ func test_a_connected_start_ends_the_updates_ownership_proof() -> void:
 		"episode_state": "BLOCKED", "episode_id": 8, "conflict_port": 8000,
 		"conflict_version": "4.1.0", "conflict_owner_type": "attach", "conflict_instance_id": "bridge",
 		"conflict_ws_port": Plugin._resolved_ws_port,
-		"conflict_excluded_domains": McpClientConfigurator.excluded_domains(),
+		"conflict_excluded_domains": "",
 	})
 	assert_eq(lifecycle.replacement_only_if_unshared, [true])
 	plugin._lifecycle = null
