@@ -9,8 +9,9 @@ from contextlib import contextmanager
 from types import FrameType
 
 
-class _SigtermUnwind(BaseException):
-    pass
+class _SigtermUnwind(SystemExit):
+    """A SystemExit because the signal can land in an asyncio callback, where
+    asyncio logs any other exception and keeps running (#1469)."""
 
 
 @contextmanager

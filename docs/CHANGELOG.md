@@ -16,6 +16,9 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
   uses, that doesn't answer, or that has another WebSocket port or other
   excluded tools still waits for that click
   ([#1467](https://github.com/hi-godot/godot-ai/issues/1467)).
+- On macOS and Linux, a server told to stop while it is still starting now
+  always stops. Before, the request could be lost and the server kept running
+  ([#1469](https://github.com/hi-godot/godot-ai/issues/1469)).
 
 ## 4.6.6 (2026-12-26)
 
