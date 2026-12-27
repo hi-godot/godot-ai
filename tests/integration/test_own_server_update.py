@@ -23,7 +23,7 @@ from tests.integration.test_shared_bridge_update import _sessions, _stop_server_
 pytestmark = pytest.mark.editor
 
 
-@pytest.mark.parametrize("leave_by", ["reload", "reopen"])
+@pytest.mark.parametrize("leave_by", ["reload", "reopen", "interrupted"])
 async def test_update_replaces_the_server_this_editor_left_running(
     tmp_path: Path, leave_by: str
 ) -> None:
@@ -84,7 +84,7 @@ async def test_update_replaces_the_server_this_editor_left_running(
                     last = first
                     result, sessions = await updated(bridge, first)
                 else:
-                    await asyncio.to_thread(first[0].wait, 30)
+                    await asyncio.to_thread(first[0].wait, 80)
                     with _editor(godot, project, env, "reopened") as last:
                         result, sessions = await updated(bridge, last)
     finally:

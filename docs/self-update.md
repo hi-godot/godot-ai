@@ -150,7 +150,9 @@ started, or one that it, or an earlier run of it, left running for an attached
 AI client when the plugin reloaded or Godot closed. The updated editor asks that
 server which editors are connected. If there are no others, and the server is
 the version just replaced or an older one of the same major, it replaces the
-server on the same ports and the bridge follows. If another editor is
+server on the same ports and the bridge follows. Any later start does the same
+for an older server of the same major, because Godot can close before the first
+start after an update finishes. If another editor is
 connected to a server an editor started, the temporary ports above apply. In
 every other case the old server keeps running and the dock offers
 **Replace Server…**: another editor uses a server a bridge started, the server

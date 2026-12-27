@@ -95,6 +95,13 @@ def test_update_keeps_other_editor_and_client_on_original_ports(tmp_path):
             assert _wait(logo / "logo.checked", [first, second]) == instance
             assert cfg.read_bytes() == original
             print("Update preserved the logo server and Codex pin", http, ws, ports)
+        ## The temporary ports ended with that editor. An ordinary start of the
+        ## updated project finds logo's older server and must leave it to the click.
+        (hud / "stop").unlink()
+        (logo / "logo.checked").unlink()
+        with _editor(godot, hud, env, "reopened") as third:
+            assert _wait(hud / "hud.reopened", [first, third]) == instance
+            assert _wait(logo / "logo.checked", [first, third]) == instance
     hud_log = second[1].read_text(encoding="utf-8", errors="replace")
     assert "This session uses port" in hud_log
     assert "reload preserved both ports" in hud_log
@@ -104,6 +111,8 @@ def test_update_keeps_other_editor_and_client_on_original_ports(tmp_path):
     assert "server start blocked" not in update
     startup = reload_log.split("MCP | plugin unloaded", 1)[1].split("PEER_TEST | HUD done")[0]
     assert "server start blocked" not in startup
-    for proc, log in (first, second):
+    reopened_log = third[1].read_text(encoding="utf-8", errors="replace")
+    assert "may be serving another editor" in reopened_log
+    for proc, log in (first, second, third):
         assert proc.returncode == 0
         assert "SCRIPT ERROR" not in log.read_text(encoding="utf-8", errors="replace")

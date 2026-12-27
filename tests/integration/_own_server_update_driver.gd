@@ -4,6 +4,8 @@ extends Node
 ## Starts this editor's own server, waits until an AI client's bridge uses it,
 ## then gives up ownership (a plugin reload, or closing and reopening the
 ## editor) and clicks Update. Reports which server the updated plugin uses.
+## "interrupted" closes the editor as soon as the update is installed, before
+## the updated plugin connects, and reports what the next start does.
 
 const Support := preload("res://_test_self_update_driver_support.gd")
 
@@ -28,6 +30,8 @@ func _process(_delta: float) -> void:
 			_finish(0, "done")
 		return
 	var reopened := OS.get_environment("PEER_EDITOR") == "reopened"
+	if reopened and OS.get_environment("LEAVE_BY") == "interrupted":
+		updating = true
 	if not updating:
 		if not connection.is_connected:
 			return
@@ -71,6 +75,9 @@ func _process(_delta: float) -> void:
 	if plugin.get("_loaded_plugin_version") != OS.get_environment("TARGET_VERSION"):
 		return
 	if not plugin.get("_normal_start_released"):
+		return
+	if OS.get_environment("LEAVE_BY") == "interrupted" and not reopened:
+		_finish(0, "closing before the updated plugin connects")
 		return
 	if connection.is_connected:
 		var after := Support.fetch_selected_status(plugin)
