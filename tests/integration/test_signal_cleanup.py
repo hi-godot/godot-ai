@@ -94,7 +94,8 @@ def test_sigterm_cleans_real_backend_record_and_preserves_signal_exit(tmp_path, 
             child.wait(timeout=5)
 
 
-def test_sigterm_during_startup_unwinds_owned_claim_before_signal_exit(tmp_path):
+@pytest.mark.parametrize("lands_in", ["idle-loop", "callback"])
+def test_sigterm_during_startup_unwinds_owned_claim_before_signal_exit(tmp_path, lands_in):
     script = tmp_path / "early.py"
     marker = tmp_path / "claim-held"
     cleaned = tmp_path / "cleaned"
@@ -103,7 +104,7 @@ def test_sigterm_during_startup_unwinds_owned_claim_before_signal_exit(tmp_path)
         ws_socket.bind(("127.0.0.1", 0))
         port, ws_port = http_socket.getsockname()[1], ws_socket.getsockname()[1]
     script.write_text(
-        "import asyncio\nfrom pathlib import Path\n"
+        "import asyncio\nimport time\nfrom pathlib import Path\n"
         "from godot_ai import main\n"
         "import godot_ai.server as server\n"
         "original_acquire = server.acquire_port_claim\n"
@@ -118,9 +119,14 @@ def test_sigterm_during_startup_unwinds_owned_claim_before_signal_exit(tmp_path)
         "    claim = ObservedClaim(original_acquire(*args, **kwargs))\n"
         "    claims.append(claim)\n"
         "    return claim\n"
+        "def hold():\n"
+        f"    Path({str(marker)!r}).touch()\n"
+        f"    deadline = time.monotonic() + {20 if lands_in == 'callback' else 0}\n"
+        "    while time.monotonic() < deadline:\n"
+        "        pass\n"
         "async def blocked_ready(self):\n"
         "    assert len(claims) == 1\n"
-        f"    Path({str(marker)!r}).touch()\n"
+        "    asyncio.get_running_loop().call_soon(hold)\n"
         "    await asyncio.Event().wait()\n"
         "server.acquire_port_claim = acquire\n"
         "server.GodotWebSocketServer.wait_until_ready = blocked_ready\n"
