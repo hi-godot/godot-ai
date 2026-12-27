@@ -74,9 +74,14 @@ func _process(_delta: float) -> void:
 		return
 	if plugin.get("_loaded_plugin_version") != OS.get_environment("TARGET_VERSION"):
 		return
+	var interrupted := OS.get_environment("LEAVE_BY") == "interrupted" and not reopened
+	if interrupted:
+		## Closing waits for a replacement already running, which would leave
+		## the next start nothing to do.
+		plugin.set("_post_update_replacements_left", 0)
 	if not plugin.get("_normal_start_released"):
 		return
-	if OS.get_environment("LEAVE_BY") == "interrupted" and not reopened:
+	if interrupted:
 		_finish(0, "closing before the updated plugin connects")
 		return
 	if connection.is_connected:

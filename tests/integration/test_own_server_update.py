@@ -92,6 +92,10 @@ async def test_update_replaces_the_server_this_editor_left_running(
 
     log = last[1].read_text(encoding="utf-8", errors="replace")
     print("\n".join(line for line in log.splitlines() if "MCP |" in line or "_TEST |" in line))
+    assert "MCP | replacing the v" in log
+    if last is not first:
+        first_log = first[1].read_text(encoding="utf-8", errors="replace")
+        assert "MCP | replacing the v" not in first_log
     assert result["outcome"] == "connected", result
     assert result["version"] == after
     assert result["instance"] != owned["instance"]

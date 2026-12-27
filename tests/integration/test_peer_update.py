@@ -98,9 +98,11 @@ def test_update_keeps_other_editor_and_client_on_original_ports(tmp_path):
         ## The temporary ports ended with that editor. An ordinary start of the
         ## updated project finds logo's older server and must leave it to the click.
         (hud / "stop").unlink()
+        (logo / "check").unlink()
         (logo / "logo.checked").unlink()
         with _editor(godot, hud, env, "reopened") as third:
             assert _wait(hud / "hud.reopened", [first, third]) == instance
+            (logo / "check").touch()
             assert _wait(logo / "logo.checked", [first, third]) == instance
     hud_log = second[1].read_text(encoding="utf-8", errors="replace")
     assert "This session uses port" in hud_log

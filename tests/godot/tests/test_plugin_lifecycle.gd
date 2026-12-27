@@ -499,7 +499,7 @@ func test_blocked_target_carries_owner_type_and_instance_to_the_status() -> void
 	## server blocks the port; the status dict exposes it, the target keeps it.
 	var live := Lifecycle.project_status_payload({
 		"name": "godot-ai", "server_version": "4.0.2", "ws_port": 9500,
-		"instance_id": INSTANCE, "owner_type": "plugin",
+		"instance_id": INSTANCE, "owner_type": "plugin", "exclude_domains": ["ui", "audio"],
 	})
 	assert_eq(live.owner_type, "plugin")
 	var blocked := Lifecycle._blocked_probe_result("incompatible", 8000, live, true)
@@ -511,6 +511,7 @@ func test_blocked_target_carries_owner_type_and_instance_to_the_status() -> void
 	var status := manager.get_status_dict()
 	assert_eq(status.conflict_instance_id, INSTANCE)
 	assert_eq(status.conflict_owner_type, "plugin")
+	assert_eq(status.conflict_excluded_domains, "audio,ui", "sorted like the editor's own setting")
 	assert_eq(status.conflict_version, "4.0.2")
 	assert_eq(manager.owned_server_instance_id(), "", "a blocked editor owns no server")
 
@@ -803,7 +804,13 @@ func test_any_start_replaces_an_older_leftover_server_only_if_unshared() -> void
 		assert_eq(plugin._auto_recovery_episode, 0, str(refused))
 	plugin._replace_leftover_server(left)
 	assert_eq(plugin._auto_recovery_episode, 7, "recovering without a click")
-	plugin._replace_leftover_server(left.merged({"conflict_owner_type": "attach"}, true))
+	## A bridge would refuse a server whose tool exclusions differ from its own.
+	var excluded := McpClientConfigurator.excluded_domains()
+	var bridge: Dictionary = left.merged({"conflict_owner_type": "attach"}, true)
+	for other in [null, "not_" + excluded]:
+		plugin._replace_leftover_server(bridge.merged({"conflict_excluded_domains": other}, true))
+		assert_eq(lifecycle.recover_calls, 1, str(other))
+	plugin._replace_leftover_server(bridge.merged({"conflict_excluded_domains": excluded}, true))
 	assert_eq(lifecycle.recover_calls, 2)
 	assert_eq(lifecycle.replacement_only_if_unshared, [true, true], "never without asking the server")
 	plugin._lifecycle = null
@@ -823,6 +830,7 @@ func test_a_connected_start_ends_the_updates_ownership_proof() -> void:
 		"connection_blocked": true, "can_recover_incompatible": true,
 		"episode_state": "BLOCKED", "episode_id": 8, "conflict_port": 8000,
 		"conflict_version": "4.1.0", "conflict_owner_type": "attach", "conflict_instance_id": "bridge",
+		"conflict_excluded_domains": McpClientConfigurator.excluded_domains(),
 	})
 	assert_eq(lifecycle.replacement_only_if_unshared, [true])
 	plugin._lifecycle = null

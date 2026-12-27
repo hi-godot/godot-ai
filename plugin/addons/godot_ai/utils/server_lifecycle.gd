@@ -2130,6 +2130,13 @@ static func project_status_payload(parsed: Dictionary) -> Dictionary:
 	var project: Variant = parsed.get("editor_project")
 	if project is String and project.length() <= 80 and project.is_valid_filename():
 		projected.editor_project = project
+	var excluded: Variant = parsed.get("exclude_domains")
+	if excluded is Array:
+		var names := PackedStringArray()
+		for domain in excluded:
+			names.append(str(domain))
+		names.sort()
+		projected.excluded_domains = ",".join(names)
 	var leases: Variant = parsed.get("active_lease_count")
 	if leases is int or leases is float:
 		var numeric := float(leases)
@@ -2201,6 +2208,8 @@ static func _blocked_probe_result(
 			"replaceable": replaceable,
 			"owner_type": str(live.get("owner_type", "")),
 			"editor_project": str(live.get("editor_project", "")),
+			## Canonical like the editor's own setting; null if not reported.
+			"excluded_domains": live.get("excluded_domains"),
 		},
 	}
 
@@ -2552,6 +2561,7 @@ func get_status_dict() -> Dictionary:
 		"conflict_instance_id": str(_episode.get("blocked_target", {}).get("instance_id", "")),
 		"conflict_project": str(_episode.get("blocked_target", {}).get("editor_project", "")),
 		"conflict_owner_type": str(_episode.get("blocked_target", {}).get("owner_type", "")),
+		"conflict_excluded_domains": _episode.get("blocked_target", {}).get("excluded_domains"),
 		## An automatic replacement was refused because another editor uses
 		## this server, or because the server would not say.
 		"conflict_shared": bool(_episode.get("blocked_target", {}).get("shared", false)),
