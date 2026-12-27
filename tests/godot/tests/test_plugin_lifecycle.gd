@@ -511,6 +511,7 @@ func test_blocked_target_carries_owner_type_and_instance_to_the_status() -> void
 	var status := manager.get_status_dict()
 	assert_eq(status.conflict_instance_id, INSTANCE)
 	assert_eq(status.conflict_owner_type, "plugin")
+	assert_eq(status.conflict_ws_port, 9500)
 	assert_eq(status.conflict_excluded_domains, "audio,ui", "sorted like the editor's own setting")
 	assert_eq(status.conflict_version, "4.0.2")
 	assert_eq(manager.owned_server_instance_id(), "", "a blocked editor owns no server")
@@ -789,28 +790,30 @@ func test_any_start_replaces_an_older_leftover_server_only_if_unshared() -> void
 	plugin._lifecycle = lifecycle
 	var current := McpClientConfigurator.get_plugin_version()
 	var major := current.get_slice(".", 0)
+	var excluded := McpClientConfigurator.excluded_domains()
 	var left := {
 		"connection_blocked": true, "can_recover_incompatible": true,
 		"episode_state": "BLOCKED", "episode_id": 7, "conflict_port": 8000,
 		"conflict_version": major + ".0.0", "conflict_owner_type": "plugin", "conflict_instance_id": "left",
+		"conflict_ws_port": Plugin._resolved_ws_port, "conflict_excluded_domains": excluded,
 	}
 	for refused in [
+		## A bridge using the server would refuse ours if these differ.
+		{"conflict_ws_port": Plugin._resolved_ws_port + 1}, {"conflict_ws_port": 0},
+		{"conflict_excluded_domains": "not_" + excluded}, {"conflict_excluded_domains": null},
 		{"conflict_shared": true}, {"conflict_owner_type": "external"}, {"conflict_owner_type": ""},
 		{"conflict_instance_id": ""}, {"conflict_version": current}, {"conflict_version": major + ".999.0"},
 		{"conflict_version": "3.2.5"}, {"conflict_version": ""}, {"can_recover_incompatible": false},
 	]:
-		plugin._replace_leftover_server(left.merged(refused, true))
-		assert_eq(lifecycle.recover_calls, 0, str(refused))
-		assert_eq(plugin._auto_recovery_episode, 0, str(refused))
+		for owner in ["plugin", "attach"]:
+			if refused.get("conflict_instance_id") == "" and owner == "attach":
+				continue
+			plugin._replace_leftover_server(left.merged({"conflict_owner_type": owner}, true).merged(refused, true))
+			assert_eq(lifecycle.recover_calls, 0, "%s %s" % [owner, refused])
+			assert_eq(plugin._auto_recovery_episode, 0, "%s %s" % [owner, refused])
 	plugin._replace_leftover_server(left)
 	assert_eq(plugin._auto_recovery_episode, 7, "recovering without a click")
-	## A bridge would refuse a server whose tool exclusions differ from its own.
-	var excluded := McpClientConfigurator.excluded_domains()
-	var bridge: Dictionary = left.merged({"conflict_owner_type": "attach"}, true)
-	for other in [null, "not_" + excluded]:
-		plugin._replace_leftover_server(bridge.merged({"conflict_excluded_domains": other}, true))
-		assert_eq(lifecycle.recover_calls, 1, str(other))
-	plugin._replace_leftover_server(bridge.merged({"conflict_excluded_domains": excluded}, true))
+	plugin._replace_leftover_server(left.merged({"conflict_owner_type": "attach"}, true))
 	assert_eq(lifecycle.recover_calls, 2)
 	assert_eq(lifecycle.replacement_only_if_unshared, [true, true], "never without asking the server")
 	plugin._lifecycle = null
@@ -830,6 +833,7 @@ func test_a_connected_start_ends_the_updates_ownership_proof() -> void:
 		"connection_blocked": true, "can_recover_incompatible": true,
 		"episode_state": "BLOCKED", "episode_id": 8, "conflict_port": 8000,
 		"conflict_version": "4.1.0", "conflict_owner_type": "attach", "conflict_instance_id": "bridge",
+		"conflict_ws_port": Plugin._resolved_ws_port,
 		"conflict_excluded_domains": McpClientConfigurator.excluded_domains(),
 	})
 	assert_eq(lifecycle.replacement_only_if_unshared, [true])

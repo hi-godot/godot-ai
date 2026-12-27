@@ -13,8 +13,8 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
   not only the first one after an update. Before, closing Godot before an
   update finished, or installing it by hand, ended in "Port … is in use by
   godot-ai" and a click on **Replace Server…**. A server that another editor
-  uses, that doesn't answer, or whose AI app was set up with other excluded
-  tools still waits for that click
+  uses, that doesn't answer, or that has another WebSocket port or other
+  excluded tools still waits for that click
   ([#1467](https://github.com/hi-godot/godot-ai/issues/1467)).
 
 ## 4.6.6 (2026-12-26)

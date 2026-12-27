@@ -2208,6 +2208,7 @@ static func _blocked_probe_result(
 			"replaceable": replaceable,
 			"owner_type": str(live.get("owner_type", "")),
 			"editor_project": str(live.get("editor_project", "")),
+			"ws_port": int(live.get("ws_port", 0)),
 			## Canonical like the editor's own setting; null if not reported.
 			"excluded_domains": live.get("excluded_domains"),
 		},
@@ -2561,6 +2562,7 @@ func get_status_dict() -> Dictionary:
 		"conflict_instance_id": str(_episode.get("blocked_target", {}).get("instance_id", "")),
 		"conflict_project": str(_episode.get("blocked_target", {}).get("editor_project", "")),
 		"conflict_owner_type": str(_episode.get("blocked_target", {}).get("owner_type", "")),
+		"conflict_ws_port": int(_episode.get("blocked_target", {}).get("ws_port", 0)),
 		"conflict_excluded_domains": _episode.get("blocked_target", {}).get("excluded_domains"),
 		## An automatic replacement was refused because another editor uses
 		## this server, or because the server would not say.

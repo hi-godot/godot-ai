@@ -2020,7 +2020,7 @@ func _proven_owned_instance_id() -> String:
 ##   An editor that closes or reloads while an AI client is attached leaves
 ##   its server running and no longer owns it.
 ## On a start that follows no update the last two apply, to older servers only,
-## and a bridge's backend must have this editor's tool exclusions.
+## with this editor's WebSocket port and tool exclusions.
 ## Another editor's server when this editor had its own, a hand-started one
 ## ("external"), one that does not say, and any newer server stay put: the
 ## dock's Restart Server, with its confirmation, decides there.
@@ -2048,11 +2048,13 @@ func _update_may_replace(snapshot: Dictionary) -> bool:
 		return false
 	if conflict_version == _post_update_replaced_version:
 		return true
-	## A bridge accepts only a server with its own tool exclusions, so ours
-	## would cut it off. With no update to finish, its server can stay.
-	if (
-		owner_type == "attach" and _post_update_replaced_version.is_empty()
-		and snapshot.get("conflict_excluded_domains") != ClientConfigurator.excluded_domains()
+	## A leftover server is usually alive because a bridge uses it, whoever
+	## started it, and a bridge accepts only a server with its own WebSocket
+	## port and tool exclusions. If ours differ it would be cut off; with no
+	## update to finish, the server can stay.
+	if _post_update_replaced_version.is_empty() and (
+		int(snapshot.get("conflict_ws_port", 0)) != _resolved_ws_port
+		or snapshot.get("conflict_excluded_domains") != ClientConfigurator.excluded_domains()
 	):
 		return false
 	return McpServerVersionCheck.is_older_same_major(
