@@ -38,7 +38,7 @@ For a new install, use **Godot 4.7 or later in the 4.x series** and an MCP clien
 
    **Windows PowerShell**
    ```powershell
-   irm https://astral.sh/uv/install.ps1 | iex
+   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
    ```
 
    Or skip this step: without uv, the dock offers **Set Up for Me**, which

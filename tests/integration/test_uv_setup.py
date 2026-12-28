@@ -98,7 +98,7 @@ def _project_without_uv(tmp_path: Path, http: int, ws: int) -> tuple[Path, dict[
 
 @pytest.mark.skipif(os.name == "nt", reason="uvx.exe cannot be faked with a script")
 def test_server_starts_by_itself_once_uv_is_installed(tmp_path: Path) -> None:
-    godot = shutil.which(fixture.godot_bin_or_skip())
+    godot = fixture.godot_bin_or_skip()
     http, ws = allocate_free_ports(2)
     smoke = fixture.load_smoke_script()
     project, env = _project_without_uv(tmp_path, http, ws)
@@ -129,7 +129,7 @@ def test_server_starts_by_itself_once_uv_is_installed(tmp_path: Path) -> None:
 
 def test_set_up_for_me_downloads_uv_and_starts_the_server(tmp_path: Path) -> None:
     """The real download, by Godot, of the build pinned for this system."""
-    godot = shutil.which(fixture.godot_bin_or_skip())
+    godot = fixture.godot_bin_or_skip()
     http, ws = allocate_free_ports(2)
     project, env = _project_without_uv(tmp_path, http, ws)
     _trust_extra_certificates(env)
