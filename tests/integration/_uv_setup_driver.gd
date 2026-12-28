@@ -1,19 +1,22 @@
 @tool
 extends Node
 
-## A first run without uv: reports that the start is blocked, waits until the
-## test has installed uv, returns focus to the editor as a user would, and
-## reports how the plugin comes up. Nothing here reloads the plugin.
+## A first run without uv: reports that the start is blocked, then either waits
+## until the test has installed uv and returns focus to the editor as a user
+## would, or clicks Set Up for Me. Reports how the plugin comes up. Nothing
+## here reloads the plugin.
 
 const Support := preload("res://_test_self_update_driver_support.gd")
 const ServerState := preload("res://addons/godot_ai/utils/mcp_server_state.gd")
+const Configurator := preload("res://addons/godot_ai/client_configurator.gd")
 
-var focused := false
+var acted := false
+var texts: Array[String] = []
 var started := Time.get_ticks_msec()
 
 
 func _process(_delta: float) -> void:
-	if Time.get_ticks_msec() - started > 95000:
+	if Time.get_ticks_msec() - started > int(OS.get_environment("UV_SETUP_SECONDS")) * 1000:
 		_finish(12, "timeout")
 		return
 	var plugin := Support.find_godot_ai_plugin()
@@ -40,15 +43,36 @@ func _process(_delta: float) -> void:
 		return
 	if not FileAccess.file_exists("res://installed"):
 		return
-	if not focused:
-		focused = true
-		dock.notification(NOTIFICATION_APPLICATION_FOCUS_IN)
-	if connection.is_connected:
+	var click := OS.get_environment("UV_SETUP_BY") == "click"
+	if not acted:
+		acted = true
+		if click:
+			_button(dock, "Set Up for Me").pressed.emit()
+		else:
+			dock.notification(NOTIFICATION_APPLICATION_FOCUS_IN)
+	if dock._uv_progress_label != null and dock._uv_progress_label.text not in texts:
+		texts.append(dock._uv_progress_label.text)
+	var state := int(dock._lifecycle_snapshot.get("state", 0))
+	var failed := str(dock._uv_install_state.get("message", ""))
+	if not failed.is_empty() or (acted and connection.is_connected) or (
+		click and state == ServerState.CRASHED
+	):
 		_write("started.json", {
+			"connected": connection.is_connected,
+			"failed": failed,
+			"progress": texts,
+			"uvx": Configurator.find_uvx(),
 			"plugin": plugin.get_instance_id(),
 			"managed": plugin.call("has_managed_server"),
 			"setup_visible": dock._setup_section.visible,
 		})
+
+
+func _button(dock: Control, text: String) -> Button:
+	for button: Button in dock._setup_container.find_children("*", "Button", true, false):
+		if button.text == text:
+			return button
+	return null
 
 
 func _write(path: String, value: Dictionary) -> void:

@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Pin the uv build that the dock's Set Up for Me button installs.
+
+    script/update-uv-pin 0.14.0
+
+Rewrites VERSION and BUILDS in utils/uv_installer.gd from PyPI's JSON API,
+which publishes the URL, size and SHA-256 of every wheel. Review the diff:
+that table is the only thing the plugin checks a download against.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import urllib.request
+from pathlib import Path
+
+INSTALLER = Path(__file__).parent.parent / "plugin/addons/godot_ai/utils/uv_installer.gd"
+BASE = "https://files.pythonhosted.org/packages/"
+## Godot's OS and architecture names -> the wheel's platform tag. On Linux the
+## static musl builds, which do not depend on the system's C library.
+PLATFORMS = {
+    "Linux.arm64": "musllinux_1_1_aarch64",
+    "Linux.x86_64": "musllinux_1_1_x86_64",
+    "Windows.arm64": "win_arm64",
+    "Windows.x86_64": "win_amd64",
+    "macOS.arm64": "macosx_11_0_arm64",
+    "macOS.x86_64": "macosx_10_12_x86_64",
+}
+
+
+def pin_block(version: str, files: list[dict]) -> str:
+    lines = [f'const VERSION := "{version}"', "const BUILDS := {"]
+    for platform, tag in PLATFORMS.items():
+        matches = [
+            item
+            for item in files
+            if item["filename"].endswith(".whl")
+            and tag in item["filename"].removesuffix(".whl").split("-")[-1].split(".")
+        ]
+        if len(matches) != 1 or matches[0]["yanked"] or not matches[0]["url"].startswith(BASE):
+            raise SystemExit(f"uv {version} has no single usable {tag} wheel")
+        wheel = matches[0]
+        lines += [
+            f'\t"{platform}": {{',
+            f'\t\t"path": "{wheel["url"].removeprefix(BASE)}",',
+            f'\t\t"size": {wheel["size"]},',
+            f'\t\t"sha256": "{wheel["digests"]["sha256"]}",',
+            "\t},",
+        ]
+    return "\n".join([*lines, "}\n"])
+
+
+def main() -> None:
+    if len(sys.argv) != 2 or not re.fullmatch(r"\d+\.\d+\.\d+", sys.argv[1]):
+        raise SystemExit(__doc__)
+    version = sys.argv[1]
+    with urllib.request.urlopen(f"https://pypi.org/pypi/uv/{version}/json", timeout=30) as reply:
+        files = json.load(reply)["urls"]
+    source = INSTALLER.read_text(encoding="utf-8")
+    pattern = r'const VERSION := "[^"]*"\nconst BUILDS := \{.*?\}\n(?=\n)'
+    updated, count = re.subn(
+        pattern, lambda _match: pin_block(version, files), source, flags=re.DOTALL
+    )
+    if count != 1:
+        raise SystemExit(f"could not find the pin in {INSTALLER}")
+    INSTALLER.write_text(updated, encoding="utf-8", newline="\n")
+
+
+if __name__ == "__main__":
+    main()

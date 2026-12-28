@@ -1980,13 +1980,13 @@ func test_no_command_body_points_down_at_setup_without_markup() -> void:
 	## B1: Setup sits below the crash panel, and the panel is plain text, so
 	## backticks used to render literally.
 	var body := McpDockScript._crash_body_for_state(McpServerState.NO_COMMAND)
-	assert_contains(body, "Setup section below")
+	assert_contains(body, "Set it up below")
 	assert_false(body.contains("above"), "nothing this body refers to is above it")
 	_dock._build_ui()
 	_dock._update_crash_panel({"state": McpServerState.NO_COMMAND})
 	var shown: String = _dock._crash_output.get_parsed_text()
 	assert_false(shown.contains("`"), "command markers must not reach the screen")
-	assert_contains(shown, "pip install godot-ai", "the command itself still shows")
+	assert_false(_dock._crash_reload_btn.visible, "a reload cannot find what is not installed")
 	_dock._update_crash_panel({})
 
 

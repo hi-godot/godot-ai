@@ -508,6 +508,25 @@ invalid signatures and tree mismatches. It also enforces ZIP timestamps and
 compression method. The plugin verifies the signed archive hash and file
 contents without separately checking those ZIP attributes.
 
+## Reviewing the uv pin
+
+**Set Up for Me** installs one exact uv version. Its download paths, sizes and
+SHA-256 values are in `utils/uv_installer.gd`, so the release signature covers
+them. An old pin keeps working: PyPI files never change. Update it for a uv
+security fix, or when a server release needs a newer uv:
+
+```sh
+script/update-uv-pin 0.14.0
+```
+
+Review the diff, compare each SHA-256 with uv's files page on PyPI, and run
+**Nightly diagnostics** on the branch: it installs the new build with the button
+on macOS, Windows and Linux.
+
+A new pin reaches only people who click the button after updating. Anyone who
+already has a private copy keeps it, and so do the client configs that name its
+path. A pin raised for a security fix therefore also needs a way to move them.
+
 ## Reviewing engine pins
 
 [godot-builds-v1.json](verification/godot-builds-v1.json) pins six executables.
