@@ -148,6 +148,26 @@ func start_server() -> void:
 	_begin_start_episode()
 
 
+## Telemetry applies without a plugin reload, so a server started later from
+## this plan must not bring back the value captured before the user changed it.
+func set_telemetry_enabled(enabled: bool) -> void:
+	if not _plan.is_empty():
+		_plan["disable_telemetry"] = not enabled
+
+
+## Start again once a launcher exists (#1472). The plan is captured once and
+## stays as it was; only the server command it had to leave empty is filled in,
+## and only while that is what blocks the start.
+func start_with_found_command(server_command: Array[String]) -> bool:
+	if server_command.is_empty():
+		return false
+	if str(_episode.get("state")) != BLOCKED or str(_episode.get("reason")) != "no_command":
+		return false
+	_plan["server_command"] = server_command.duplicate()
+	start_server()
+	return true
+
+
 func _begin_start_episode(existing_id := 0, probe := true) -> void:
 	_cancel_effect()
 	_adoption_watch_episode = 0

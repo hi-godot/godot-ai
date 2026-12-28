@@ -80,6 +80,49 @@ func test_turning_telemetry_off_reaches_the_launch_policy_without_a_reload() -> 
 	assert_false(bool(context.get("telemetry_enabled", true)), "Configure's launch context carries the opt-out")
 
 
+func test_server_started_after_an_opt_out_gets_the_opt_out() -> void:
+	## The lifecycle plan is captured once. A start that was waiting for uv, or
+	## a Restart, must not bring back the telemetry value from before the switch.
+	var saved_policy: Dictionary = McpClientConfigurator._endpoint_policy_snapshot.duplicate(true)
+	var saved_context: Dictionary = McpClientConfigurator._launch_context_snapshot.duplicate(true)
+	var saved_ws_port: int = GodotAiPlugin._resolved_ws_port
+	var plugin := GodotAiPlugin.new()
+	plugin._endpoint_policy = {
+		"http_port": 18642, "ws_port": 19542, "excluded_domains": "", "allow_hosts": "",
+		"keep_alive": false, "telemetry_enabled": true,
+	}
+	var lifecycle: McpServerLifecycleManager = plugin._lifecycle
+	lifecycle.configure({
+		"http_port": 18642, "ws_port": 19542, "expected_version": "4.0.0",
+		"automatic_effects": false, "defer_effects": false,
+		"server_command": [], "disable_telemetry": false,
+	})
+	lifecycle.start_server()
+	lifecycle.complete_effect(lifecycle.episode_snapshot().id, McpServerLifecycleManager.PROBE, {
+		"outcome": "blocked", "reason": "no_command", "message": "blocked by the test",
+	})
+	plugin._on_dock_settings_apply_requested({"telemetry_enabled": false}, false)
+	var launches: Array[Dictionary] = []
+	lifecycle.effect_requested.connect(func(_id: int, kind: String, payload: Dictionary) -> void:
+		if kind == McpServerLifecycleManager.LAUNCH:
+			launches.append(payload)
+	)
+	var resumed := lifecycle.start_with_found_command(["uvx"] as Array[String])
+	lifecycle.complete_effect(
+		lifecycle.episode_snapshot().id, McpServerLifecycleManager.PROBE, {"outcome": "free"}
+	)
+	plugin._lifecycle = null
+	plugin.free()
+	McpClientConfigurator._endpoint_policy_snapshot = saved_policy
+	McpClientConfigurator._launch_context_snapshot = saved_context
+	GodotAiPlugin._resolved_ws_port = saved_ws_port
+	assert_true(resumed)
+	assert_eq(launches.size(), 1)
+	if launches.size() == 1:
+		assert_eq(launches[0].server_command, ["uvx"])
+		assert_true(bool(launches[0].disable_telemetry), "the opt-out reaches the server process")
+
+
 func test_editor_events_follow_the_switch_without_a_reload() -> void:
 	## CodeRabbit #1373: the helper read the setting once at startup, so an
 	## opt-in in Settings left editor events suppressed until a reload.

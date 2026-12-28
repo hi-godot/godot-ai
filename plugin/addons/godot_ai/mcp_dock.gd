@@ -27,6 +27,7 @@ const Client := preload("res://addons/godot_ai/clients/_base.gd")
 const PortResolver := preload("res://addons/godot_ai/utils/port_resolver.gd")
 const ClientConfigurator := preload("res://addons/godot_ai/client_configurator.gd")
 const UvResolution := preload("res://addons/godot_ai/utils/uv_resolution_policy.gd")
+const UvInstaller := preload("res://addons/godot_ai/utils/uv_installer.gd")
 const ClientRegistry := preload("res://addons/godot_ai/clients/_registry.gd")
 const ToolCatalog := preload("res://addons/godot_ai/tool_catalog.gd")
 const LogViewerScript := preload("res://addons/godot_ai/dock_panels/log_viewer.gd")
@@ -45,9 +46,15 @@ const REPAIR_SWITCH_TEXT := "Keep this project's clients up to date"
 const PORT_CONFLICT_DOCS_PATH := "docs/port-conflicts.md"
 const REPO_BLOB_BASE := "https://github.com/hi-godot/godot-ai/blob"
 const RELEASES_PAGE := "https://github.com/hi-godot/godot-ai/releases/latest"
-## Opened by the "How to install uv" button. See _on_install_uv for why the
-## dock links here instead of running an installer itself.
+## Opened by the "How to Install uv" button. See _on_install_uv for why the
+## dock never runs uv's own install script. Set Up for Me is another path: see
+## utils/uv_installer.gd.
 const UV_INSTALL_DOCS_URL := "https://docs.astral.sh/uv/getting-started/installation/"
+## uv's own install commands, for the user to run. The dock only copies them.
+const UV_INSTALL_COMMAND := "curl -LsSf https://astral.sh/uv/install.sh | sh"
+const UV_INSTALL_COMMAND_WINDOWS := (
+	"powershell -ExecutionPolicy ByPass -c \"irm https://astral.sh/uv/install.ps1 | iex\""
+)
 ## Every color the dock paints comes from the editor theme through
 ## `Palette`, by role: muted secondary text, ok, warning (in progress, or
 ## stale and needing action), error, accent. `StatusDot` pairs each state's
@@ -68,8 +75,10 @@ signal log_snapshot_requested(after_sequence: int)
 signal plugin_reload_requested(reason: String)
 signal settings_apply_requested(changes: Dictionary, reload: bool)
 signal post_update_action_requested(action: String)
+## true starts the private uv install, false cancels it.
+signal uv_install_requested(install: bool)
 
-enum LifecycleAction { RECOVER_INCOMPATIBLE, RESTART_SERVER }
+enum LifecycleAction { RECOVER_INCOMPATIBLE, RESTART_SERVER, START_WITH_FOUND_COMMAND }
 enum DevServerAction { START_OR_RESTART, STOP }
 
 ## Copied root-owned values only. The Dock never retains Connection, lifecycle,
@@ -204,8 +213,11 @@ var _drift_label: Label
 var _drift_btn: Button
 ## Why the drift banner's Reconfigure left some clients alone.
 var _reconfigure_skip_notice: AcceptDialog
-## Set when the user clicks "How to install uv"; consumed by the next
-## application focus-in so the uv row is re-probed after the user has had a
+## Last state from the plugin's UvInstaller: phase, percent, message.
+var _uv_install_state: Dictionary = {}
+var _uv_progress_label: Label
+## Set when the user clicks "How to Install uv" or copies the install command;
+## consumed by the next application focus-in so the uv row is re-probed after the user has had a
 ## chance to install, not immediately. See _on_install_uv and _notification.
 ## (Deliberately spelled without the focus-in constant name: the guard in
 ## tests/unit/test_editor_focus_refocus.py locates the notification handler
@@ -413,7 +425,11 @@ func _notification(what: int) -> void:
 		## the common focus-in path. One-shot: clear before refreshing.
 		if _uv_recheck_pending:
 			_uv_recheck_pending = false
-			_refresh_setup_status.call_deferred()
+			_reprobe_uv.call_deferred()
+		## Installed without either button, or not finished on the first visit
+		## back here: file checks only, and only while that blocks the server.
+		elif _blocked_without_launcher() and ClientConfigurator.uvx_file_present():
+			_reprobe_uv.call_deferred()
 
 
 ## Godot can leave its shared progress dialog under one of our modal windows.
@@ -1041,7 +1057,7 @@ func _update_status() -> void:
 				status_text += "; watching…"
 			status_state = StatusDot.State.ERROR
 	elif state == ServerStateScript.NO_COMMAND:
-		status_text = "No server command found"
+		status_text = "uv is not installed"
 		status_state = StatusDot.State.ERROR
 	elif _post_update_server_pending:
 		## Every terminal spawn failure matched above; what is left is the
@@ -1162,6 +1178,8 @@ func _update_crash_panel(server_status: Dictionary) -> void:
 		_crash_reload_btn.visible = ports_pending or (
 			not show_recovery_restart
 			and state != ServerStateScript.INCOMPATIBLE
+			## The Setup section below holds the way out, and finds uv itself.
+			and state != ServerStateScript.NO_COMMAND
 		)
 	## Docs link only for the genuinely-foreign occupant: a recoverable
 	## (older godot-ai) server gets Replace Server… instead, and the inline
@@ -1286,7 +1304,7 @@ static func _crash_diagnosis_for_state(state: int, server_status: Dictionary = {
 				) % pin
 			return "The server exited before the WebSocket handshake. Check Godot's output log (bottom panel) for Python's traceback."
 		ServerStateScript.NO_COMMAND:
-			return "No godot-ai server command was found. Install uv from the Setup section below, or run `pip install godot-ai`, then click Reload Plugin."
+			return "Godot AI runs its server with uv, a free tool. Set it up below, and the server starts by itself."
 		_:
 			return ""
 
@@ -1981,11 +1999,30 @@ func _schedule_uv_reprobe() -> void:
 
 
 func _reprobe_uv_if_negative() -> void:
-	if not ClientConfigurator.uv_probe_negative():
-		return
+	if ClientConfigurator.uv_probe_negative():
+		_reprobe_uv()
+
+
+func _reprobe_uv() -> void:
 	ClientConfigurator.invalidate_uv_detection()
 	_refresh_setup_status()
 	_apply_dev_mode_visibility()
+	_start_if_launcher_found()
+
+
+func _blocked_without_launcher() -> bool:
+	return int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED)) == ServerStateScript.NO_COMMAND
+
+
+## uv was missing when the server was due to start, and is here now: start,
+## rather than leave the user to find Reload Plugin (#1472).
+func _start_if_launcher_found() -> void:
+	if not _blocked_without_launcher():
+		return
+	var uv_version := ClientConfigurator.check_uv_version()
+	if uv_version.is_empty() or UvResolution.uv_version_too_old(uv_version):
+		return
+	lifecycle_action_requested.emit(LifecycleAction.START_WITH_FOUND_COMMAND)
 
 
 func _refresh_setup_status() -> void:
@@ -1995,6 +2032,7 @@ func _refresh_setup_status() -> void:
 		child.queue_free()
 	_dev_primary_btn = null
 	_dev_stop_btn = null
+	_uv_progress_label = null
 
 	var is_dev := ClientConfigurator.is_dev_checkout()
 	if is_dev:
@@ -2062,15 +2100,97 @@ func _refresh_setup_status() -> void:
 		_setup_container.add_child(server_row)
 		_refresh_server_version_label()
 	else:
-		_setup_container.add_child(_make_status_row("uv", "not found", Palette.ROLE_ERROR))
-		var install_btn := Button.new()
-		install_btn.text = "How to Install uv"
-		install_btn.tooltip_text = (
-			"Opens the official uv installation docs. Godot AI deliberately does "
-			+ "not run the installer for you — see _on_install_uv."
+		_add_uv_missing_rows()
+
+
+func _add_uv_missing_rows() -> void:
+	var phase := str(_uv_install_state.get("phase", ""))
+	if phase in ["downloading", "checking"]:
+		_setup_container.add_child(_make_status_row("uv", "setting up", Palette.ROLE_WARNING))
+		_uv_progress_label = _add_setup_text(_uv_progress_text(), Palette.ROLE_MUTED)
+		var cancel_btn := Button.new()
+		cancel_btn.text = "Cancel"
+		cancel_btn.pressed.connect(func() -> void: uv_install_requested.emit(false))
+		_setup_container.add_child(cancel_btn)
+		return
+	_setup_container.add_child(_make_status_row("uv", "not found", Palette.ROLE_ERROR))
+	var build := UvInstaller.build_for()
+	if build.is_empty():
+		_add_setup_text("Run this in a terminal, then come back here:", Palette.ROLE_MUTED)
+	else:
+		if phase == "failed":
+			_add_setup_text(str(_uv_install_state.get("message", "")), Palette.ROLE_ERROR)
+		var setup_btn := Button.new()
+		setup_btn.text = "Set Up for Me"
+		setup_btn.tooltip_text = _wrap_tooltip(
+			"Downloads the official uv %s from PyPI, checks it against the checksum in this plugin, and keeps it in %s. Nothing else on this computer changes." % [
+				UvInstaller.VERSION, UvInstaller.root_dir()
+			]
 		)
-		install_btn.pressed.connect(_on_install_uv)
-		_setup_container.add_child(install_btn)
+		setup_btn.pressed.connect(func() -> void: uv_install_requested.emit(true))
+		_setup_container.add_child(setup_btn)
+		_add_setup_text(
+			"Downloads Godot AI's own copy (%d MB)." % ceili(int(build.size) / 1000000.0), Palette.ROLE_MUTED
+		)
+		_add_setup_text("Or run this in a terminal, then come back here:", Palette.ROLE_MUTED)
+
+	var command_row := HBoxContainer.new()
+	var command := LineEdit.new()
+	command.text = uv_install_command()
+	command.tooltip_text = _wrap_tooltip(command.text)
+	command.editable = false
+	command.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	command_row.add_child(command)
+	var copy_btn := Button.new()
+	copy_btn.text = _COPY_TEXT
+	copy_btn.tooltip_text = "Copies the command to the clipboard."
+	copy_btn.pressed.connect(_on_copy_uv_command.bind(copy_btn))
+	command_row.add_child(copy_btn)
+	_setup_container.add_child(command_row)
+
+	var install_btn := Button.new()
+	install_btn.text = "How to Install uv"
+	install_btn.tooltip_text = "Opens the official uv installation docs, which list other ways to install it."
+	install_btn.pressed.connect(_on_install_uv)
+	_setup_container.add_child(install_btn)
+
+
+func _add_setup_text(text: String, role: StringName) -> Label:
+	var label := Label.new()
+	label.text = text
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	Palette.tint(label, role)
+	_setup_container.add_child(label)
+	return label
+
+
+func _uv_progress_text() -> String:
+	if str(_uv_install_state.get("phase", "")) == "checking":
+		return "Checking and unpacking uv…"
+	return "Downloading uv… %d%%" % int(_uv_install_state.get("percent", 0))
+
+
+func present_uv_install_state(state: Dictionary) -> void:
+	var phase := str(state.get("phase", ""))
+	var phase_changed := phase != str(_uv_install_state.get("phase", ""))
+	_uv_install_state = state.duplicate()
+	if phase == "done":
+		_uv_install_state = {}
+		_reprobe_uv()
+	elif phase_changed or phase == "failed":
+		_refresh_setup_status()
+	elif _uv_progress_label != null:
+		_uv_progress_label.text = _uv_progress_text()
+
+
+static func uv_install_command(os_name: String = OS.get_name()) -> String:
+	return UV_INSTALL_COMMAND_WINDOWS if os_name == "Windows" else UV_INSTALL_COMMAND
+
+
+func _on_copy_uv_command(copy_btn: Button) -> void:
+	DisplayServer.clipboard_set(uv_install_command())
+	_uv_recheck_pending = true
+	_flash_button(copy_btn, _COPIED_TEXT, _COPY_TEXT, _COPIED_FLASH_MSEC)
 
 
 func _install_mode_text() -> String:

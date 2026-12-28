@@ -47,6 +47,7 @@ const ClientConfigurator := preload("res://addons/godot_ai/client_configurator.g
 const CliExec := preload("res://addons/godot_ai/clients/_cli_exec.gd")
 const ClientJobOwner := preload("res://addons/godot_ai/utils/client_job_owner.gd")
 const UpdateManager := preload("res://addons/godot_ai/utils/update_manager.gd")
+const UvInstaller := preload("res://addons/godot_ai/utils/uv_installer.gd")
 const WindowsPortReservation := preload("res://addons/godot_ai/utils/windows_port_reservation.gd")
 const McpToolRegistry := preload("res://addons/godot_ai/custom_tools/mcp_tool_registry.gd")
 const McpServiceLocator := preload("res://addons/godot_ai/custom_tools/mcp_service_locator.gd")
@@ -118,6 +119,7 @@ var _custom_tool_service_locator
 ## a self-update.
 var _client_jobs
 var _update_manager
+var _uv_installer
 ## Process identity continuity and the immutable terminal outcome cross only
 ## as values. The coordinator retains neither this plugin nor its objects.
 var _post_update_outcome: Dictionary = {}
@@ -328,6 +330,9 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	_update_manager.install_state_changed.connect(_on_update_install_state_changed)
 	_update_manager.activation_requested.connect(_on_update_activation_requested)
 	add_child(_update_manager)
+	_uv_installer = UvInstaller.new()
+	_uv_installer.state_changed.connect(_on_uv_install_state_changed)
+	add_child(_uv_installer)
 
 	_lifecycle.snapshot_changed.connect(_on_lifecycle_snapshot_changed)
 	_lifecycle.transport_ready.connect(_on_lifecycle_transport_ready)
@@ -659,6 +664,7 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	_dock.status_snapshot_requested.connect(_on_dock_status_snapshot_requested)
 	_dock.live_server_probe_requested.connect(_on_dock_live_server_probe_requested)
 	_dock.lifecycle_action_requested.connect(_on_dock_lifecycle_action_requested)
+	_dock.uv_install_requested.connect(_on_dock_uv_install_requested)
 	_dock.dev_server_action_requested.connect(_on_dock_dev_server_action_requested)
 	_dock.mcp_logging_changed.connect(_on_dock_mcp_logging_changed)
 	_dock.log_snapshot_requested.connect(_on_dock_log_snapshot_requested)
@@ -1082,9 +1088,25 @@ func _on_dock_lifecycle_action_requested(action: int) -> void:
 			accepted = bool(await recover_incompatible_server(true, "", confirmed))
 		Dock.LifecycleAction.RESTART_SERVER:
 			accepted = force_restart_server()
+		Dock.LifecycleAction.START_WITH_FOUND_COMMAND:
+			accepted = _lifecycle.start_with_found_command(ClientConfigurator.get_server_command())
 	if _dock != null:
 		_dock.present_lifecycle_action_result(accepted)
 	_publish_dock_status_snapshots()
+
+
+func _on_dock_uv_install_requested(install: bool) -> void:
+	if _uv_installer == null:
+		return
+	if install:
+		_uv_installer.start()
+	else:
+		_uv_installer.cancel(true)
+
+
+func _on_uv_install_state_changed(state: Dictionary) -> void:
+	if _dock != null:
+		_dock.present_uv_install_state(state)
 
 
 func _on_dock_dev_server_action_requested(action: int) -> void:
@@ -1153,6 +1175,8 @@ func _on_dock_settings_apply_requested(changes: Dictionary, reload: bool) -> voi
 		var policy := _endpoint_policy.duplicate(true)
 		policy["telemetry_enabled"] = McpSettings.telemetry_enabled()
 		_set_endpoint_policy(policy)
+		if _lifecycle != null:
+			_lifecycle.set_telemetry_enabled(McpSettings.telemetry_enabled())
 	if reload:
 		_on_dock_plugin_reload_requested("endpoint_settings")
 
@@ -1511,6 +1535,11 @@ func _exit_tree() -> void:
 		_update_barrier_blocked = false
 		_lifecycle = null
 		return
+
+	if _uv_installer != null:
+		_uv_installer.cancel()
+		_uv_installer.queue_free()
+		_uv_installer = null
 
 	## Client work has plugin lifetime, independent of the Dock. Realize every
 	## thread before either owner script can be reloaded or freed.
@@ -2148,6 +2177,8 @@ func prepare_for_update_reload() -> Dictionary:
 		var debugger_ready: Dictionary = _debugger_plugin.quiesce_for_script_swap()
 		if not bool(debugger_ready.get("ok", false)):
 			return debugger_ready
+	if _uv_installer != null:
+		_uv_installer.cancel()
 	## Stop the exact managed process only after the non-mutating probes.
 	var lifecycle_quiesced: Dictionary = _lifecycle.prepare_for_update_reload()
 	if not bool(lifecycle_quiesced.get("ok", false)):
