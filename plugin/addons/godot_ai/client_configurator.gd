@@ -2094,7 +2094,49 @@ const PREWARM_TIMEOUT_MS := 180000
 
 
 static func find_uvx(trace: Callable = Callable()) -> String:
-	return CliFinder.find(_uvx_cli_names(), trace)
+	var found := CliFinder.find(_uvx_cli_names(), trace)
+	return found if not found.is_empty() else _first_uvx_in(_uvx_package_manager_dirs())
+
+
+## Whether uvx is in a place an installer puts it, from file checks alone. The
+## dock asks this on every focus-in while the server is blocked for want of a
+## launcher (#1472), so it must not start a process.
+static func uvx_file_present() -> bool:
+	return not (
+		CliFinder.find_in_well_known_dirs(_uvx_cli_names()).is_empty()
+		and _first_uvx_in(_uvx_package_manager_dirs()).is_empty()
+	)
+
+
+static func _first_uvx_in(dirs: Array[String]) -> String:
+	for dir in dirs:
+		for exe_name in _uvx_cli_names():
+			if FileAccess.file_exists(dir.path_join(exe_name)):
+				return dir.path_join(exe_name)
+	return ""
+
+
+## Where WinGet and Scoop put uvx. They add these to PATH, which an editor that
+## was already running does not see. Asked after the ordinary lookup, so they
+## never change which uvx an existing install resolves to.
+static func _uvx_package_manager_dirs(os_name: String = OS.get_name()) -> Array[String]:
+	var dirs: Array[String] = []
+	if os_name != "Windows":
+		return dirs
+	## env_lookup, not OS.get_environment: this runs on worker threads (#691).
+	var local := McpPathTemplate.env_lookup("LOCALAPPDATA")
+	if not local.is_empty():
+		var winget := local.path_join("Microsoft/WinGet")
+		dirs.append(winget.path_join("Links"))
+		## Without the right to create links, WinGet adds the package itself.
+		dirs.append(winget.path_join("Packages/astral-sh.uv_Microsoft.Winget.Source_8wekyb3d8bbwe"))
+	var program_files := McpPathTemplate.env_lookup("ProgramFiles")
+	if not program_files.is_empty():
+		dirs.append(program_files.path_join("WinGet/Links"))
+	var home := McpPathTemplate.env_lookup("USERPROFILE")
+	if not home.is_empty():
+		dirs.append(home.path_join("scoop/shims"))
+	return dirs
 
 
 ## Pure argv builder for the pre-warm spawn, split out so tests can pin the

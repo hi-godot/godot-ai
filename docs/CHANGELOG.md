@@ -5,6 +5,16 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](releasing.md).
 
+## Unreleased
+
+### Improved
+
+- If uv is missing on first run, the dock now shows the install command for
+  your system with a **Copy** button, and the server starts by itself when you
+  return to Godot. Before, nothing started until you clicked **Reload Plugin**.
+  On Windows, uv installed with WinGet or Scoop is now found without
+  restarting Godot ([#1472](https://github.com/hi-godot/godot-ai/issues/1472)).
+
 ## 4.6.7 (2026-12-27)
 
 ### Fixed

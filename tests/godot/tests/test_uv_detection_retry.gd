@@ -193,3 +193,87 @@ func test_refresh_click_reprobes_uv() -> void:
 	assert_eq(dock.reprobe_schedules, 1, "manual Refresh must give uv another chance")
 	assert_eq(dock.client_refresh_calls, 1, "client sweep must still run")
 	dock.free()
+
+
+# ----- starting once uv is there (#1472) -----
+
+class _ActionSpyDock extends _UiSpyDock:
+	var actions: Array[int] = []
+
+	func _init() -> void:
+		lifecycle_action_requested.connect(func(action: int) -> void: actions.append(action))
+
+
+func test_blocked_start_resumes_once_uv_is_found() -> void:
+	_seed_positive_probe()
+	var dock := _ActionSpyDock.new()
+	dock._lifecycle_snapshot = {"state": McpServerState.NO_COMMAND}
+	dock._start_if_launcher_found()
+	assert_eq(dock.actions, [McpDockScript.LifecycleAction.START_WITH_FOUND_COMMAND])
+	dock.free()
+
+
+func test_blocked_start_waits_while_uv_is_missing_or_too_old() -> void:
+	var dock := _ActionSpyDock.new()
+	dock._lifecycle_snapshot = {"state": McpServerState.NO_COMMAND}
+	_seed_negative_probe()
+	dock._start_if_launcher_found()
+	McpClientConfigurator._uv_version_cache = "uvx 0.9.24"
+	dock._start_if_launcher_found()
+	assert_eq(dock.actions, [], "neither a missing nor a too old uv can start the server")
+	dock.free()
+
+
+func test_finding_uv_starts_nothing_unless_it_blocked_the_server() -> void:
+	_seed_positive_probe()
+	var dock := _ActionSpyDock.new()
+	for state in [McpServerState.READY, McpServerState.SPAWNING, McpServerState.CRASHED, McpServerState.STOPPED]:
+		dock._lifecycle_snapshot = {"state": state}
+		dock._start_if_launcher_found()
+	assert_eq(dock.actions, [])
+	dock.free()
+
+
+func test_focus_in_after_the_install_button_reprobes_although_the_cache_was_dropped() -> void:
+	## The button drops the cached "not found", so the cache cannot gate this.
+	McpClientConfigurator._uv_version_searched = false
+	McpClientConfigurator._uv_version_cache = ""
+	var dock := _UiSpyDock.new()
+	dock._reprobe_uv_if_negative()
+	assert_eq(dock.setup_refreshes, 0, "no failed probe is cached, so the retry path does nothing")
+	dock._reprobe_uv()
+	assert_eq(dock.setup_refreshes, 1)
+	dock.free()
+
+
+func test_missing_uv_rows_show_the_command_for_this_system() -> void:
+	var dock := McpDockScript.new()
+	dock._setup_container = VBoxContainer.new()
+	dock._add_uv_missing_rows()
+	var commands := dock._setup_container.find_children("*", "LineEdit", true, false)
+	assert_eq(commands.size(), 1)
+	if commands.size() == 1:
+		assert_eq((commands[0] as LineEdit).text, McpDockScript.uv_install_command())
+		assert_false((commands[0] as LineEdit).editable)
+	dock._setup_container.free()
+	dock.free()
+	assert_contains(McpDockScript.uv_install_command("Windows"), "install.ps1")
+	assert_contains(McpDockScript.uv_install_command("macOS"), "install.sh")
+	assert_contains(McpDockScript.uv_install_command("Linux"), "install.sh")
+
+
+func test_windows_package_manager_dirs_come_from_the_environment() -> void:
+	var saved := {}
+	for name in ["LOCALAPPDATA", "ProgramFiles", "USERPROFILE"]:
+		saved[name] = OS.get_environment(name) if OS.has_environment(name) else null
+		OS.set_environment(name, "C:/base/" + name)
+	var dirs := McpClientConfigurator._uvx_package_manager_dirs("Windows")
+	for name: String in saved:
+		if saved[name] == null:
+			OS.unset_environment(name)
+		else:
+			OS.set_environment(name, saved[name])
+	assert_true(dirs.has("C:/base/LOCALAPPDATA/Microsoft/WinGet/Links"))
+	assert_true(dirs.has("C:/base/ProgramFiles/WinGet/Links"))
+	assert_true(dirs.has("C:/base/USERPROFILE/scoop/shims"))
+	assert_eq(McpClientConfigurator._uvx_package_manager_dirs("Linux"), [] as Array[String])

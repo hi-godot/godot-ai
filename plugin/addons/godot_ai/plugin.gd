@@ -1082,6 +1082,8 @@ func _on_dock_lifecycle_action_requested(action: int) -> void:
 			accepted = bool(await recover_incompatible_server(true, "", confirmed))
 		Dock.LifecycleAction.RESTART_SERVER:
 			accepted = force_restart_server()
+		Dock.LifecycleAction.START_WITH_FOUND_COMMAND:
+			accepted = _lifecycle.start_with_found_command(ClientConfigurator.get_server_command())
 	if _dock != null:
 		_dock.present_lifecycle_action_result(accepted)
 	_publish_dock_status_snapshots()
