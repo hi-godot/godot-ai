@@ -15,6 +15,12 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
   On Windows, uv installed with WinGet or Scoop is now found without
   restarting Godot ([#1472](https://github.com/hi-godot/godot-ai/issues/1472)).
 
+### Fixed
+
+- Turning telemetry off now also applies to a server started later in the same
+  editor session, for example with **Restart**. Before, that server could still
+  send its startup event until the editor connected to it.
+
 ## 4.6.7 (2026-12-27)
 
 ### Fixed

@@ -1155,6 +1155,8 @@ func _on_dock_settings_apply_requested(changes: Dictionary, reload: bool) -> voi
 		var policy := _endpoint_policy.duplicate(true)
 		policy["telemetry_enabled"] = McpSettings.telemetry_enabled()
 		_set_endpoint_policy(policy)
+		if _lifecycle != null:
+			_lifecycle.set_telemetry_enabled(McpSettings.telemetry_enabled())
 	if reload:
 		_on_dock_plugin_reload_requested("endpoint_settings")
 
