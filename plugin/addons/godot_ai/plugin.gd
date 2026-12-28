@@ -119,7 +119,7 @@ var _custom_tool_service_locator
 ## a self-update.
 var _client_jobs
 var _update_manager
-var _uv_installer: UvInstaller
+var _uv_installer
 ## Process identity continuity and the immutable terminal outcome cross only
 ## as values. The coordinator retains neither this plugin nor its objects.
 var _post_update_outcome: Dictionary = {}
@@ -1101,7 +1101,7 @@ func _on_dock_uv_install_requested(install: bool) -> void:
 	if install:
 		_uv_installer.start()
 	else:
-		_uv_installer.cancel()
+		_uv_installer.cancel(true)
 
 
 func _on_uv_install_state_changed(state: Dictionary) -> void:

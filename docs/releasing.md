@@ -523,6 +523,10 @@ Review the diff, compare each SHA-256 with uv's files page on PyPI, and run
 **Nightly diagnostics** on the branch: it installs the new build with the button
 on macOS, Windows and Linux.
 
+A new pin reaches only people who click the button after updating. Anyone who
+already has a private copy keeps it, and so do the client configs that name its
+path. A pin raised for a security fix therefore also needs a way to move them.
+
 ## Reviewing engine pins
 
 [godot-builds-v1.json](verification/godot-builds-v1.json) pins six executables.

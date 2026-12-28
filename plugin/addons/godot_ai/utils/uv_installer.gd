@@ -136,14 +136,19 @@ func start() -> void:
 
 
 ## Stop and leave nothing half-installed. Joins the worker, so a plugin reload
-## never frees a script that is still running.
-func cancel() -> void:
+## never frees a script that is still running. A click can come just after uv
+## was published: that install is reported, but a teardown never is, because
+## the dock would answer it by starting the server.
+func cancel(by_user := false) -> void:
 	var was_running := is_running()
 	_cancel_requested = true
 	_drop_request()
 	if _thread != null:
-		_thread.wait_to_finish()
+		var result: Dictionary = _thread.wait_to_finish()
 		_thread = null
+		if by_user and bool(result.get("ok", false)):
+			_on_unpacked(result)
+			return
 	_discard_staging()
 	if was_running:
 		_publish("")
@@ -222,15 +227,24 @@ func _unpack(staging: String, target: String, build: Dictionary) -> Dictionary:
 	for attempt in PUBLISH_ATTEMPTS:
 		if _cancel_requested:
 			return {"ok": false, "error": "Cancelled."}
-		## Another editor may have installed the same version meanwhile.
+		_publish_files(unpacked, target)
 		if _is_complete(target):
-			return {"ok": true}
-		_remove_tree(target)
-		if DirAccess.rename_absolute(unpacked, target) == OK:
 			return {"ok": true}
 		## A Windows virus scanner can hold a new program open for a moment.
 		OS.delay_msec(PUBLISH_RETRY_MS)
 	return {"ok": false, "error": "Could not write to %s." % target}
+
+
+## Another editor may publish the same version at any moment, so nothing in the
+## target is ever deleted. One rename makes it whole; if someone removed half of
+## it, only the missing program is put back.
+static func _publish_files(unpacked: String, target: String) -> void:
+	if not DirAccess.dir_exists_absolute(target):
+		DirAccess.rename_absolute(unpacked, target)
+		return
+	for exe in ["uv", "uvx"]:
+		if not FileAccess.file_exists(_exe_path(target, exe)):
+			DirAccess.rename_absolute(_exe_path(unpacked, exe), _exe_path(target, exe))
 
 
 ## "" when the file is exactly the pinned build.

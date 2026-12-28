@@ -110,14 +110,29 @@ func test_a_checked_build_is_tried_and_then_published_whole() -> void:
 		return
 	var staged := _staged("#!/bin/sh\necho uvx %s\n" % Installer.VERSION)
 	var target := _root.path_join("target")
-	## Left over from an install someone deleted half of.
-	DirAccess.make_dir_recursive_absolute(target)
-	FileAccess.open(target.path_join("uv"), FileAccess.WRITE).store_string("old")
 	var installer := Installer.new()
 	assert_eq(installer._unpack(staged.staging, target, staged.build), {"ok": true})
 	assert_contains(FileAccess.get_file_as_string(target.path_join("uv")), Installer.VERSION)
 	assert_eq(FileAccess.get_unix_permissions(target.path_join("uvx")) & 0x1FF, 0x1C0)
 	installer.free()
+
+
+func test_publishing_never_replaces_what_another_editor_published() -> void:
+	var unpacked := _root.path_join("unpacked")
+	var target := Installer.root_dir().path_join(Installer.VERSION)
+	for present: Array in [["uv", "uvx"], ["uv"], ["uvx"]]:
+		_delete(target)
+		_install_version(Installer.VERSION, present)
+		DirAccess.make_dir_recursive_absolute(unpacked)
+		for exe in ["uv", "uvx"]:
+			FileAccess.open(Installer._exe_path(unpacked, exe), FileAccess.WRITE).store_string("mine")
+		Installer._publish_files(unpacked, target)
+		assert_true(Installer._is_complete(target), str(present))
+		for exe in ["uv", "uvx"]:
+			assert_eq(
+				FileAccess.get_file_as_string(Installer._exe_path(target, exe)),
+				"x" if exe in present else "mine", "%s with %s there" % [exe, present]
+			)
 
 
 func test_a_build_that_does_not_run_here_is_not_published() -> void:
@@ -163,6 +178,20 @@ func test_cancel_stops_the_download_and_clears_the_staging_folder() -> void:
 	installer.cancel()
 	assert_eq(phases.size(), 1, "cancelling nothing says nothing")
 	installer.free()
+
+
+func test_only_a_users_cancel_reports_an_install_that_had_finished() -> void:
+	for row: Array in [[true, true, "done"], [false, true, ""], [true, false, ""]]:
+		var installer := Installer.new()
+		var phases: Array[String] = []
+		installer.state_changed.connect(func(state: Dictionary) -> void: phases.append(state.phase))
+		var published: bool = row[1]
+		installer._thread = Thread.new()
+		installer._thread.start(func() -> Dictionary: return {"ok": published})
+		installer.cancel(row[0])
+		assert_eq(phases, [row[2]] as Array[String], str(row))
+		assert_false(installer.is_running())
+		installer.free()
 
 
 func test_download_failures_are_explained() -> void:
