@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -40,6 +43,30 @@ def _path_without_launchers() -> str:
     )
 
 
+def _trust_extra_certificates(env: dict[str, str]) -> None:
+    """A sandbox's own CA: Godot reads it from the editor settings, not SSL_CERT_FILE."""
+    certificates = os.environ.get("SSL_CERT_FILE", "")
+    if not certificates or "XDG_CONFIG_HOME" not in env:
+        return
+    settings = Path(env["XDG_CONFIG_HOME"]) / "godot" / "editor_settings-4.7.tres"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(
+        '[gd_resource type="EditorSettings" format=3]\n\n[resource]\n'
+        f"network/tls/editor_tls_certificates = {json.dumps(certificates)}\n",
+        encoding="utf-8",
+    )
+
+
+def _is_published(version: str) -> bool:
+    try:
+        url = f"https://pypi.org/pypi/godot-ai/{version}/json"
+        with urllib.request.urlopen(url, timeout=30) as reply:
+            return reply.status == 200
+    except urllib.error.HTTPError as error:
+        assert error.code == 404
+        return False
+
+
 def _project_without_uv(tmp_path: Path, http: int, ws: int) -> tuple[Path, dict[str, str]]:
     smoke = fixture.load_smoke_script()
     project = tmp_path / "first-run"
@@ -56,6 +83,7 @@ def _project_without_uv(tmp_path: Path, http: int, ws: int) -> tuple[Path, dict[
         Path(__file__).with_name("_uv_setup_driver.gd"), project / "_test_runner_driver.gd"
     )
     env, _ = _isolated_environment(project / ".isolated")
+    env["UV_SETUP_SECONDS"] = "100"
     ## /bin/sh: a developer's login shell would put their own uv back on PATH.
     return project, env | {"PATH": _path_without_launchers(), "SHELL": "/bin/sh"}
 
@@ -85,5 +113,40 @@ def test_server_starts_by_itself_once_uv_is_installed(tmp_path: Path) -> None:
     print("\n".join(line for line in log.splitlines() if "MCP |" in line or "_TEST |" in line))
     assert blocked["setup_visible"]
     assert "astral.sh/uv/install.sh" in blocked["command"]
-    assert started == {"plugin": blocked["plugin"], "managed": True, "setup_visible": False}
+    assert started["connected"] and started["managed"] and not started["setup_visible"]
+    assert started["plugin"] == blocked["plugin"], "the plugin was not reloaded"
+    assert "SCRIPT ERROR" not in log
+
+
+def test_set_up_for_me_downloads_uv_and_starts_the_server(tmp_path: Path) -> None:
+    """The real download, by Godot, of the build pinned for this system."""
+    godot = shutil.which(fixture.godot_bin_or_skip())
+    http, ws = allocate_free_ports(2)
+    project, env = _project_without_uv(tmp_path, http, ws)
+    _trust_extra_certificates(env)
+    version = fixture.read_plugin_version(fixture.PLUGIN_ROOT / "plugin.cfg")
+    env |= {"UV_SETUP_BY": "click", "UV_SETUP_SECONDS": "280"}
+    (project / "installed").touch()
+    try:
+        with _editor(godot, project, env, "first-run") as editor:
+            blocked = json.loads(_wait(project / "blocked.json", [editor]))
+            started = json.loads(_wait(project / "started.json", [editor], 290))
+    finally:
+        _stop_server_on(http)
+    log = editor[1].read_text(encoding="utf-8", errors="replace")
+    print(started)
+    print("\n".join(line for line in log.splitlines() if "MCP |" in line or "_TEST |" in line))
+    assert started["failed"] == ""
+    assert "Checking and unpacking uv…" in started["progress"]
+    base = Path(env["LOCALAPPDATA"]) if os.name == "nt" else Path(env["HOME"], ".local", "share")
+    uvx = Path(started["uvx"])
+    assert uvx.parent.parent == base / "godot-ai" / "uv"
+    assert [entry.name for entry in uvx.parent.parent.iterdir()] == [uvx.parent.name]
+    reported = subprocess.run([uvx, "--version"], capture_output=True, text=True, timeout=30)
+    assert uvx.parent.name in reported.stdout
+    assert started["plugin"] == blocked["plugin"], "the plugin was not reloaded"
+    assert "MCP | using uvx" in log
+    ## A release candidate's server is not on PyPI yet, so uv cannot start it.
+    if _is_published(version):
+        assert started["connected"] and started["managed"]
     assert "SCRIPT ERROR" not in log

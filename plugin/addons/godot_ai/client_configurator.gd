@@ -30,6 +30,7 @@ const MutationLock := preload("res://addons/godot_ai/utils/client_mutation_lock.
 const WindowsPortReservation := preload("res://addons/godot_ai/utils/windows_port_reservation.gd")
 const PortResolver := preload("res://addons/godot_ai/utils/port_resolver.gd")
 const UvResolution := preload("res://addons/godot_ai/utils/uv_resolution_policy.gd")
+const UvInstaller := preload("res://addons/godot_ai/utils/uv_installer.gd")
 
 const SERVER_NAME := "godot-ai"
 
@@ -2095,7 +2096,10 @@ const PREWARM_TIMEOUT_MS := 180000
 
 static func find_uvx(trace: Callable = Callable()) -> String:
 	var found := CliFinder.find(_uvx_cli_names(), trace)
-	return found if not found.is_empty() else _first_uvx_in(_uvx_package_manager_dirs())
+	if found.is_empty():
+		found = _first_uvx_in(_uvx_package_manager_dirs())
+	## The user's own uv wins; the private copy is for those who have none.
+	return found if not found.is_empty() else UvInstaller.find_uvx()
 
 
 ## Whether uvx is in a place an installer puts it, from file checks alone. The
@@ -2105,6 +2109,7 @@ static func uvx_file_present() -> bool:
 	return not (
 		CliFinder.find_in_well_known_dirs(_uvx_cli_names()).is_empty()
 		and _first_uvx_in(_uvx_package_manager_dirs()).is_empty()
+		and UvInstaller.find_uvx().is_empty()
 	)
 
 

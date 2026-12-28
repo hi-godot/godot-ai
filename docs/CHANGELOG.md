@@ -7,6 +7,15 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
 
 ## Unreleased
 
+### Added
+
+- **Set Up for Me** in the dock, for a first run without uv. It downloads one
+  exact uv version from PyPI, checks it against the checksum in the signed
+  plugin, keeps it in a Godot AI folder for your user account, and starts the
+  server. It runs no install script, needs no terminal or admin rights, and
+  leaves `PATH` and any uv you already have alone
+  ([#1472](https://github.com/hi-godot/godot-ai/issues/1472)).
+
 ### Improved
 
 - If uv is missing on first run, the dock now shows the install command for

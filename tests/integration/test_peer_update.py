@@ -19,8 +19,8 @@ from tests.integration.test_self_update_upgrade_paths import _isolated_environme
 pytestmark = pytest.mark.editor
 
 
-def _wait(path, editors):
-    deadline = time.monotonic() + 110
+def _wait(path, editors, seconds=110):
+    deadline = time.monotonic() + seconds
     while not path.is_file() or not path.stat().st_size:
         for proc, log in editors:
             if proc.poll() is not None or time.monotonic() > deadline:
