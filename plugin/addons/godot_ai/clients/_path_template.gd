@@ -53,6 +53,10 @@ const _BASE_ENV_VARS: Array[String] = [
 	"LOCALAPPDATA",
 	"SHELL",
 	"ProgramFiles",
+	## Where WinGet and Scoop put uvx, from `_uvx_package_manager_dirs`.
+	"ProgramData",
+	"SCOOP",
+	"SCOOP_GLOBAL",
 	"GODOT_AI_MODE",
 	"GODOT_AI_STARTUP_TRACE",
 	## #804 (#752 adoption): _find_venv_python reads this via env_lookup on

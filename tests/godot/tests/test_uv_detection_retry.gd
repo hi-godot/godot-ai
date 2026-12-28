@@ -263,17 +263,52 @@ func test_missing_uv_rows_show_the_command_for_this_system() -> void:
 
 
 func test_windows_package_manager_dirs_come_from_the_environment() -> void:
+	var base := OS.get_cache_dir().path_join("godot-ai-dirs-test-%d" % OS.get_process_id())
 	var saved := {}
-	for name in ["LOCALAPPDATA", "ProgramFiles", "USERPROFILE"]:
+	for name in ["LOCALAPPDATA", "ProgramFiles", "USERPROFILE", "ProgramData", "SCOOP", "SCOOP_GLOBAL"]:
 		saved[name] = OS.get_environment(name) if OS.has_environment(name) else null
-		OS.set_environment(name, "C:/base/" + name)
-	var dirs := McpClientConfigurator._uvx_package_manager_dirs("Windows")
+		OS.set_environment(name, base.path_join(name))
+	var package := base.path_join("ProgramFiles/WinGet/Packages/astral-sh.uv_AnySource")
+	DirAccess.make_dir_recursive_absolute(package)
+	var custom := McpClientConfigurator._uvx_package_manager_dirs("Windows")
+	OS.set_environment("SCOOP", "")
+	OS.set_environment("SCOOP_GLOBAL", "")
+	var default := McpClientConfigurator._uvx_package_manager_dirs("Windows")
 	for name: String in saved:
 		if saved[name] == null:
 			OS.unset_environment(name)
 		else:
 			OS.set_environment(name, saved[name])
-	assert_true(dirs.has("C:/base/LOCALAPPDATA/Microsoft/WinGet/Links"))
-	assert_true(dirs.has("C:/base/ProgramFiles/WinGet/Links"))
-	assert_true(dirs.has("C:/base/USERPROFILE/scoop/shims"))
+	McpPathTemplate.warm_env_snapshot()
+	for path in ["WinGet/Packages/astral-sh.uv_AnySource", "WinGet/Packages", "WinGet", ""]:
+		DirAccess.remove_absolute(base.path_join("ProgramFiles").path_join(path))
+	DirAccess.remove_absolute(base)
+	assert_eq(custom, [
+		base + "/LOCALAPPDATA/Microsoft/WinGet/Links",
+		base + "/ProgramFiles/WinGet/Links",
+		package,
+		base + "/SCOOP/shims",
+		base + "/SCOOP_GLOBAL/shims",
+	] as Array[String])
+	assert_eq(default.slice(-2), [
+		base + "/USERPROFILE/scoop/shims", base + "/ProgramData/scoop/shims",
+	] as Array[String])
 	assert_eq(McpClientConfigurator._uvx_package_manager_dirs("Linux"), [] as Array[String])
+
+
+func test_file_check_covers_folders_that_are_only_on_path() -> void:
+	var directory := OS.get_cache_dir().path_join("godot-ai path test %d" % OS.get_process_id())
+	DirAccess.make_dir_recursive_absolute(directory)
+	var file := directory.path_join("godot-ai-test-launcher")
+	FileAccess.open(file, FileAccess.WRITE).store_string("x")
+	var names: Array[String] = ["godot-ai-test-launcher"]
+	var path := OS.get_environment("PATH")
+	var before := McpCliFinder.find_file(names)
+	OS.set_environment("PATH", path + (";" if OS.get_name() == "Windows" else ":") + directory)
+	var after := McpCliFinder.find_file(names)
+	OS.set_environment("PATH", path)
+	McpPathTemplate.env_lookup("PATH")
+	DirAccess.remove_absolute(file)
+	DirAccess.remove_absolute(directory)
+	assert_eq(before, "")
+	assert_eq(after, file)

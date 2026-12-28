@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 from pathlib import Path
 
@@ -51,13 +52,20 @@ def _project_without_uv(tmp_path: Path, http: int, ws: int) -> tuple[Path, dict[
     smoke.patch_port_isolation(
         addon / "client_configurator.gd", addon / "utils" / "settings.gd", http, ws
     )
+    ## The folders every install is looked for in, whatever HOME and PATH say.
+    finder = addon / "clients" / "_cli_finder.gd"
+    source = finder.read_text(encoding="utf-8")
+    for shared in ('"/opt/homebrew/bin"', '"/usr/local/bin"'):
+        assert shared in source
+        source = source.replace(shared, '"/nonexistent"')
+    finder.write_text(source, encoding="utf-8")
     fixture.write_driver_support(project)
     shutil.copyfile(
         Path(__file__).with_name("_uv_setup_driver.gd"), project / "_test_runner_driver.gd"
     )
     env, _ = _isolated_environment(project / ".isolated")
-    ## /bin/sh: a developer's login shell would put their own uv back on PATH.
-    return project, env | {"PATH": _path_without_launchers(), "SHELL": "/bin/sh"}
+    ## A login shell would put the developer's own uv back on PATH.
+    return project, env | {"PATH": _path_without_launchers(), "SHELL": shutil.which("false") or ""}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="uvx.exe cannot be faked with a script")
@@ -73,9 +81,10 @@ def test_server_starts_by_itself_once_uv_is_installed(tmp_path: Path) -> None:
             blocked = json.loads(_wait(project / "blocked.json", [editor]))
             uvx = Path(env["HOME"]) / ".local" / "bin" / "uvx"
             uvx.parent.mkdir(parents=True)
-            uvx.write_text(
-                f"#!{smoke.smoke_python()}\n" + FAKE_UVX.format(command=command), encoding="utf-8"
-            )
+            payload = project / ".isolated" / "fake_uvx.py"
+            payload.write_text(FAKE_UVX.format(command=command), encoding="utf-8")
+            python, script = shlex.quote(str(smoke.smoke_python())), shlex.quote(str(payload))
+            uvx.write_text(f'#!/bin/sh\nexec {python} {script} "$@"\n', encoding="utf-8")
             uvx.chmod(0o700)
             (project / "installed").touch()
             started = json.loads(_wait(project / "started.json", [editor]))

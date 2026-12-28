@@ -2103,7 +2103,7 @@ static func find_uvx(trace: Callable = Callable()) -> String:
 ## launcher (#1472), so it must not start a process.
 static func uvx_file_present() -> bool:
 	return not (
-		CliFinder.find_in_well_known_dirs(_uvx_cli_names()).is_empty()
+		CliFinder.find_file(_uvx_cli_names()).is_empty()
 		and _first_uvx_in(_uvx_package_manager_dirs()).is_empty()
 	)
 
@@ -2124,19 +2124,32 @@ static func _uvx_package_manager_dirs(os_name: String = OS.get_name()) -> Array[
 	if os_name != "Windows":
 		return dirs
 	## env_lookup, not OS.get_environment: this runs on worker threads (#691).
-	var local := McpPathTemplate.env_lookup("LOCALAPPDATA")
-	if not local.is_empty():
-		var winget := local.path_join("Microsoft/WinGet")
-		dirs.append(winget.path_join("Links"))
+	var env := McpPathTemplate.env_lookup
+	for root: String in [
+		_under(env.call("LOCALAPPDATA"), "Microsoft/WinGet"), _under(env.call("ProgramFiles"), "WinGet")
+	]:
+		if root.is_empty():
+			continue
+		dirs.append(root.path_join("Links"))
 		## Without the right to create links, WinGet adds the package itself.
-		dirs.append(winget.path_join("Packages/astral-sh.uv_Microsoft.Winget.Source_8wekyb3d8bbwe"))
-	var program_files := McpPathTemplate.env_lookup("ProgramFiles")
-	if not program_files.is_empty():
-		dirs.append(program_files.path_join("WinGet/Links"))
-	var home := McpPathTemplate.env_lookup("USERPROFILE")
-	if not home.is_empty():
-		dirs.append(home.path_join("scoop/shims"))
+		## Its folder is named after the package and the source it came from.
+		var packages := root.path_join("Packages")
+		if DirAccess.dir_exists_absolute(packages):
+			for package in DirAccess.get_directories_at(packages):
+				if package.begins_with("astral-sh.uv_"):
+					dirs.append(packages.path_join(package))
+	for roots: Array in [
+		[env.call("SCOOP"), _under(env.call("USERPROFILE"), "scoop")],
+		[env.call("SCOOP_GLOBAL"), _under(env.call("ProgramData"), "scoop")],
+	]:
+		var root: String = roots[1] if str(roots[0]).is_empty() else roots[0]
+		if not root.is_empty():
+			dirs.append(root.path_join("shims"))
 	return dirs
+
+
+static func _under(base: String, path: String) -> String:
+	return "" if base.is_empty() else base.path_join(path)
 
 
 ## Pure argv builder for the pre-warm spawn, split out so tests can pin the
