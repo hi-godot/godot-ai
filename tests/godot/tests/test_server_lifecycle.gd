@@ -1919,3 +1919,35 @@ func test_gave_up_next_step_names_what_the_user_can_do() -> void:
 	## The budget never opens a block that is final on arrival.
 	for reason in ["incompatible", "process_authority_mismatch", "launch_gone", "ws_occupied"]:
 		assert_eq(Lifecycle._is_reprobe_reason(reason), false, reason)
+
+
+func _blocked_by(reason: String) -> McpServerLifecycleManager:
+	var manager := _manager({"server_command": []})
+	manager.start_server()
+	var episode := manager.episode_snapshot()
+	manager.complete_effect(episode.id, Lifecycle.PROBE, {
+		"outcome": "blocked", "reason": reason, "message": "blocked by the test",
+	})
+	assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED)
+	assert_eq(manager.episode_snapshot().reason, reason)
+	return manager
+
+
+func test_found_command_restarts_a_start_blocked_for_want_of_one() -> void:
+	## #1472: uv was installed while the editor was open.
+	var manager := _blocked_by("no_command")
+	var command: Array[String] = ["/home/me/.local/bin/uvx", "godot-ai"]
+	assert_false(manager.start_with_found_command([] as Array[String]))
+	assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED)
+	assert_true(manager.start_with_found_command(command))
+	assert_eq(manager.episode_snapshot().state, Lifecycle.STARTING)
+	assert_eq(manager._plan.get("server_command"), command)
+	assert_false(manager.start_with_found_command(command), "a start under way is left alone")
+
+
+func test_found_command_cannot_restart_any_other_block() -> void:
+	for reason in ["occupied", "incompatible", "launch_gone", "proof_timeout"]:
+		var manager := _blocked_by(reason)
+		assert_false(manager.start_with_found_command(["uvx"] as Array[String]), reason)
+		assert_eq(manager.episode_snapshot().state, Lifecycle.BLOCKED, reason)
+		assert_eq(manager._plan.get("server_command"), [], reason)

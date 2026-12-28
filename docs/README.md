@@ -41,6 +41,9 @@ For a new install, use **Godot 4.7 or later in the 4.x series** and an MCP clien
    irm https://astral.sh/uv/install.ps1 | iex
    ```
 
+   You can also do this last: without uv, the dock shows this command with a
+   **Copy** button and starts the server once uv is installed.
+
 2. Install **Godot AI** from Godot's **Asset Store** tab. For a manual install,
    extract [`godot-ai-v4-plugin.zip`](https://github.com/hi-godot/godot-ai/releases/latest)
    into the project root, next to `project.godot`. Check that

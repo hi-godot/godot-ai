@@ -39,6 +39,22 @@ static func find(exe_names: Array[String], trace: Callable = Callable()) -> Stri
 	return ""
 
 
+## The first of these names in a well-known install location or on PATH. File
+## checks only: no subprocess and no cache, so it is cheap enough for a
+## focus-in handler. Main thread only, because PATH is not pre-warmed (#691).
+static func find_file(exe_names: Array[String]) -> String:
+	var dirs := _well_known_dirs()
+	var separator := ";" if OS.get_name() == "Windows" else ":"
+	for dir in McpPathTemplate.env_lookup("PATH").split(separator, false):
+		if dir.is_absolute_path():
+			dirs.append(dir)
+	for dir in dirs:
+		for exe_name in exe_names:
+			if FileAccess.file_exists(dir.path_join(exe_name)):
+				return dir.path_join(exe_name)
+	return ""
+
+
 ## Drop cache for one exe (call after the user installs / reinstalls).
 static func invalidate(exe_name: String = "") -> void:
 	_mutex.lock()

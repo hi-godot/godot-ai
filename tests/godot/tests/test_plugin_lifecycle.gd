@@ -82,6 +82,7 @@ class FakeLifecycleActions:
 	var restart_calls := 0
 	var recover_calls := 0
 	var stop_calls := 0
+	var found_commands: Array = []
 	var replacement_expected: Array = []
 	var replacement_only_if_unshared: Array[bool] = []
 
@@ -96,6 +97,10 @@ class FakeLifecycleActions:
 		recover_calls += 1
 		replacement_only_if_unshared.append(only_if_unshared)
 		replacement_expected.append(expected.duplicate())
+		return true
+
+	func start_with_found_command(server_command: Array[String]) -> bool:
+		found_commands.append(server_command)
 		return true
 
 	func has_managed_server() -> bool:
@@ -318,6 +323,7 @@ func test_pending_m6_denies_every_start_authority_but_keeps_stop_available() -> 
 	plugin._on_dock_dev_server_action_requested(Dock.DevServerAction.START_OR_RESTART)
 	plugin._on_dock_lifecycle_action_requested(Dock.LifecycleAction.RESTART_SERVER)
 	plugin._on_dock_lifecycle_action_requested(Dock.LifecycleAction.RECOVER_INCOMPATIBLE)
+	plugin._on_dock_lifecycle_action_requested(Dock.LifecycleAction.START_WITH_FOUND_COMMAND)
 	assert_false(plugin.restart_or_start_managed_server())
 	assert_false(plugin.force_restart_server())
 	assert_false(plugin.recover_incompatible_server())
@@ -326,6 +332,7 @@ func test_pending_m6_denies_every_start_authority_but_keeps_stop_available() -> 
 	assert_eq(lifecycle.start_calls, 0)
 	assert_eq(lifecycle.restart_calls, 0)
 	assert_eq(lifecycle.recover_calls, 0)
+	assert_eq(lifecycle.found_commands, [])
 
 	plugin._on_dock_dev_server_action_requested(Dock.DevServerAction.STOP)
 	assert_eq(lifecycle.stop_calls, 1,

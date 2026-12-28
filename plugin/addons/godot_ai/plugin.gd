@@ -1082,6 +1082,8 @@ func _on_dock_lifecycle_action_requested(action: int) -> void:
 			accepted = bool(await recover_incompatible_server(true, "", confirmed))
 		Dock.LifecycleAction.RESTART_SERVER:
 			accepted = force_restart_server()
+		Dock.LifecycleAction.START_WITH_FOUND_COMMAND:
+			accepted = _lifecycle.start_with_found_command(ClientConfigurator.get_server_command())
 	if _dock != null:
 		_dock.present_lifecycle_action_result(accepted)
 	_publish_dock_status_snapshots()
@@ -1153,6 +1155,8 @@ func _on_dock_settings_apply_requested(changes: Dictionary, reload: bool) -> voi
 		var policy := _endpoint_policy.duplicate(true)
 		policy["telemetry_enabled"] = McpSettings.telemetry_enabled()
 		_set_endpoint_policy(policy)
+		if _lifecycle != null:
+			_lifecycle.set_telemetry_enabled(McpSettings.telemetry_enabled())
 	if reload:
 		_on_dock_plugin_reload_requested("endpoint_settings")
 
