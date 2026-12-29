@@ -5,6 +5,14 @@ this file at the release's exact source commit, and its "What's Changed"
 section lists every merged pull request; this file keeps the part worth
 reading. Release engineering: [docs/releasing.md](releasing.md).
 
+## Unreleased
+
+### Fixed
+
+- On Godot 4.8, adding or removing an autoload through Godot AI can be undone
+  again. Godot 4.8 stopped recording these changes itself, so Undo skipped them
+  and a failed batch left them in place.
+
 ## 4.6.8 (2026-12-28)
 
 ### Added

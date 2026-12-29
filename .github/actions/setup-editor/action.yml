@@ -1,5 +1,9 @@
 name: Set up editor tests
-description: Link the plugin and install the supported Godot floor and test dependencies.
+description: Link the plugin and install Godot (the supported floor by default) and test dependencies.
+inputs:
+  godot-version:
+    description: Godot version to install.
+    default: "4.7.0"
 runs:
   using: composite
   steps:
@@ -7,7 +11,7 @@ runs:
       run: bash script/verify-worktree
     - uses: chickensoft-games/setup-godot@669df51f7f4c210f0b1d58fde5dd0a1b0f031c63 # v2.5.0
       with:
-        version: "4.7.0"
+        version: ${{ inputs.godot-version }}
         use-dotnet: false
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:

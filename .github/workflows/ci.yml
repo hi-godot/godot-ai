@@ -270,6 +270,14 @@ jobs:
             label: macOS
           - os: windows-latest
             label: Windows
+          # The rows above run the supported floor (4.7.0); these run the
+          # engine most people use. macOS on 4.8 is covered nightly.
+          - os: ubuntu-latest
+            label: Linux / Godot 4.8
+            godot: "4.8.0"
+          - os: windows-latest
+            label: Windows / Godot 4.8
+            godot: "4.8.0"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -277,6 +285,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-editor
+        with:
+          godot-version: ${{ matrix.godot || '4.7.0' }}
 
       - name: Client mutation queue regression
         shell: bash

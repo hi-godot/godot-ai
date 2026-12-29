@@ -44,12 +44,14 @@ def _path_without_launchers() -> str:
     )
 
 
-def _trust_extra_certificates(env: dict[str, str]) -> None:
+def _trust_extra_certificates(env: dict[str, str], godot: str) -> None:
     """A sandbox's own CA: Godot reads it from the editor settings, not SSL_CERT_FILE."""
     certificates = os.environ.get("SSL_CERT_FILE", "")
     if not certificates or "XDG_CONFIG_HOME" not in env:
         return
-    settings = Path(env["XDG_CONFIG_HOME"]) / "godot" / "editor_settings-4.7.tres"
+    version = subprocess.run([godot, "--version"], capture_output=True, text=True, timeout=30)
+    minor = ".".join(version.stdout.strip().split(".")[:2])
+    settings = Path(env["XDG_CONFIG_HOME"]) / "godot" / f"editor_settings-{minor}.tres"
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text(
         '[gd_resource type="EditorSettings" format=3]\n\n[resource]\n'
@@ -132,7 +134,7 @@ def test_set_up_for_me_downloads_uv_and_starts_the_server(tmp_path: Path) -> Non
     godot = fixture.godot_bin_or_skip()
     http, ws = allocate_free_ports(2)
     project, env = _project_without_uv(tmp_path, http, ws)
-    _trust_extra_certificates(env)
+    _trust_extra_certificates(env, godot)
     version = fixture.read_plugin_version(fixture.PLUGIN_ROOT / "plugin.cfg")
     env |= {"UV_SETUP_BY": "click", "UV_SETUP_SECONDS": "280"}
     (project / "installed").touch()
