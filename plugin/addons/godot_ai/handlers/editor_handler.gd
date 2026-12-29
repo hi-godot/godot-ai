@@ -1048,12 +1048,21 @@ static func _editor_previews_2d_canvas_scale() -> Variant:
 		return null
 	# The renderer has a setter, but no getter for this editor-wide toggle.
 	# Read the menu item by shortcut identity, independent of translated text.
-	for button: MenuButton in EditorInterface.get_editor_main_screen().find_children("*", "MenuButton", true, false):
+	# Godot 4.8 main screens are docks; the deprecated main screen is not
+	# their actual UI root. Base control contains the native 2D menu in both
+	# 4.7 and 4.8. Refuse an ambiguous match instead of guessing its state.
+	var base := EditorInterface.get_base_control()
+	if base == null:
+		return null
+	var matched_state: Variant = null
+	for button: MenuButton in base.find_children("*", "MenuButton", true, false):
 		var menu := button.get_popup()
 		for index in menu.item_count:
 			if menu.get_item_shortcut(index) == shortcut:
-				return menu.is_item_checked(index)
-	return null
+				if matched_state != null:
+					return null
+				matched_state = menu.is_item_checked(index)
+	return matched_state
 
 
 ## The renderer applies stretch * global_canvas_transform * canvas * item.

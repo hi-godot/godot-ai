@@ -1,0 +1,21 @@
+[gd_scene format=3]
+
+[node name="Fixture" type="Node2D"]
+
+[node name="Layer" type="CanvasLayer" parent="."]
+follow_viewport_enabled = true
+follow_viewport_scale = 1.7
+
+[node name="Target" type="ColorRect" parent="Layer"]
+offset_left = 127.0
+offset_top = 82.0
+offset_right = 367.0
+offset_bottom = 222.0
+color = Color(0.94, 0.11, 0.71, 1)
+
+[node name="Marker" type="ColorRect" parent="Layer/Target"]
+offset_left = 30.0
+offset_top = 22.0
+offset_right = 83.0
+offset_bottom = 44.0
+color = Color(0.2, 0.9, 0.13, 1)
