@@ -142,8 +142,11 @@ def test_nightly_diagnostics_are_credential_free_and_not_a_release_gate() -> Non
     assert workflow["permissions"] == {"contents": "read"}
     assert workflow["env"]["GODOT_AI_DISABLE_TELEMETRY"] == "true"
     assert set(workflow["jobs"]) == {"updater-scenarios", "storm-baseline"}
-    matrix = workflow["jobs"]["updater-scenarios"]["strategy"]["matrix"]["include"]
-    assert {row["os"] for row in matrix} == {"ubuntu-latest", "macos-latest", "windows-latest"}
+    matrix = workflow["jobs"]["updater-scenarios"]["strategy"]["matrix"]
+    assert set(matrix["os"]) == {"ubuntu-latest", "macos-latest", "windows-latest"}
+    assert matrix["godot"] == ["4.7.2", "4.8.0"]
+    # Every OS has a label row; one that matched no OS would add a stray job.
+    assert [row["os"] for row in matrix["include"]] == matrix["os"]
     # Diagnostics only: no signing/publishing environment, secret, or
     # release tooling, and nothing that release promotion reads.
     for forbidden in ("secrets.", "environment:", "release_promotion", "release_support sign"):

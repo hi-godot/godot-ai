@@ -79,6 +79,7 @@ func add_autoload(params: Dictionary) -> Dictionary:
 		# Save first so a disk failure cannot leave a registered global or an undo action.
 		# Restore the old setting before the native API records its undo state.
 		ProjectSettings.clear(key)
+		var undo_version := _undo_version()
 		_editor_plugin.add_autoload_singleton(name, path)
 		if not ProjectSettings.has_setting(key):
 			var rollback_err := ProjectSettings.save()
@@ -87,6 +88,7 @@ func add_autoload(params: Dictionary) -> Dictionary:
 					"Godot refused autoload '%s', and reverting project settings failed: %s (error %d)" % [name, error_string(rollback_err), rollback_err])
 			return ErrorCodes.make(ErrorCodes.INVALID_PARAMS, "Godot refused autoload '%s' at %s" % [name, path])
 		ProjectSettings.set_setting(key, value)
+		_ensure_undo_action(undo_version, "MCP: Add autoload", name, value, ProjectSettings.get_order(key), true)
 
 	return {
 		"data": {
@@ -119,7 +121,9 @@ func remove_autoload(params: Dictionary) -> Dictionary:
 			"Failed to save project settings while removing autoload '%s': %s (error %d)" % [name, error_string(err), err])
 	ProjectSettings.set_setting(key, old_value)
 	ProjectSettings.set_order(key, old_order)
+	var undo_version := _undo_version()
 	_editor_plugin.remove_autoload_singleton(name)
+	_ensure_undo_action(undo_version, "MCP: Remove autoload", name, old_value, old_order, false)
 
 	return {
 		"data": {
@@ -128,3 +132,44 @@ func remove_autoload(params: Dictionary) -> Dictionary:
 			"undoable": true,
 		}
 	}
+
+
+func _undo_version() -> int:
+	return _editor_plugin.get_undo_redo().get_history_undo_redo(EditorUndoRedoManager.GLOBAL_HISTORY).get_version()
+
+
+## Until 4.8 Godot's own autoload API recorded an undo step. From 4.8 it only
+## applies the change, so record the step here when the history did not move.
+func _ensure_undo_action(
+	version_before: int, label: String, name: String, value: String, order: int, added: bool
+) -> void:
+	if _undo_version() != version_before:
+		return
+	var undo_redo := _editor_plugin.get_undo_redo()
+	undo_redo.create_action(label)
+	if added:
+		undo_redo.add_do_method(self, "_restore_autoload", name, value, order)
+		undo_redo.add_undo_method(self, "_drop_autoload", name)
+	else:
+		undo_redo.add_do_method(self, "_drop_autoload", name)
+		undo_redo.add_undo_method(self, "_restore_autoload", name, value, order)
+	undo_redo.commit_action(false)
+
+
+func _drop_autoload(name: String) -> void:
+	if is_instance_valid(_editor_plugin):
+		_editor_plugin.remove_autoload_singleton(name)
+	ProjectSettings.save()
+
+
+func _restore_autoload(name: String, value: String, order: int) -> void:
+	## The native call registers the named global; it only takes a res:// path.
+	var path := ResourceUID.ensure_path(value.trim_prefix("*"))
+	if value.begins_with("*") and is_instance_valid(_editor_plugin) and FileAccess.file_exists(path):
+		_editor_plugin.add_autoload_singleton(name, path)
+	var key := "autoload/%s" % name
+	ProjectSettings.set_setting(key, value)
+	ProjectSettings.set_order(key, order)
+	ProjectSettings.set_initial_value(key, "")
+	ProjectSettings.set_as_basic(key, true)
+	ProjectSettings.save()
