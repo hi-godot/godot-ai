@@ -39,6 +39,7 @@ const LogBuffer := preload("res://addons/godot_ai/utils/log_buffer.gd")
 const GameLogBuffer := preload("res://addons/godot_ai/utils/game_log_buffer.gd")
 const EditorLogBuffer := preload("res://addons/godot_ai/utils/editor_log_buffer.gd")
 const SurfacedErrorTracker := preload("res://addons/godot_ai/utils/surfaced_error_tracker.gd")
+const SceneDiskState := preload("res://addons/godot_ai/utils/scene_disk_state.gd")
 const Dock := preload("res://addons/godot_ai/mcp_dock.gd")
 const DebuggerPlugin := preload("res://addons/godot_ai/debugger/mcp_debugger_plugin.gd")
 const VisionRoutingScript := preload("res://addons/godot_ai/vision_routing.gd")
@@ -107,6 +108,7 @@ var _log_buffer
 var _game_log_buffer
 var _editor_log_buffer
 var _surfaced_error_tracker
+var _scene_disk_state
 var _editor_logger: Logger
 var _dock
 var _debugger_plugin
@@ -381,8 +383,13 @@ func _continue_enter_tree_after_update_barrier() -> void:
 	## all plugin-lifetime objects) and released by _dispatcher.clear() in
 	## _exit_tree.
 	var undo := get_undo_redo()
+	_scene_disk_state = SceneDiskState.new()
+	scene_changed.connect(_scene_disk_state.on_scene_changed)
+	scene_saved.connect(_scene_disk_state.on_scene_saved)
+	scene_closed.connect(_scene_disk_state.on_scene_closed)
+	_scene_disk_state.track_open_scenes()
 	_dispatcher.register_lazy_handler("editor", HANDLERS_DIR + "editor_handler.gd", [_log_buffer, _connection, _debugger_plugin, _game_log_buffer, _editor_log_buffer, null, _surfaced_error_tracker, _vision_routing])
-	_dispatcher.register_lazy_handler("scene", HANDLERS_DIR + "scene_handler.gd", [_connection, undo])
+	_dispatcher.register_lazy_handler("scene", HANDLERS_DIR + "scene_handler.gd", [_connection, undo, _scene_disk_state])
 	_dispatcher.register_lazy_handler("node", HANDLERS_DIR + "node_handler.gd", [undo])
 	_dispatcher.register_lazy_handler("project", HANDLERS_DIR + "project_handler.gd", [_connection, _debugger_plugin, _editor_log_buffer])
 	_dispatcher.register_lazy_handler(
@@ -1600,6 +1607,12 @@ func _exit_tree() -> void:
 	## next access to `_buffer` (if any in flight) lands on a still-live
 	## ref-counted buffer, not a freed one.
 	_detach_editor_logger()
+
+	if _scene_disk_state != null:
+		scene_changed.disconnect(_scene_disk_state.on_scene_changed)
+		scene_saved.disconnect(_scene_disk_state.on_scene_saved)
+		scene_closed.disconnect(_scene_disk_state.on_scene_closed)
+		_scene_disk_state = null
 
 	_dispatcher = null
 	_log_buffer = null

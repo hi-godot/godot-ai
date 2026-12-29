@@ -130,6 +130,14 @@ def register_scene_tools(mcp: FastMCP, *, include_non_core: bool = True) -> None
         Node and property mutation tools change the editor's in-memory scene;
         call this explicitly to persist those mutations to the existing path.
 
+        If the file was changed outside the editor since the editor last loaded
+        or saved it, the save still goes through and overwrites that version;
+        the reply then carries ``disk_changed_since_load: true`` and a
+        ``message``. After editing a scene file directly, make it the active
+        scene, then call ``scene_open`` with ``force_reload=True`` before
+        changing it here. ``force_reload`` does not re-read a scene that is open
+        in a background tab; check ``reloaded_from_disk`` in the reply.
+
         Args:
             session_id: Optional Godot session to target. Empty = active session.
         """

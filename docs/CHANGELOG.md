@@ -7,6 +7,14 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
 
 ## Unreleased
 
+### Added
+
+- `scene_save` now says when it overwrote a scene file that was changed
+  outside the editor since the editor last loaded or saved it. The save
+  still succeeds; the reply adds `disk_changed_since_load` and a message.
+  To pick up outside edits first, make the scene active, then use
+  `scene_open` with `force_reload=true`.
+
 ### Fixed
 
 - On Godot 4.8, adding or removing an autoload through Godot AI can be undone
