@@ -45,6 +45,10 @@ func _init() -> void:
 	##   Scope: Local config (private to you in this project)
 	## and exits 1 with "No MCP server named …" when the entry is absent.
 	cli_scope_status_template = PackedStringArray(["mcp", "get", "{name}"])
+	## .mcp.json is shared through version control, and Claude Code expands
+	## `${VAR}` in its `command` and `args`. `mcp add` stores the reference
+	## unexpanded and `mcp get` prints it back the same way (claude 2.1.358).
+	cli_project_scope_expands_env = true
 	## #463: JSON fallback for when the `claude` binary isn't on PATH — e.g.
 	## Claude Code installed only as a VS Code / Cursor extension. The CLI is
 	## still preferred for Configure whenever it resolves; this is what gets

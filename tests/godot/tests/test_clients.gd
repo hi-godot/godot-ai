@@ -4780,6 +4780,80 @@ func test_scope_probe_dispatch_uses_its_own_template_and_the_selected_scope() ->
 	_remove_if_exists(argv_log)
 
 
+func test_home_prefix_is_replaced_only_for_the_home_folder() -> void:
+	var win := func(path: String) -> String:
+		return McpPathTemplate._replace_home_prefix(path, "C:\\Users\\Ann Lee", "USERPROFILE", true)
+	assert_eq(win.call("C:/Users/Ann Lee/.local/bin/uvx.exe"), "${USERPROFILE}/.local/bin/uvx.exe")
+	assert_eq(win.call("c:\\users\\ann lee\\uvx.exe"), "${USERPROFILE}\\uvx.exe",
+		"Windows paths match in any case and with either slash")
+	assert_eq(win.call("C:/Users/Ann Leeds/uvx.exe"), "C:/Users/Ann Leeds/uvx.exe",
+		"another account that shares the prefix is not this home folder")
+	assert_eq(win.call("--isolated"), "--isolated")
+	assert_eq(McpPathTemplate._replace_home_prefix("/home/ann/bin/uvx", "/home/ann/", "HOME", false),
+		"${HOME}/bin/uvx")
+	assert_eq(McpPathTemplate._replace_home_prefix("/Home/ann/uvx", "/home/ann", "HOME", false),
+		"/Home/ann/uvx", "case matters outside Windows")
+	for unusable in ["", "/"]:
+		assert_eq(McpPathTemplate._replace_home_prefix("/usr/bin/uvx", unusable, "HOME", false),
+			"/usr/bin/uvx")
+
+
+func test_project_scope_entry_names_the_home_folder_by_variable() -> void:
+	## .mcp.json is committed, so a full path there publishes the account name
+	## and breaks the entry for everyone else who opens the project.
+	var es := EditorInterface.get_editor_settings()
+	var var_name := "USERPROFILE" if OS.get_name() == "Windows" else "HOME"
+	var home := OS.get_environment(var_name).replace("\\", "/")
+	if es == null or home.is_empty():
+		skip("EditorSettings or the home variable is unavailable in test environment")
+		return
+	var client := McpClientRegistry.get_by_id("claude_code")
+	var launch := {
+		"ok": true, "command": home + "/bin/launcher", "args": [home + "/.local/bin/uvx", "--isolated"],
+	}
+	var reference := "${%s}" % var_name
+
+	es.set_setting(McpSettings.SETTING_CLIENT_SCOPE, "project")
+	var registered := McpCliStrategy.register_args(client, "godot-ai", "", launch)
+	var manual := McpManualCommand.build(client, "godot-ai", "", "", launch)
+	var unsupported := McpCliStrategy.registered_launch(
+		_make_scope_cli_client(_scratch_dir.path_join("no_env.json")), launch
+	)
+	var argv_log := _scratch_dir.path_join("home_reference_argv.log")
+	var probe := func(scope: String, root: String, flag: String) -> Dictionary:
+		var cli := _write_fake_probe_cli(
+			"godot-ai:\n  Scope: %s config\n  Type: stdio\n" % scope
+			+ "  Command: %s/bin/launcher\n  Args: %s/.local/bin/uvx %s\n" % [root, root, flag],
+			argv_log
+		)
+		return McpClientConfigurator._dispatch_check_status_with_cli_path_details(
+			client, "", cli, {}, launch
+		)
+	var shared_probe: Dictionary = probe.call("Project", reference, "--isolated")
+	var full_probe: Dictionary = probe.call("Project", home, "--isolated")
+	var drifted_probe: Dictionary = probe.call("Project", reference, "--changed")
+	var wrong_scope_probe: Dictionary = probe.call("Local", reference, "--isolated")
+	_remove_if_exists(argv_log)
+	es.set_setting(McpSettings.SETTING_CLIENT_SCOPE, "user")
+	var private := McpCliStrategy.registered_launch(client, launch)
+	_restore_client_scope()
+
+	assert_eq(registered, [
+		"mcp", "add", "--scope", "project", "godot-ai", "--",
+		reference + "/bin/launcher", reference + "/.local/bin/uvx", "--isolated",
+	])
+	assert_contains(manual, reference + "/.local/bin/uvx")
+	assert_false(manual.contains(home), "the manual command must match what Configure runs")
+	assert_eq(unsupported, launch, "a client that does not expand variables keeps full paths")
+	assert_eq(private, launch, "a private entry keeps full paths")
+	assert_eq(shared_probe.get("status"), McpClient.Status.CONFIGURED)
+	assert_eq(full_probe.get("status"), McpClient.Status.CONFIGURED,
+		"an entry from an older version still launches")
+	assert_eq(drifted_probe.get("status"), McpClient.Status.CONFIGURED_MISMATCH)
+	assert_eq(wrong_scope_probe.get("status"), McpClient.Status.CONFIGURED_MISMATCH)
+	assert_contains(str(wrong_scope_probe.get("error_msg", "")), "local scope, not project")
+
+
 ## Real `claude mcp get godot-ai` output, captured from claude 2.1.241 in an
 ## isolated CLAUDE_CONFIG_DIR. Recorded verbatim so the parser is tested
 ## against what the CLI actually prints rather than an idealised shape.

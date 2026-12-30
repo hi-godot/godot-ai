@@ -402,6 +402,31 @@ static func flatpak_write_block(path: String) -> Dictionary:
 	return {"hidden": mount_point}
 
 
+## `path` with this user's home folder written as an environment reference
+## (`${USERPROFILE}` on Windows, `${HOME}` elsewhere), for a file other people
+## read. Anything outside the home folder, and every path when the variable is
+## unset, comes back unchanged. Only the variable the client will expand is
+## consulted, so the reference always leads back to the same path.
+static func with_home_reference(path: String) -> String:
+	var windows := _os_key() == "windows"
+	var var_name := "USERPROFILE" if windows else "HOME"
+	return _replace_home_prefix(path, env_lookup(var_name), var_name, windows)
+
+
+static func _replace_home_prefix(
+	path: String, home_dir: String, var_name: String, windows: bool
+) -> String:
+	var home := home_dir
+	var candidate := path
+	if windows:
+		home = home.replace("\\", "/").to_lower()
+		candidate = candidate.replace("\\", "/").to_lower()
+	home = home.rstrip("/")
+	if home.is_empty() or not (candidate == home or candidate.begins_with(home + "/")):
+		return path
+	return "${%s}%s" % [var_name, path.substr(home.length())]
+
+
 ## Home-derived default for a var the environment does not define. Returns ""
 ## when home itself is unresolvable so `expand` leaves the token alone: rooting
 ## these at an empty home yields a RELATIVE path, not an absent one —

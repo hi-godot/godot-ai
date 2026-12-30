@@ -199,6 +199,11 @@ variable is missing, preserve the unresolved token for the error message.
 Check candidate paths, overrides and merge tiers. A missing token must never
 turn a relative path into a root-level write.
 
+An entry in a file made to be committed is the exception. If the client expands
+environment references there, set `cli_project_scope_expands_env` on its
+descriptor. Configure then names the home folder by variable and leaves the
+account name out of the file.
+
 Use `client_manage` with `op="configure"`, `op="remove"` or `op="status"`.
 
 ### Global mutation lock and recovery
