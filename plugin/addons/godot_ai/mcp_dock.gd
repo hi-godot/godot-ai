@@ -50,8 +50,11 @@ const RELEASES_PAGE := "https://github.com/hi-godot/godot-ai/releases/latest"
 ## dock never runs uv's own install script. Set Up for Me is another path: see
 ## utils/uv_installer.gd.
 const UV_INSTALL_DOCS_URL := "https://docs.astral.sh/uv/getting-started/installation/"
+const UV_UPGRADE_DOCS_URL := UV_INSTALL_DOCS_URL + "#upgrading-uv"
 ## uv's own install commands, for the user to run. The dock only copies them.
 const UV_INSTALL_COMMAND := "curl -LsSf https://astral.sh/uv/install.sh | sh"
+## Only the standalone installer's uv can update itself. Any other uv refuses and
+## belongs to the package manager that installed it.
 const UV_UPDATE_COMMAND := "uv self update"
 const UV_INSTALL_COMMAND_WINDOWS := (
 	"powershell -ExecutionPolicy ByPass -c \"irm https://astral.sh/uv/install.ps1 | iex\""
@@ -2126,7 +2129,7 @@ func _add_uv_setup_rows(outdated := "") -> void:
 	var run_this := "run this in a terminal, then come back here:"
 	if not outdated.is_empty():
 		status = "%s — needs %s+" % [_compact_uv_version_text(outdated), UvResolution.MIN_UV_VERSION]
-		run_this = "update yours in a terminal, then come back here:"
+		run_this = "update yours in a terminal (standalone installs only):"
 	_setup_container.add_child(_make_status_row("uv", status, Palette.ROLE_ERROR, outdated))
 	var build := UvInstaller.build_for()
 	if build.is_empty():
@@ -2161,10 +2164,19 @@ func _add_uv_setup_rows(outdated := "") -> void:
 	copy_btn.pressed.connect(_on_copy_uv_command.bind(copy_btn, command.text))
 	command_row.add_child(copy_btn)
 	_setup_container.add_child(command_row)
+	if not outdated.is_empty():
+		_add_setup_text(
+			"Installed uv with Homebrew, pip, or another package manager? Update it there, then come back here.",
+			Palette.ROLE_MUTED,
+		)
 
 	var install_btn := Button.new()
 	install_btn.text = "How to Install uv" if outdated.is_empty() else "How to Update uv"
-	install_btn.tooltip_text = _wrap_tooltip("Opens the official uv installation docs, which list other ways to install and update it.")
+	install_btn.tooltip_text = _wrap_tooltip(
+		"Opens the official uv docs, which list other ways to install it."
+		if outdated.is_empty()
+		else "Opens the official uv docs on upgrading, for every way to install it."
+	)
 	install_btn.pressed.connect(_on_install_uv)
 	_setup_container.add_child(install_btn)
 
@@ -2432,7 +2444,7 @@ static func _transport_status_text(snapshot: Dictionary) -> String:
 ## install — and the choice of install method — with the user. Mirrors the
 ## dock's existing "Run this manually" fallback for client CLIs.
 func _on_install_uv() -> void:
-	OS.shell_open(UV_INSTALL_DOCS_URL)
+	OS.shell_open(UV_UPGRADE_DOCS_URL if _uv_outdated(_lifecycle_snapshot) else UV_INSTALL_DOCS_URL)
 	## Drop the cached uvx path AND the cached `uvx --version` so that once
 	## the user has installed uv (in a terminal, from the docs we just
 	## opened), the dock finds the new binary instead of replaying the

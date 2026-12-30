@@ -2313,6 +2313,9 @@ static func invalidate_cli_cache() -> void:
 ## launch worker, and client workers, so a uvx is asked once per session.
 static var _uvx_versions: Dictionary = {}
 static var _uvx_versions_mutex := Mutex.new()
+## Raised by every invalidation, so a slow answer about the uv from before it is
+## not remembered.
+static var _uvx_versions_generation := 0
 
 
 ## What this uvx reports for `--version`, or "" when it did not answer. A
@@ -2321,6 +2324,7 @@ static var _uvx_versions_mutex := Mutex.new()
 static func uvx_version_at(uvx: String) -> String:
 	_uvx_versions_mutex.lock()
 	var known := str(_uvx_versions.get(uvx, ""))
+	var generation := _uvx_versions_generation
 	_uvx_versions_mutex.unlock()
 	if not known.is_empty():
 		return known
@@ -2329,7 +2333,8 @@ static func uvx_version_at(uvx: String) -> String:
 		return ""
 	var version := str(result.get("stdout", "")).get_slice("\n", 0).strip_edges()
 	_uvx_versions_mutex.lock()
-	_uvx_versions[uvx] = version
+	if generation == _uvx_versions_generation:
+		_uvx_versions[uvx] = version
 	_uvx_versions_mutex.unlock()
 	return version
 
@@ -2367,6 +2372,7 @@ static func invalidate_uv_version_cache() -> void:
 	_uv_version_cache = ""
 	_uvx_versions_mutex.lock()
 	_uvx_versions.clear()
+	_uvx_versions_generation += 1
 	_uvx_versions_mutex.unlock()
 
 

@@ -278,6 +278,9 @@ func test_outdated_uv_rows_offer_both_the_private_copy_and_an_update() -> void:
 	assert_true(buttons.has("How to Update uv"))
 	var commands := dock._setup_container.find_children("*", "LineEdit", true, false)
 	assert_eq((commands[0] as LineEdit).text, "uv self update")
+	var text := "\n".join(labels)
+	assert_contains(text, "standalone installs only", "any other uv refuses to update itself")
+	assert_contains(text, "package manager? Update it there")
 	dock._setup_container.free()
 	dock.free()
 
