@@ -43,8 +43,8 @@ static func build(
 ## the user can paste it into a terminal regardless of where their binary
 ## lives. (The auto-configure path resolves to an absolute uvx-style path;
 ## that's noise for a paste-into-terminal hint. The attach launcher path
-## inside a command-shape line stays absolute — status verification compares
-## the registered command against the resolved launcher verbatim.)
+## inside a command-shape line is the one Configure registers, because status
+## verification compares it verbatim — see `McpCliStrategy.registered_launch`.)
 static func _build_cli(
 	client: McpClient,
 	server_name: String,
@@ -68,7 +68,7 @@ static func _build_cli(
 		if not launch_error.is_empty():
 			cmd = "Attach launch command unavailable: %s" % launch_error
 		else:
-			var args := McpCliStrategy.format_args(client.cli_register_template, server_name, server_url, launch)
+			var args := McpCliStrategy.register_args(client, server_name, server_url, launch)
 			var parts: Array[String] = [short_name]
 			for arg in args:
 				parts.append(String(arg))

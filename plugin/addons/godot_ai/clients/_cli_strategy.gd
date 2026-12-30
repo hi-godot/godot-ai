@@ -77,7 +77,7 @@ static func _configure_claimed(
 
 	if client.cli_register_template.is_empty():
 		return {"status": "error", "message": "%s descriptor missing cli_register_template" % client.display_name}
-	var args := _format_args(client.cli_register_template, server_name, server_url, launch)
+	var args := register_args(client, server_name, server_url, launch)
 	var result := McpCliExec.run(cli, args, _CONFIGURE_TIMEOUT_MS)
 	var termination_failure := _unproven_mutation_failure(client, "Configure", result)
 	if not termination_failure.is_empty():
@@ -176,6 +176,43 @@ static func command_launch_error(client: McpClient, launch: Dictionary) -> Strin
 	if not bool(launch.get("ok", false)):
 		return str(launch.get("error", "No compatible attach launcher was found."))
 	return ""
+
+
+## The launch as Configure registers it at the selected scope. A `project` entry
+## lands in a file made to be committed, so for a client that expands
+## environment references the home folder is named by variable there: the full
+## path would publish the account name and work for nobody else. Every other
+## scope is private to this user and keeps the resolved paths.
+static func registered_launch(client: McpClient, launch: Dictionary) -> Dictionary:
+	if (
+		not client.cli_project_scope_expands_env
+		or not uses_scope_token(client)
+		or McpSettings.client_scope() != "project"
+	):
+		return launch
+	var shared := launch.duplicate()
+	shared["command"] = McpPathTemplate.with_home_reference(str(launch.get("command", "")))
+	var args: Array[String] = []
+	for launch_arg in _launch_args(launch):
+		args.append(McpPathTemplate.with_home_reference(launch_arg))
+	shared["args"] = args
+	return shared
+
+
+## The argv Configure registers with, and the one the dock shows to run by hand.
+static func register_args(
+	client: McpClient, server_name: String, server_url: String, launch: Dictionary
+) -> Array[String]:
+	return _format_args(
+		client.cli_register_template, server_name, server_url, registered_launch(client, launch)
+	)
+
+
+static func _launch_args(launch: Dictionary) -> Array[String]:
+	var args: Array[String] = []
+	for launch_arg in launch.get("args", []):
+		args.append(str(launch_arg))
+	return args
 
 
 static func _status_details(
@@ -307,17 +344,16 @@ static func check_scope_status_details(
 ) -> Dictionary:
 	if cli.is_empty() or client.cli_scope_status_template.is_empty():
 		return _status_details(McpClient.Status.NOT_CONFIGURED)
-	var expected_target := server_url
-	var expected_args: Array[String] = []
+	var launches: Array[Dictionary] = [{"command": server_url, "args": []}]
 	var expected_type := ""
 	if client.command_shape != McpClient.CommandShape.NONE:
 		## Same fail-closed contract as configure and the plain status probe.
 		var launch_error := command_launch_error(client, launch)
 		if not launch_error.is_empty():
 			return _status_details(McpClient.Status.ERROR, launch_error)
-		expected_target = str(launch.get("command", ""))
-		for launch_arg in launch.get("args", []):
-			expected_args.append(str(launch_arg))
+		## An entry with the resolved paths still launches, so it stays
+		## configured; the next Configure rewrites it in the shared form.
+		launches = [registered_launch(client, launch), launch]
 		expected_type = str(client.command_transport_value)
 	var args := _format_args(client.cli_scope_status_template, server_name, server_url)
 	var result := McpCliExec.run(cli, args, _STATUS_TIMEOUT_MS, false)
@@ -325,14 +361,22 @@ static func check_scope_status_details(
 		return _status_details(McpClient.Status.ERROR, "probe timed out")
 	if result.get("spawn_failed", false):
 		return _status_details(McpClient.Status.NOT_CONFIGURED)
-	return _scope_probe_verdict(
-		int(result.get("exit_code", -1)),
-		str(result.get("stdout", "")),
-		expected_scope,
-		expected_target,
-		expected_args,
-		expected_type,
-	)
+	var verdict := {}
+	for accepted in launches:
+		var candidate := _scope_probe_verdict(
+			int(result.get("exit_code", -1)),
+			str(result.get("stdout", "")),
+			expected_scope,
+			str(accepted.get("command", "")),
+			_launch_args(accepted),
+			expected_type,
+		)
+		if candidate.get("status") == McpClient.Status.CONFIGURED:
+			return candidate
+		## Only a launch that matched can say the scope is what is wrong.
+		if verdict.is_empty() or not str(candidate.get("error_msg", "")).is_empty():
+			verdict = candidate
+	return verdict
 
 
 ## The `Scope:` label the probe printed, normalised to a CLIENT_SCOPES value,

@@ -346,6 +346,12 @@ var cli_status_args: PackedStringArray = PackedStringArray()
 ## (`claude mcp get <name>` does) and exit non-zero when the server is absent.
 ## Only consulted when the selected scope isn't the one `path_template` reads.
 var cli_scope_status_template: PackedStringArray = PackedStringArray()
+## True when this client expands `${VAR}` in the command and args of the entry
+## its CLI writes at `project` scope. That file is made to be committed, so
+## Configure then names the user's home folder by variable instead of writing
+## the account name into it. Leave false unless the client documents it: any
+## other client would try to launch the literal text.
+var cli_project_scope_expands_env: bool = false
 
 # Codex / TOML clients -----------------------------------------------------
 ## Dotted TOML path under which our entry lives, e.g. ["mcp_servers", "godot-ai"].

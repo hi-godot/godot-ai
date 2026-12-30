@@ -18,6 +18,10 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
   not be captured". Your own uv is left alone, and the server starts by itself
   once uv is new enough
   ([#1477](https://github.com/hi-godot/godot-ai/issues/1477)).
+- At project scope, Configure for Claude Code writes your home folder in
+  `.mcp.json` as `${USERPROFILE}` (`${HOME}` on macOS and Linux). The full path
+  put your account name in a file made to be committed, and each update wrote
+  it back. An entry with the full path keeps working until the next Configure.
 
 ## 4.6.8 (2026-12-28)
 
