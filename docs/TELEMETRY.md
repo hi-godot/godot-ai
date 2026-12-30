@@ -79,7 +79,9 @@ Allowlist (mirrored in `plugin/addons/godot_ai/telemetry.gd` and
   sent.
   - `state` — `incompatible`, `crashed`, `no_command`, `port_excluded`,
     `foreign_port`, `unsupported_config` or `other`. `crashed` groups every
-    cause without its own state, so read it with `reason`.
+    cause without its own state, so read it with `reason`. `no_command` means
+    there is no usable uv: `reason` is `no_command` when it is missing and
+    `uv_outdated` when it is too old.
   - `reason` — the lifecycle's reason for the block, such as `endpoint_lost`,
     `launch_failed` or `incompatible`, from the list in
     `telemetry.gd::SERVER_START_BLOCKED_REASONS`; anything else is `other`.

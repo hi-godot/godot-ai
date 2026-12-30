@@ -1945,6 +1945,34 @@ func test_found_command_restarts_a_start_blocked_for_want_of_one() -> void:
 	assert_false(manager.start_with_found_command(command), "a start under way is left alone")
 
 
+func test_outdated_uv_blocks_the_start_before_anything_is_launched() -> void:
+	## #1477: it used to surface as a process that could not be identified.
+	var manager := _manager()
+	var uvx := "/nonexistent/uvx"
+	var command: Array = [uvx]
+	command.append_array(Lifecycle.UvResolution.args())
+	command.append_array(["--from", "godot-ai==4.6.8", "godot-ai"])
+	if not Lifecycle.UvResolution.is_production_command(command):
+		skip("a qualification index is configured")
+		return
+	McpClientConfigurator._uvx_versions[uvx] = "uv-tool-uvx 0.5.29 (ca73c4754 2025-02-05)"
+	var result := manager._effect_launch({"http_port": 8000, "ws_port": 9500, "server_command": command})
+	McpClientConfigurator._uvx_versions.erase(uvx)
+	assert_eq(result.reason, "uv_outdated")
+	assert_false(result.ok)
+	assert_false(result.has("pid"))
+	assert_contains(result.message, "0.5.29")
+	assert_contains(result.message, "0.9.25")
+
+
+func test_updating_an_outdated_uv_resumes_the_start() -> void:
+	var manager := _blocked_by("uv_outdated")
+	assert_eq(manager.get_status_dict().state, McpServerState.NO_COMMAND, "Setup holds the way out")
+	assert_true(manager.start_with_found_command(["/new/uvx", "godot-ai"] as Array[String]))
+	assert_eq(manager.episode_snapshot().state, Lifecycle.STARTING)
+	assert_eq(manager._plan.get("server_command"), ["/new/uvx", "godot-ai"])
+
+
 func test_found_command_cannot_restart_any_other_block() -> void:
 	for reason in ["occupied", "incompatible", "launch_gone", "proof_timeout"]:
 		var manager := _blocked_by(reason)

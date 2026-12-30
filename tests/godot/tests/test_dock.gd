@@ -1982,6 +1982,10 @@ func test_no_command_body_points_down_at_setup_without_markup() -> void:
 	var body := McpDockScript._crash_body_for_state(McpServerState.NO_COMMAND)
 	assert_contains(body, "Set it up below")
 	assert_false(body.contains("above"), "nothing this body refers to is above it")
+	assert_contains(
+		McpDockScript._crash_body_for_state(McpServerState.NO_COMMAND, {"episode_reason": "uv_outdated"}),
+		"too old", "an outdated uv is not a missing one (#1477)"
+	)
 	_dock._build_ui()
 	_dock._update_crash_panel({"state": McpServerState.NO_COMMAND})
 	var shown: String = _dock._crash_output.get_parsed_text()

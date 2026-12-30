@@ -12,6 +12,12 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
 - On Godot 4.8, adding or removing an autoload through Godot AI can be undone
   again. Godot 4.8 stopped recording these changes itself, so Undo skipped them
   and a failed batch left them in place.
+- If your uv is too old, the dock now says so at once, offers **Set Up for Me**,
+  and shows how to update your own copy. Versions before 0.7 went unnoticed, and
+  the start failed after 15 seconds with "The launched process identity could
+  not be captured". Your own uv is left alone, and the server starts by itself
+  once uv is new enough
+  ([#1477](https://github.com/hi-godot/godot-ai/issues/1477)).
 
 ## 4.6.8 (2026-12-28)
 

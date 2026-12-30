@@ -163,6 +163,27 @@ func test_the_newest_complete_private_uvx_is_used() -> void:
 	assert_true(McpClientConfigurator.uvx_file_present())
 
 
+func test_the_private_uvx_replaces_only_one_that_is_too_old() -> void:
+	## #1477: an outdated uv cannot start the server, so it must not win.
+	var name := McpClientConfigurator._uvx_cli_names()[0]
+	var own := _root.path_join(name)
+	var had := McpCliFinder._searched.has(name)
+	var cached := str(McpCliFinder._cache.get(name, ""))
+	McpCliFinder._searched[name] = true
+	McpCliFinder._cache[name] = own
+	McpClientConfigurator._uvx_versions[own] = "uv-tool-uvx 0.5.29 (ca73c4754 2025-02-05)"
+	assert_eq(McpClientConfigurator.find_uvx(), own, "there is nothing better yet")
+	_install_version("0.14.0")
+	assert_eq(McpClientConfigurator.find_uvx(), Installer.find_uvx())
+	McpClientConfigurator._uvx_versions[own] = "uvx 0.9.25"
+	assert_eq(McpClientConfigurator.find_uvx(), own, "the user's own uv wins again once updated")
+	McpClientConfigurator._uvx_versions.erase(own)
+	McpCliFinder.invalidate(name)
+	if had:
+		McpCliFinder._searched[name] = true
+		McpCliFinder._cache[name] = cached
+
+
 func test_cancel_stops_the_download_and_clears_the_staging_folder() -> void:
 	var installer := Installer.new()
 	var phases: Array[String] = []
@@ -216,11 +237,11 @@ func test_dock_shows_each_step_of_the_install() -> void:
 	dock._setup_container = VBoxContainer.new()
 	var requests: Array[bool] = []
 	dock.uv_install_requested.connect(func(install: bool) -> void: requests.append(install))
-	dock._add_uv_missing_rows()
+	dock._add_uv_setup_rows()
 	_button(dock, "Set Up for Me").pressed.emit()
 	_clear(dock)
 	dock._uv_install_state = {"phase": "downloading", "percent": 41}
-	dock._add_uv_missing_rows()
+	dock._add_uv_setup_rows()
 	assert_eq(dock._uv_progress_label.text, "Downloading uv… 41%")
 	dock.present_uv_install_state({"phase": "downloading", "percent": 42})
 	assert_eq(dock._uv_progress_label.text, "Downloading uv… 42%")
@@ -229,7 +250,7 @@ func test_dock_shows_each_step_of_the_install() -> void:
 	assert_eq(requests, [true, false] as Array[bool])
 	_clear(dock)
 	dock._uv_install_state = {"phase": "failed", "message": "why it failed"}
-	dock._add_uv_missing_rows()
+	dock._add_uv_setup_rows()
 	var shown := dock._setup_container.find_children("*", "Label", true, false).map(
 		func(label: Label) -> String: return label.text
 	)

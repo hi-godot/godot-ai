@@ -41,8 +41,8 @@ For a new install, use **Godot 4.7 or later in the 4.x series** and an MCP clien
    powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
    ```
 
-   Or skip this step: without uv, the dock offers **Set Up for Me**, which
-   downloads Godot AI's own copy and starts the server.
+   Or skip this step: without uv, or with one that is too old, the dock offers
+   **Set Up for Me**, which downloads Godot AI's own copy and starts the server.
 
 2. Install **Godot AI** from Godot's **Asset Store** tab. For a manual install,
    extract [`godot-ai-v4-plugin.zip`](https://github.com/hi-godot/godot-ai/releases/latest)
