@@ -52,6 +52,7 @@ const RELEASES_PAGE := "https://github.com/hi-godot/godot-ai/releases/latest"
 const UV_INSTALL_DOCS_URL := "https://docs.astral.sh/uv/getting-started/installation/"
 ## uv's own install commands, for the user to run. The dock only copies them.
 const UV_INSTALL_COMMAND := "curl -LsSf https://astral.sh/uv/install.sh | sh"
+const UV_UPDATE_COMMAND := "uv self update"
 const UV_INSTALL_COMMAND_WINDOWS := (
 	"powershell -ExecutionPolicy ByPass -c \"irm https://astral.sh/uv/install.ps1 | iex\""
 )
@@ -429,7 +430,7 @@ func _notification(what: int) -> void:
 		## Installed without either button, or not finished on the first visit
 		## back here: file checks only, and only while that blocks the server.
 		elif _blocked_without_launcher() and ClientConfigurator.uvx_file_present():
-			_reprobe_uv.call_deferred()
+			_reprobe_uv_if_changed.call_deferred()
 
 
 ## Godot can leave its shared progress dialog under one of our modal windows.
@@ -1057,7 +1058,7 @@ func _update_status() -> void:
 				status_text += "; watching…"
 			status_state = StatusDot.State.ERROR
 	elif state == ServerStateScript.NO_COMMAND:
-		status_text = "uv is not installed"
+		status_text = "uv is too old" if _uv_outdated(server_status) else "uv is not installed"
 		status_state = StatusDot.State.ERROR
 	elif _post_update_server_pending:
 		## Every terminal spawn failure matched above; what is left is the
@@ -1304,6 +1305,8 @@ static func _crash_diagnosis_for_state(state: int, server_status: Dictionary = {
 				) % pin
 			return "The server exited before the WebSocket handshake. Check Godot's output log (bottom panel) for Python's traceback."
 		ServerStateScript.NO_COMMAND:
+			if _uv_outdated(server_status):
+				return "Godot AI runs its server with uv, and the uv on this computer is too old. Fix that below, and the server starts by itself."
 			return "Godot AI runs its server with uv, a free tool. Set it up below, and the server starts by itself."
 		_:
 			return ""
@@ -2010,6 +2013,21 @@ func _reprobe_uv() -> void:
 	_start_if_launcher_found()
 
 
+## For focus-in while an outdated uv blocks the server: rebuilding the section
+## for nothing would swallow the click that brought the focus back.
+func _reprobe_uv_if_changed() -> void:
+	var before := ClientConfigurator.check_uv_version()
+	ClientConfigurator.invalidate_uv_detection()
+	if ClientConfigurator.check_uv_version() != before or before.is_empty():
+		_refresh_setup_status()
+		_apply_dev_mode_visibility()
+		_start_if_launcher_found()
+
+
+static func _uv_outdated(server_status: Dictionary) -> bool:
+	return str(server_status.get("episode_reason", "")) == "uv_outdated"
+
+
 func _blocked_without_launcher() -> bool:
 	return int(_lifecycle_snapshot.get("state", ServerStateScript.UNINITIALIZED)) == ServerStateScript.NO_COMMAND
 
@@ -2061,17 +2079,7 @@ func _refresh_setup_status() -> void:
 	# User mode — check for uv
 	var uv_version := ClientConfigurator.check_uv_version()
 	if UvResolution.uv_version_too_old(uv_version):
-		_setup_container.add_child(_make_status_row(
-			"uv",
-			"%s — needs %s+" % [_compact_uv_version_text(uv_version), UvResolution.MIN_UV_VERSION],
-			Palette.ROLE_ERROR,
-			"%s is too old for Godot AI's launch policy; the server cannot start until uv is updated (`uv self update`, or your package manager)." % uv_version,
-		))
-		var update_btn := Button.new()
-		update_btn.text = "How to Update uv"
-		update_btn.tooltip_text = "Opens the official uv installation docs, which cover upgrading."
-		update_btn.pressed.connect(_on_install_uv)
-		_setup_container.add_child(update_btn)
+		_add_uv_setup_rows(uv_version)
 	elif not uv_version.is_empty():
 		var compact_uv_version := _compact_uv_version_text(uv_version)
 		var uv_tooltip := uv_version if compact_uv_version != uv_version.strip_edges() else ""
@@ -2100,10 +2108,11 @@ func _refresh_setup_status() -> void:
 		_setup_container.add_child(server_row)
 		_refresh_server_version_label()
 	else:
-		_add_uv_missing_rows()
+		_add_uv_setup_rows()
 
 
-func _add_uv_missing_rows() -> void:
+## The ways to a working uv, when it is missing or `outdated` names an old one.
+func _add_uv_setup_rows(outdated := "") -> void:
 	var phase := str(_uv_install_state.get("phase", ""))
 	if phase in ["downloading", "checking"]:
 		_setup_container.add_child(_make_status_row("uv", "setting up", Palette.ROLE_WARNING))
@@ -2113,10 +2122,15 @@ func _add_uv_missing_rows() -> void:
 		cancel_btn.pressed.connect(func() -> void: uv_install_requested.emit(false))
 		_setup_container.add_child(cancel_btn)
 		return
-	_setup_container.add_child(_make_status_row("uv", "not found", Palette.ROLE_ERROR))
+	var status := "not found"
+	var run_this := "run this in a terminal, then come back here:"
+	if not outdated.is_empty():
+		status = "%s — needs %s+" % [_compact_uv_version_text(outdated), UvResolution.MIN_UV_VERSION]
+		run_this = "update yours in a terminal, then come back here:"
+	_setup_container.add_child(_make_status_row("uv", status, Palette.ROLE_ERROR, outdated))
 	var build := UvInstaller.build_for()
 	if build.is_empty():
-		_add_setup_text("Run this in a terminal, then come back here:", Palette.ROLE_MUTED)
+		_add_setup_text(run_this[0].to_upper() + run_this.substr(1), Palette.ROLE_MUTED)
 	else:
 		if phase == "failed":
 			_add_setup_text(str(_uv_install_state.get("message", "")), Palette.ROLE_ERROR)
@@ -2132,11 +2146,11 @@ func _add_uv_missing_rows() -> void:
 		_add_setup_text(
 			"Downloads Godot AI's own copy (%d MB)." % ceili(int(build.size) / 1000000.0), Palette.ROLE_MUTED
 		)
-		_add_setup_text("Or run this in a terminal, then come back here:", Palette.ROLE_MUTED)
+		_add_setup_text("Or " + run_this, Palette.ROLE_MUTED)
 
 	var command_row := HBoxContainer.new()
 	var command := LineEdit.new()
-	command.text = uv_install_command()
+	command.text = uv_install_command() if outdated.is_empty() else UV_UPDATE_COMMAND
 	command.tooltip_text = _wrap_tooltip(command.text)
 	command.editable = false
 	command.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2144,13 +2158,13 @@ func _add_uv_missing_rows() -> void:
 	var copy_btn := Button.new()
 	copy_btn.text = _COPY_TEXT
 	copy_btn.tooltip_text = "Copies the command to the clipboard."
-	copy_btn.pressed.connect(_on_copy_uv_command.bind(copy_btn))
+	copy_btn.pressed.connect(_on_copy_uv_command.bind(copy_btn, command.text))
 	command_row.add_child(copy_btn)
 	_setup_container.add_child(command_row)
 
 	var install_btn := Button.new()
-	install_btn.text = "How to Install uv"
-	install_btn.tooltip_text = "Opens the official uv installation docs, which list other ways to install it."
+	install_btn.text = "How to Install uv" if outdated.is_empty() else "How to Update uv"
+	install_btn.tooltip_text = _wrap_tooltip("Opens the official uv installation docs, which list other ways to install and update it.")
 	install_btn.pressed.connect(_on_install_uv)
 	_setup_container.add_child(install_btn)
 
@@ -2187,8 +2201,8 @@ static func uv_install_command(os_name: String = OS.get_name()) -> String:
 	return UV_INSTALL_COMMAND_WINDOWS if os_name == "Windows" else UV_INSTALL_COMMAND
 
 
-func _on_copy_uv_command(copy_btn: Button) -> void:
-	DisplayServer.clipboard_set(uv_install_command())
+func _on_copy_uv_command(copy_btn: Button, command: String) -> void:
+	DisplayServer.clipboard_set(command)
 	_uv_recheck_pending = true
 	_flash_button(copy_btn, _COPIED_TEXT, _COPY_TEXT, _COPIED_FLASH_MSEC)
 

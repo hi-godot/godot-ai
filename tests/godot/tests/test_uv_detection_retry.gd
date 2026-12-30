@@ -249,7 +249,7 @@ func test_focus_in_after_the_install_button_reprobes_although_the_cache_was_drop
 func test_missing_uv_rows_show_the_command_for_this_system() -> void:
 	var dock := McpDockScript.new()
 	dock._setup_container = VBoxContainer.new()
-	dock._add_uv_missing_rows()
+	dock._add_uv_setup_rows()
 	var commands := dock._setup_container.find_children("*", "LineEdit", true, false)
 	assert_eq(commands.size(), 1)
 	if commands.size() == 1:
@@ -260,6 +260,44 @@ func test_missing_uv_rows_show_the_command_for_this_system() -> void:
 	assert_contains(McpDockScript.uv_install_command("Windows"), "install.ps1")
 	assert_contains(McpDockScript.uv_install_command("macOS"), "install.sh")
 	assert_contains(McpDockScript.uv_install_command("Linux"), "install.sh")
+
+
+func test_outdated_uv_rows_offer_both_the_private_copy_and_an_update() -> void:
+	## #1477
+	var dock := McpDockScript.new()
+	dock._setup_container = VBoxContainer.new()
+	dock._add_uv_setup_rows("uv-tool-uvx 0.5.29 (ca73c4754 2025-02-05)")
+	var labels := dock._setup_container.find_children("*", "Label", true, false).map(
+		func(label: Label) -> String: return label.text
+	)
+	assert_true(labels.has("0.5.29 — needs 0.9.25+"), str(labels))
+	var buttons := dock._setup_container.find_children("*", "Button", true, false).map(
+		func(button: Button) -> String: return button.text
+	)
+	assert_eq(buttons.has("Set Up for Me"), not McpDockScript.UvInstaller.build_for().is_empty())
+	assert_true(buttons.has("How to Update uv"))
+	var commands := dock._setup_container.find_children("*", "LineEdit", true, false)
+	assert_eq((commands[0] as LineEdit).text, "uv self update")
+	dock._setup_container.free()
+	dock.free()
+
+
+func test_focus_in_rebuilds_setup_only_when_the_uv_changed() -> void:
+	## A rebuild would swallow the click that returned the focus.
+	var dock := _UiSpyDock.new()
+	dock._lifecycle_snapshot = {"state": McpServerState.NO_COMMAND}
+	_seed_negative_probe()
+	McpClientConfigurator._uv_version_cache = "uvx 0.9.24"
+	dock._reprobe_uv_if_changed()
+	assert_eq(dock.setup_refreshes, 1, "the uv found now is not the one shown")
+	McpClientConfigurator._uv_version_searched = false
+	McpClientConfigurator._uv_version_cache = ""
+	if McpClientConfigurator.check_uv_version().is_empty():
+		skip("no uv here to stay unchanged")
+	else:
+		dock._reprobe_uv_if_changed()
+		assert_eq(dock.setup_refreshes, 1, "the same uv changes nothing")
+	dock.free()
 
 
 func test_windows_package_manager_dirs_come_from_the_environment() -> void:

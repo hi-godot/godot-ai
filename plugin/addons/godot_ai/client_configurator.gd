@@ -2050,14 +2050,6 @@ static func get_server_command(trace: Callable = Callable()) -> Array[String]:
 			)
 		else:
 			print("MCP | using uvx (godot-ai==%s)" % pypi_version)
-		## Only consult an already-cached probe: this path must not add a
-		## subprocess. The dock probes uv on startup, so the cache is normally
-		## warm by the time a launch is attempted (#1242).
-		if _uv_version_searched and UvResolution.uv_version_too_old(_uv_version_cache):
-			push_warning(
-				"MCP | %s is older than %s and rejects Godot AI's launch options; update uv (`uv self update`) and restart the editor."
-				% [_uv_version_cache, UvResolution.MIN_UV_VERSION]
-			)
 		var cmd: Array[String] = [uvx]
 		cmd.append_array(UvResolution.args())
 		cmd.append_array(["--from", "godot-ai==%s" % pypi_version, "godot-ai"])
@@ -2098,8 +2090,14 @@ static func find_uvx(trace: Callable = Callable()) -> String:
 	var found := CliFinder.find(_uvx_cli_names(), trace)
 	if found.is_empty():
 		found = _first_uvx_in(_uvx_package_manager_dirs())
-	## The user's own uv wins; the private copy is for those who have none.
-	return found if not found.is_empty() else UvInstaller.find_uvx()
+	## The user's own uv wins; the private copy is for those who have none, or
+	## one too old to launch with. Only someone with both pays for that check.
+	var private_copy := UvInstaller.find_uvx()
+	if found.is_empty() or (
+		not private_copy.is_empty() and UvResolution.uv_version_too_old(uvx_version_at(found))
+	):
+		return private_copy
+	return found
 
 
 ## Whether uvx is in a place an installer puts it, from file checks alone. The
@@ -2311,6 +2309,31 @@ static func invalidate_cli_cache() -> void:
 	McpClientVersionGate.clear_cache()
 
 
+## uvx path -> the first line it prints for `--version`. Shared by the dock, the
+## launch worker, and client workers, so a uvx is asked once per session.
+static var _uvx_versions: Dictionary = {}
+static var _uvx_versions_mutex := Mutex.new()
+
+
+## What this uvx reports for `--version`, or "" when it did not answer. A
+## failure is not kept, because it may be passing (#739). Any thread; the lock
+## is never held while the process runs.
+static func uvx_version_at(uvx: String) -> String:
+	_uvx_versions_mutex.lock()
+	var known := str(_uvx_versions.get(uvx, ""))
+	_uvx_versions_mutex.unlock()
+	if not known.is_empty():
+		return known
+	var result := McpCliExec.run(uvx, ["--version"], _DISCOVERY_TIMEOUT_MS, false)
+	if int(result.get("exit_code", -1)) != 0:
+		return ""
+	var version := str(result.get("stdout", "")).get_slice("\n", 0).strip_edges()
+	_uvx_versions_mutex.lock()
+	_uvx_versions[uvx] = version
+	_uvx_versions_mutex.unlock()
+	return version
+
+
 static var _uv_version_cache: String = ""
 static var _uv_version_searched: bool = false
 
@@ -2334,12 +2357,7 @@ static func check_uv_version() -> String:
 		_uv_version_searched = true
 		_uv_version_cache = ""
 		return ""
-	var result := McpCliExec.run(uvx, ["--version"], _DISCOVERY_TIMEOUT_MS, false)
-	if int(result.get("exit_code", -1)) == 0:
-		var lines := PackedStringArray(str(result.get("stdout", "")).split("\n"))
-		_uv_version_cache = lines[0].strip_edges() if lines.size() > 0 else ""
-	else:
-		_uv_version_cache = ""
+	_uv_version_cache = uvx_version_at(uvx)
 	_uv_version_searched = true
 	return _uv_version_cache
 
@@ -2347,6 +2365,9 @@ static func check_uv_version() -> String:
 static func invalidate_uv_version_cache() -> void:
 	_uv_version_searched = false
 	_uv_version_cache = ""
+	_uvx_versions_mutex.lock()
+	_uvx_versions.clear()
+	_uvx_versions_mutex.unlock()
 
 
 ## True when a probe has run this session and came back empty — i.e. the

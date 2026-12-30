@@ -1,4 +1,4 @@
-"""A first run without uv: the server starts once uv is there (#1472)."""
+"""A first run without a usable uv: the server starts once there is one (#1472, #1477)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -21,12 +22,14 @@ from tests.integration.test_shared_bridge_update import _stop_server_on
 
 pytestmark = pytest.mark.editor
 
+OLD_UV = "0.5.29"  # The version reported in #1243; its uvx names itself "uv-tool-uvx".
+
 FAKE_UVX = """\
 import subprocess
 import sys
 
 if sys.argv[1:] == ["--version"]:
-    print("uvx 99.0.0")
+    print({version!r})
     raise SystemExit
 target = sys.argv[sys.argv.index("--from") + 2 :]
 assert target[0] == "godot-ai", sys.argv
@@ -98,24 +101,50 @@ def _project_without_uv(tmp_path: Path, http: int, ws: int) -> tuple[Path, dict[
     return project, env | {"PATH": _path_without_launchers(), "SHELL": shutil.which("false") or ""}
 
 
+def _install_old_uv(home: Path) -> Path:
+    """The real old release, where its own installer puts it."""
+    target = home.parent / "old-uv"
+    uv = shutil.which("uv")
+    installer = [uv, "pip"] if uv else [sys.executable, "-m", "pip"]
+    subprocess.run(
+        [*installer, "install", "--no-deps", "--target", str(target), f"uv=={OLD_UV}"],
+        check=True,
+        capture_output=True,
+        timeout=120,
+    )
+    bin_dir = home / ".local" / "bin"
+    bin_dir.mkdir(parents=True)
+    suffix = ".exe" if os.name == "nt" else ""
+    for name in ("uv", "uvx"):
+        shutil.copy2(target / "bin" / f"{name}{suffix}", bin_dir / f"{name}{suffix}")
+    return bin_dir / f"uvx{suffix}"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="uvx.exe cannot be faked with a script")
-def test_server_starts_by_itself_once_uv_is_installed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("before", ["missing", "outdated"])
+def test_server_starts_by_itself_once_uv_is_installed(tmp_path: Path, before: str) -> None:
     godot = fixture.godot_bin_or_skip()
     http, ws = allocate_free_ports(2)
     smoke = fixture.load_smoke_script()
     project, env = _project_without_uv(tmp_path, http, ws)
     version = fixture.read_plugin_version(fixture.PLUGIN_ROOT / "plugin.cfg")
     command, _ = smoke.prepare_local_server_runtime(project / ".isolated", "server", version)
+    uvx = Path(env["HOME"]) / ".local" / "bin" / "uvx"
+    uvx.parent.mkdir(parents=True)
+    payload = project / ".isolated" / "fake_uvx.py"
+    python, script = shlex.quote(str(smoke.smoke_python())), shlex.quote(str(payload))
+
+    def install(reported: str) -> None:
+        payload.write_text(FAKE_UVX.format(command=command, version=reported), encoding="utf-8")
+        uvx.write_text(f'#!/bin/sh\nexec {python} {script} "$@"\n', encoding="utf-8")
+        uvx.chmod(0o700)
+
+    if before == "outdated":
+        install(f"uv-tool-uvx {OLD_UV} (ca73c4754 2025-02-05)")
     try:
         with _editor(godot, project, env, "first-run") as editor:
             blocked = json.loads(_wait(project / "blocked.json", [editor]))
-            uvx = Path(env["HOME"]) / ".local" / "bin" / "uvx"
-            uvx.parent.mkdir(parents=True)
-            payload = project / ".isolated" / "fake_uvx.py"
-            payload.write_text(FAKE_UVX.format(command=command), encoding="utf-8")
-            python, script = shlex.quote(str(smoke.smoke_python())), shlex.quote(str(payload))
-            uvx.write_text(f'#!/bin/sh\nexec {python} {script} "$@"\n', encoding="utf-8")
-            uvx.chmod(0o700)
+            install("uvx 99.0.0")
             (project / "installed").touch()
             started = json.loads(_wait(project / "started.json", [editor]))
     finally:
@@ -123,13 +152,16 @@ def test_server_starts_by_itself_once_uv_is_installed(tmp_path: Path) -> None:
     log = editor[1].read_text(encoding="utf-8", errors="replace")
     print("\n".join(line for line in log.splitlines() if "MCP |" in line or "_TEST |" in line))
     assert blocked["setup_visible"]
-    assert "astral.sh/uv/install.sh" in blocked["command"]
+    expected = "uv self update" if before == "outdated" else "astral.sh/uv/install.sh"
+    assert expected in blocked["command"]
+    assert blocked["reason"] == ("uv_outdated" if before == "outdated" else "no_command")
     assert started["connected"] and started["managed"] and not started["setup_visible"]
     assert started["plugin"] == blocked["plugin"], "the plugin was not reloaded"
     assert "SCRIPT ERROR" not in log
 
 
-def test_set_up_for_me_downloads_uv_and_starts_the_server(tmp_path: Path) -> None:
+@pytest.mark.parametrize("before", ["missing", "outdated"])
+def test_set_up_for_me_downloads_uv_and_starts_the_server(tmp_path: Path, before: str) -> None:
     """The real download, by Godot, of the build pinned for this system."""
     godot = fixture.godot_bin_or_skip()
     http, ws = allocate_free_ports(2)
@@ -137,6 +169,7 @@ def test_set_up_for_me_downloads_uv_and_starts_the_server(tmp_path: Path) -> Non
     _trust_extra_certificates(env, godot)
     version = fixture.read_plugin_version(fixture.PLUGIN_ROOT / "plugin.cfg")
     env |= {"UV_SETUP_BY": "click", "UV_SETUP_SECONDS": "280"}
+    old_uvx = _install_old_uv(Path(env["HOME"])) if before == "outdated" else None
     (project / "installed").touch()
     try:
         with _editor(godot, project, env, "first-run") as editor:
@@ -147,7 +180,11 @@ def test_set_up_for_me_downloads_uv_and_starts_the_server(tmp_path: Path) -> Non
     log = editor[1].read_text(encoding="utf-8", errors="replace")
     print(started)
     print("\n".join(line for line in log.splitlines() if "MCP |" in line or "_TEST |" in line))
+    assert blocked["reason"] == ("uv_outdated" if old_uvx else "no_command")
     assert started["failed"] == ""
+    if old_uvx:
+        kept = subprocess.run([old_uvx, "--version"], capture_output=True, text=True, timeout=30)
+        assert OLD_UV in kept.stdout, "the user's own uv is left alone"
     assert "Checking and unpacking uv…" in started["progress"]
     base = Path(env["LOCALAPPDATA"]) if os.name == "nt" else Path(env["HOME"], ".local", "share")
     uvx = Path(started["uvx"])

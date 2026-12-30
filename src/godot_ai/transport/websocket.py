@@ -353,6 +353,7 @@ _SERVER_START_BLOCKED_REASONS: frozenset[str] = frozenset(
         "stop_incomplete",
         "stop_refused",
         "unsupported_remote_access",
+        "uv_outdated",
         "worker_start_failed",
         "ws_occupied",
         "ws_port_mismatch",
