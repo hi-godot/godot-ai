@@ -181,6 +181,10 @@ The software FPS delay is outside the engine profiler's timed frame; it
 does not set `capped`. The two per-frame streams have independent counters
 and are never joined by numeric frame number. A capture shares the game-side
 profilers with the editor's panels, so leave those panels alone while it runs.
+Legacy helpers omit the request ID, so a delayed reply after a capture restart
+can affect custom monitor labels and the thread-count check in the new capture.
+Runtime frame-cap settings require a matching tagged reply; legacy helpers
+retain the editor fallback.
 A game paused at a debugger break records nothing; `profiler_status` reports it
 as `game_paused`. The op descriptions list every result field and limit.
 
