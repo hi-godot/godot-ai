@@ -1,7 +1,7 @@
 @tool
 extends Node
 
-## A first run without uv: reports that the start is blocked, then either waits
+## A first run without a usable uv: reports that the start is blocked, then either waits
 ## until the test has installed uv and returns focus to the editor as a user
 ## would, or clicks Set Up for Me. Reports how the plugin comes up. Nothing
 ## here reloads the plugin.
@@ -37,6 +37,7 @@ func _process(_delta: float) -> void:
 			var commands: Array = dock._setup_container.find_children("*", "LineEdit", true, false)
 			_write("blocked.json", {
 				"plugin": plugin.get_instance_id(),
+				"reason": str(dock._lifecycle_snapshot.get("episode_reason", "")),
 				"setup_visible": dock._setup_section.visible,
 				"command": commands[0].text if not commands.is_empty() else "",
 			})

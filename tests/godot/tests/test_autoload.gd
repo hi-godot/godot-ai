@@ -112,6 +112,7 @@ func test_add_and_remove_autoload() -> void:
 	assert_eq(_compile_singleton_reference(), ERR_PARSE_ERROR, "removed singleton must no longer compile")
 	var history := _editor_plugin.get_undo_redo().get_history_undo_redo(EditorUndoRedoManager.GLOBAL_HISTORY)
 	assert_true(history.undo(), "undo removal")
+	assert_true(ProjectSettings.has_setting("autoload/" + TEST_AUTOLOAD_NAME), "undo removal restores the setting")
 	assert_eq(_compile_singleton_reference(), OK, "undo removal restores the singleton")
 	assert_true(history.undo(), "undo addition")
 	assert_false(ProjectSettings.has_setting("autoload/" + TEST_AUTOLOAD_NAME))

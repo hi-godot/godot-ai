@@ -108,10 +108,11 @@ static func validated_python_request(value: Variant) -> String:
 
 
 ## Parse the first line of `uv --version` / `uvx --version` ("uv 0.9.7",
-## "uvx 0.11.32 (abc 2026-01-01)"). Empty when the text is not recognizable.
+## "uvx 0.11.32 (abc 2026-01-01)"; before 0.7, "uv-tool-uvx 0.5.29 (…)").
+## Empty when the text is not recognizable.
 static func parse_uv_version(text: String) -> String:
 	var expression := RegEx.new()
-	expression.compile("^uvx?\\s+([0-9]+\\.[0-9]+\\.[0-9]+)")
+	expression.compile("^uv(?:x|-tool-uvx)?\\s+([0-9]+\\.[0-9]+\\.[0-9]+)")
 	var found := expression.search(text.strip_edges())
 	return found.get_string(1) if found != null else ""
 

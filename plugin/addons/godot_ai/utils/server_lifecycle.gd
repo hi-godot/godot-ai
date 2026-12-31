@@ -155,13 +155,13 @@ func set_telemetry_enabled(enabled: bool) -> void:
 		_plan["disable_telemetry"] = not enabled
 
 
-## Start again once a launcher exists (#1472). The plan is captured once and
-## stays as it was; only the server command it had to leave empty is filled in,
-## and only while that is what blocks the start.
+## Start again once there is a launcher that works (#1472). The plan is captured
+## once and stays as it was; only the server command is replaced, and only while
+## a missing or outdated uv is what blocks the start.
 func start_with_found_command(server_command: Array[String]) -> bool:
 	if server_command.is_empty():
 		return false
-	if str(_episode.get("state")) != BLOCKED or str(_episode.get("reason")) != "no_command":
+	if str(_episode.get("state")) != BLOCKED or not str(_episode.get("reason")) in ["no_command", "uv_outdated"]:
 		return false
 	_plan["server_command"] = server_command.duplicate()
 	start_server()
@@ -1150,6 +1150,19 @@ func _effect_launch(payload: Dictionary) -> Dictionary:
 				"ok": false,
 				"reason": "stale_startup_report",
 				"message": "A previous server's startup report could not be removed: %s" % startup_report,
+			}
+	## An old uv rejects the launch options and exits at once, which would only
+	## surface as a process that could not be identified. The dock shows this
+	## version anyway, so asking here costs no extra process.
+	if UvResolution.is_production_command(server_command):
+		var uv_version := ClientConfigurator.uvx_version_at(str(server_command[0]))
+		if UvResolution.uv_version_too_old(uv_version):
+			return {
+				"ok": false,
+				"reason": "uv_outdated",
+				"message": "uv %s is too old to start the server; Godot AI needs uv %s or newer." % [
+					UvResolution.parse_uv_version(uv_version), UvResolution.MIN_UV_VERSION
+				],
 			}
 	## Names this launch in what the server reports, so a phase read from the
 	## report is never another launch's.
@@ -2722,7 +2735,7 @@ static func _dock_state(state: String, reason: String) -> int:
 			match reason:
 				"unsupported_remote_access": return ServerState.UNSUPPORTED_CONFIG
 				"incompatible": return ServerState.INCOMPATIBLE
-				"no_command": return ServerState.NO_COMMAND
+				"no_command", "uv_outdated": return ServerState.NO_COMMAND
 				"port_reserved": return ServerState.PORT_EXCLUDED
 				"occupied", "replacement_unproven", "port_occupancy_unknown": return ServerState.FOREIGN_PORT
 				_: return ServerState.CRASHED

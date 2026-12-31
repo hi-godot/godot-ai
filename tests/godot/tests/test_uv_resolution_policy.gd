@@ -46,9 +46,10 @@ func test_uv_version_gate_matches_first_uv_accepting_package_exemption() -> void
 	assert_eq(Policy.parse_uv_version("uv 0.9.7"), "0.9.7")
 	assert_eq(Policy.parse_uv_version("uvx 0.11.32 (9d177269e 2026-10-01)"), "0.11.32")
 	assert_eq(Policy.parse_uv_version("  uv 0.13.8\n"), "0.13.8")
-	for text in ["", "not uv 0.9.7", "uv", "uv dev"]:
+	assert_eq(Policy.parse_uv_version("uv-tool-uvx 0.5.29 (ca73c4754 2025-02-05)"), "0.5.29", "before 0.7 (#1477)")
+	for text in ["", "not uv 0.9.7", "uv", "uv dev", "uv-tool 0.5.29"]:
 		assert_eq(Policy.parse_uv_version(text), "", "unrecognized: %s" % text)
-	for old in ["uv 0.9.7", "uvx 0.9.24", "uv 0.8.30", "uv 0.1.0"]:
+	for old in ["uv 0.9.7", "uvx 0.9.24", "uv 0.8.30", "uv 0.1.0", "uv-tool-uvx 0.6.17"]:
 		assert_true(Policy.uv_version_too_old(old), "%s rejects godot-ai=false (#1242)" % old)
 	for ok in ["uv 0.9.25", "uvx 0.9.26", "uv 0.10.0", "uv 0.13.8", "uv 1.0.0", "", "garbage"]:
 		assert_false(Policy.uv_version_too_old(ok), "%s must not be reported as too old" % ok)
