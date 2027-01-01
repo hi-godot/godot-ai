@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import base64
+
+from godot_ai.godot_client.client import GodotCommandError
+from godot_ai.handlers import filesystem as filesystem_handlers
 from godot_ai.handlers._readiness import require_writable_async
 from godot_ai.handlers._target import target_params
 from godot_ai.runtime.direct import DirectRuntime
+from godot_ai.services.image_download import download_png
 from godot_ai.tools._pagination import paginate
 
 MULTIMESH_PLUGIN_TIMEOUT_MS = 30000
 MULTIMESH_TIMEOUT_SEC = MULTIMESH_PLUGIN_TIMEOUT_MS / 1000.0 + 2.0
+## The editor runs a synchronous texture import before it can answer.
+SPRITE_IMPORT_TIMEOUT_SEC = 30.0
 
 
 async def multimesh_set_instances(
@@ -117,3 +124,44 @@ async def sprite_frames_create(
         "create_sprite_frames",
         {"resource_path": resource_path, "animations": animations, "overwrite": overwrite},
     )
+
+
+async def sprite_import(
+    runtime: DirectRuntime,
+    path: str,
+    url: str = "",
+    frames: int = 1,
+    animation: str = "",
+    fps: float = 8.0,
+    loop: bool = True,
+    sprite_frames_path: str = "",
+    node_path: str = "",
+    overwrite: bool = False,
+) -> dict:
+    await require_writable_async(runtime)
+    params: dict = {
+        "path": path,
+        "frames": frames,
+        "animation": animation,
+        "fps": fps,
+        "loop": loop,
+        "sprite_frames_path": sprite_frames_path,
+        "node_path": node_path,
+        "overwrite": overwrite,
+    }
+    if url:
+        params["png_base64"] = base64.b64encode(await download_png(url)).decode("ascii")
+        ## The download can outlast the readiness check above.
+        await require_writable_async(runtime)
+    try:
+        return await runtime.send_command(
+            "import_sprite", params, timeout=SPRITE_IMPORT_TIMEOUT_SEC
+        )
+    except GodotCommandError as exc:
+        if exc.data.get("reason") != "folder_not_scanned":
+            raise
+    ## A new folder: the plugin created it and wrote nothing else, so the same
+    ## request is safe to send again once the editor knows the folder.
+    await filesystem_handlers.filesystem_scan(runtime)
+    await require_writable_async(runtime)
+    return await runtime.send_command("import_sprite", params, timeout=SPRITE_IMPORT_TIMEOUT_SEC)

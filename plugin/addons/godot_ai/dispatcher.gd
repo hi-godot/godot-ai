@@ -331,7 +331,7 @@ func _dispatch(cmd: Dictionary) -> Dictionary:
 	params["_request_id"] = request_id
 
 	if mcp_logging:
-		_log_buffer.log("[recv] %s(%s)" % [command, JSON.stringify(raw_params)])
+		_log_buffer.log("[recv] %s(%s)" % [command, JSON.stringify(_loggable_params(raw_params))])
 
 	var result: Dictionary
 
@@ -381,6 +381,15 @@ func _dispatch(cmd: Dictionary) -> Dictionary:
 ## response, but a few hundred chars usually pinpoints which param was the
 ## wrong shape.
 const _MALFORMED_ARGS_MAX := 400
+
+
+## Image bytes would fill the log with megabytes of base64.
+static func _loggable_params(raw_params: Dictionary) -> Dictionary:
+	if not raw_params.has("png_base64"):
+		return raw_params
+	var shown := raw_params.duplicate()
+	shown["png_base64"] = "<%d characters>" % str(raw_params.png_base64).length()
+	return shown
 
 
 func _call_handler(command: String, params: Dictionary) -> Dictionary:

@@ -33,6 +33,9 @@ const ToolCatalog := preload("res://addons/godot_ai/tool_catalog.gd")
 const LogViewerScript := preload("res://addons/godot_ai/dock_panels/log_viewer.gd")
 const PortPickerPanelScript := preload("res://addons/godot_ai/dock_panels/port_picker_panel.gd")
 const VisionRoutingScript := preload("res://addons/godot_ai/vision_routing.gd")
+const Partner := preload("res://addons/godot_ai/partner.gd")
+const PartnerStripScript := preload("res://addons/godot_ai/dock_panels/partner_strip.gd")
+const PartnersTabScript := preload("res://addons/godot_ai/dock_panels/partners_tab.gd")
 
 const DEV_MODE_SETTING := McpSettings.SETTING_DEV_MODE
 const LOG_HEIGHT_SETTING := McpSettings.SETTING_LOG_HEIGHT
@@ -115,6 +118,11 @@ var _body_scroll: ScrollContainer
 var _body: VBoxContainer
 var _client_grid: VBoxContainer
 var _client_tabs: TabContainer
+## Sponsored partner surfaces (partner.gd). Null when no partner is featured.
+var _partner_strip: PartnerStripScript
+var _partners_tab: PartnersTabScript
+## An update finished in this editor session with nothing left for the user.
+var _updated_cleanly := false
 var _client_empty_cta_btn: Button
 var _clients_summary_label: Label
 var _clients_window: Window
@@ -767,6 +775,12 @@ func _build_ui() -> void:
 	_drift_banner.add_child(_drift_btn)
 	_body.add_child(_drift_banner)
 
+	if Partner.ENABLED:
+		_partner_strip = PartnerStripScript.new()
+		_partner_strip.setup()
+		_partner_strip.open_requested.connect(_on_open_partners_tab)
+		_body.add_child(_partner_strip)
+
 	_clients_window = Window.new()
 	_clients_window.title = "Godot AI Settings"
 	## `Vector2i * float` yields Vector2; wrap the result back to Vector2i.
@@ -809,6 +823,8 @@ func _build_ui() -> void:
 
 	_build_tools_tab(tabs)
 	_build_settings_tab(tabs)
+	if Partner.ENABLED:
+		_build_partners_tab(tabs)
 
 	_body.add_child(HSeparator.new())
 
@@ -1097,6 +1113,8 @@ func _update_status() -> void:
 	_update_crash_panel(server_status)
 	_refresh_server_version_label(server_status)
 	_refresh_server_label(server_status)
+	if _partner_strip != null:
+		_partner_strip.present(_nothing_needs_attention(connected), _updated_cleanly)
 
 	## A transient disconnect reason remains in the transport snapshot until
 	## handshake_ack. Once the dock renders the connection as OPEN, do not pair
@@ -2779,6 +2797,43 @@ func _choose_client() -> void:
 	_client_tabs.current_tab = 0
 
 
+func _on_open_partners_tab() -> void:
+	_on_open_clients_window()
+	if _partners_tab != null:
+		_client_tabs.current_tab = _client_tabs.get_tab_idx_from_control(_partners_tab.get_parent().get_parent())
+
+
+## Tab 4: the sponsored partner. Scrolls like the Settings tab.
+func _build_partners_tab(tabs: TabContainer) -> void:
+	_partners_tab = PartnersTabScript.new()
+	_partners_tab.setup()
+	_partners_tab.link_changed.connect(_partner_strip.choices_changed)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.add_child(_partners_tab)
+	var margin := _build_margin_container()
+	margin.name = "Partners"
+	margin.add_child(scroll)
+	tabs.add_child(margin)
+
+
+## The only moment a sponsored line may show: the editor is connected, a
+## client is set up, and no error, setup step or pending update is on screen.
+func _nothing_needs_attention(connected: bool) -> bool:
+	return (
+		connected
+		and _any_client_configured_here()
+		and not _crash_panel.visible
+		and not _drift_banner.visible
+		and not _client_empty_cta_btn.visible
+		and (not _update_banner.visible or _updated_cleanly)
+		## Developer mode always shows Setup; otherwise it means uv is missing.
+		and (not _setup_section.visible or _dev_mode_toggle.button_pressed)
+	)
+
+
 func _on_open_clients_window() -> void:
 	if _clients_window == null:
 		return
@@ -2805,6 +2860,10 @@ func _on_open_clients_window() -> void:
 		vision_routing.refresh_ui()
 	if _settings_port_panel != null:
 		_settings_port_panel.show_current_ports()
+	if _partners_tab != null:
+		_partners_tab.refresh(_client_rows.keys().filter(func(id: String) -> bool:
+			return _client_rows[id].get("status", Client.Status.NOT_CONFIGURED) == Client.Status.CONFIGURED
+		))
 	for client_id in _client_rows:
 		_clear_row_note(client_id)
 	# popup_centered() with a minsize forces the window to that size and
@@ -3889,6 +3948,7 @@ static func update_confirm_text(version: String, current_version: String) -> Str
 
 func present_update_check(result: Dictionary) -> void:
 	_update_candidate_version = String(result.get("version", ""))
+	_updated_cleanly = false
 	_set_update_details(0)
 	_update_label.text = String(result.get("label_text", ""))
 	Palette.tint(_update_label, Palette.ROLE_ACCENT)
@@ -3917,6 +3977,10 @@ func present_update_state(state: Dictionary) -> void:
 			_update_btn.text = _UPDATE_ACTION_TEXT
 	if state.has("install_in_flight"):
 		_update_install_in_flight = bool(state["install_in_flight"])
+		_updated_cleanly = (
+			String(state.get("outcome", "")) == "success"
+			and (int(state.get("deferred_count", 0)) == 0 or bool(state.get("preserved_clients", false)))
+		)
 	if String(state.get("post_update_action", "")) == "retry":
 		## The migration barrier refused: the connection really is blocked.
 		_post_update_server_pending = false

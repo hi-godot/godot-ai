@@ -29,6 +29,12 @@ const SETTING_LOG_HEIGHT := "godot_ai/log_height"
 ## entry travels with the project. Defaults to `user` to preserve the
 ## historical behaviour for existing installs.
 const SETTING_CLIENT_SCOPE := "godot_ai/mcp_client_scope"
+## Sponsored partner choices (partner.gd). Each holds the campaign id it was
+## made for, or "" when unset.
+const SETTING_PARTNER_DISMISSED := "godot_ai/partner_dismissed"
+const SETTING_PARTNER_ANNOUNCED := "godot_ai/partner_announced"
+const SETTING_PARTNER_LINKED := "godot_ai/partner_linked"
+const SETTING_PARTNER_AGENT_NOTE := "godot_ai/partner_agent_note"
 
 ## Scopes accepted for SETTING_CLIENT_SCOPE. These are the values the Claude
 ## Code CLI's `--scope` flag takes; an unrecognised setting falls back to

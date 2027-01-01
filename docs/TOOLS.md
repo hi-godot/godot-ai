@@ -27,7 +27,7 @@ The inventory covers all built-in groups. You can disable groups or install
 
 <!-- BEGIN generated inventory -->
 
-**47 tools** (19 named, 28 grouped) · **210 operations** · **21 resources**
+**47 tools** (19 named, 28 grouped) · **211 operations** · **21 resources**
 
 ## Named tools
 
@@ -75,7 +75,7 @@ The inventory covers all built-in groups. You can disable groups or install
 | `node_manage` | `add_to_group`, `delete`, `duplicate`, `get_children`, `get_groups`, `move`, `remove_from_group`, `rename`, `reparent`, `set_editable_children` |
 | `particle_manage` | `apply_preset`, `create`, `get`, `restart`, `set_draw_pass`, `set_main`, `set_process` |
 | `project_manage` | `set_main_scene`, `settings_get`, `settings_set`, `stop` |
-| `resource_manage` | `assign`, `create`, `curve_set_points`, `environment_create`, `get_info`, `gradient_texture_create`, `inspect`, `load`, `mesh_surface_formats`, `multimesh_set_instances`, `noise_texture_create`, `physics_shape_autofit`, `physics_shape_generate`, `search`, `set_properties`, `sprite_frames_create` |
+| `resource_manage` | `assign`, `create`, `curve_set_points`, `environment_create`, `get_info`, `gradient_texture_create`, `inspect`, `load`, `mesh_surface_formats`, `multimesh_set_instances`, `noise_texture_create`, `physics_shape_autofit`, `physics_shape_generate`, `search`, `set_properties`, `sprite_frames_create`, `sprite_import` |
 | `scene_manage` | `close`, `create`, `get_roots`, `inherit`, `instantiate`, `save_as` |
 | `script_manage` | `detach`, `find_symbols`, `read` |
 | `session_manage` | `list` |

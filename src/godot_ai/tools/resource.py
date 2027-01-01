@@ -58,6 +58,20 @@ Ops:
         none, linear, or pingpong. At most 4096 animations/total frames.
         Unknown fields and invalid regions fail before saving. Persistent,
         not scene-undoable; overwrite replaces the whole resource, retaining UID.
+  • sprite_import(path, url="", frames=1, animation="", fps=8, loop=True,
+                  sprite_frames_path="", node_path="", overwrite=False)
+        Bring a finished sprite or sprite sheet into the project in one call.
+        path: the res:// .png to save. url: public https PNG to download (up to
+        2 MiB); omit it when the PNG is already at path. The texture is
+        imported and ready to use when this returns.
+        For an animation pass frames (a single row of equal frames) and/or
+        animation (its name, default "default"). That builds SpriteFrames at
+        sprite_frames_path (default: path with .tres), or adds the animation to
+        an existing one and keeps the others.
+        node_path: assign the result to a Sprite2D, AnimatedSprite2D or other
+        node with a matching property, with nearest filtering so pixels stay
+        sharp. Only that assignment is undoable. overwrite replaces an existing
+        PNG or an animation of the same name.
   • set_properties(path, properties)
         Patch an existing non-imported res:// .tres/.res without resetting
         omitted values. Refreshes held references while preserving identity
@@ -155,6 +169,7 @@ def register_resource_tools(mcp: FastMCP) -> None:
             "create": resource_handlers.resource_create,
             "set_properties": resource_handlers.resource_set_properties,
             "sprite_frames_create": resource_handlers.sprite_frames_create,
+            "sprite_import": resource_handlers.sprite_import,
             "multimesh_set_instances": resource_handlers.multimesh_set_instances,
             "curve_set_points": curve_handlers.curve_set_points,
             "environment_create": environment_handlers.environment_create,

@@ -7,6 +7,17 @@ reading. Release engineering: [docs/releasing.md](releasing.md).
 
 ## Unreleased
 
+### Added
+
+- Import a sprite or sprite sheet in one step. `resource_manage(op="sprite_import")`
+  saves a PNG from a link or from your project, builds the `SpriteFrames`, and
+  puts it on a node with sharp pixels. It works with art from any source.
+- **Partners** tab in Clients & Tools, for Sprite Fusion, which sponsors Godot AI.
+  It shows how to connect its pixel art generator to your AI client. One line in
+  the dock points to it, marked **Sponsored**, and closing that line hides it for
+  good. Your agent hears about Sprite Fusion only after you connect it, and you
+  can switch that off. Nothing about it is added to telemetry.
+
 ### Fixed
 
 - On Godot 4.8, adding or removing an autoload through Godot AI can be undone

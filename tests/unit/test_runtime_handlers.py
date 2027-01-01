@@ -3865,7 +3865,8 @@ async def test_physics_shape_generate_requires_writable():
 
 
 @pytest.mark.parametrize(
-    "operation", ["create", "set_properties", "sprite_frames_create", "tileset_create_atlas"]
+    "operation",
+    ["create", "set_properties", "sprite_frames_create", "sprite_import", "tileset_create_atlas"],
 )
 async def test_resource_create_requires_writable(operation):
     """Write tools must raise EDITOR_NOT_READY when editor is importing."""
@@ -3888,6 +3889,8 @@ async def test_resource_create_requires_writable(operation):
     with pytest.raises(GodotCommandError):
         if operation == "sprite_frames_create":
             await resource_handlers.sprite_frames_create(runtime, "res://frames.tres", [])
+        elif operation == "sprite_import":
+            await resource_handlers.sprite_import(runtime, "res://a.png")
         elif operation == "tileset_create_atlas":
             from godot_ai.handlers import tileset as tileset_handlers
 

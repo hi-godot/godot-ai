@@ -350,7 +350,8 @@ _ROLLUP_BLOCKS: tuple[tuple[str | None, str], ...] = (
     (
         "resource",
         "  resource_manage  search, load, inspect, assign, get_info, create, set_properties,\n"
-        "                   mesh_surface_formats, sprite_frames_create, multimesh_set_instances,\n"
+        "                   mesh_surface_formats, sprite_frames_create, sprite_import,\n"
+        "                   multimesh_set_instances,\n"
         "                   curve_set_points, environment_create,\n"
         "                   physics_shape_autofit, physics_shape_generate,\n"
         "                   gradient_texture_create,\n"

@@ -8886,6 +8886,27 @@ async def test_resource_set_properties_public_mcp_dispatch(mcp_stack):
     assert result.data["undoable"] is False
 
 
+async def test_sprite_import_public_mcp_dispatch(mcp_stack):
+    client, plugin = mcp_stack
+    params = {"path": "res://hero.png", "frames": 4, "animation": "run", "node_path": "/Main/Hero"}
+
+    async def respond():
+        command = await plugin.recv_command()
+        assert command["command"] == "import_sprite"
+        assert command["params"] == params | {
+            "fps": 8.0, "loop": True, "sprite_frames_path": "", "overwrite": False,
+        }
+        await plugin.send_response(command["request_id"], {
+            "path": "res://hero.png", "animation": "run", "undoable": False,
+        })
+
+    task = asyncio.create_task(respond())
+    result = await client.call_tool("resource_manage", {"op": "sprite_import", "params": params})
+    await task
+    assert result.data["path"] == "res://hero.png"
+    assert result.data["animation"] == "run"
+
+
 @pytest.mark.parametrize(
     ("tool", "operation", "command_name", "params", "defaults"),
     [

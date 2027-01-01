@@ -67,6 +67,11 @@ func get_editor_state(_params: Dictionary) -> Dictionary:
 		"helper_live": bool(game_status.get("helper_live", false)),
 		"session_active": bool(game_status.get("session_active", false)),
 	}
+	## Present only after the user linked a sponsored partner and left its
+	## agent switch on; see partner.gd.
+	var art_source := preload("res://addons/godot_ai/partner.gd").agent_note()
+	if not art_source.is_empty():
+		data["art_source"] = art_source
 	return {"data": data}
 
 
